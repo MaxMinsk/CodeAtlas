@@ -1,3 +1,4 @@
+import {createReviews} from './reviews.js'
 const $ = s => document.querySelector(s)
 const $$ = s => [...document.querySelectorAll(s)]
 const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -39,7 +40,8 @@ let visits=[], pos=-1, request=0, scope='all', suggestions=[], choice=0, timer, 
 const labels = {usages:'Find Usages',implementations:'Implementations',calls:'Outgoing Calls'}
 const actions = {}
 const handlers = {}
-const keys = {'Search Everywhere':'Ctrl K','Find in Files':'Ctrl Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
+const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc})
+const keys = {'Pull requests':'Alt 9','Git history':'Alt 8','Search Everywhere':'Ctrl K','Find in Files':'Ctrl Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
 function toast(msg){
   clearTimeout(timer)
@@ -113,7 +115,9 @@ function renderSide(){
       html+=`<button class="row" title="${esc(d.label)}" data-member="${i}">${badge(d.kind)}<span>${esc(d.label)}</span></button>`
     })
   } else {
-    html=status.history.map(c=>`<div class="commit ${c.sha===pinnedCommit?'sel':''}"><code>${esc(c.sha)}</code><div>${esc(c.author)} · ${c.date}</div><p>${esc(c.message)}</p></div>`).join('')
+    html='<div class="historyTools">'+btn('commits','Browse all commits','git-branch','All commits')+
+      btn('fileHistory','History of this file','git-commit-horizontal','This file')+'</div>'+
+      status.history.map(c=>`<button data-commit="${esc(c.sha)}" class="commit ${pinnedCommit&&(pinnedCommit.startsWith(c.sha)||c.sha.startsWith(pinnedCommit))?'sel':''}" title="View changes · ${esc(c.message)}"><code>${esc(c.sha)}</code><div>${esc(c.author)} · ${esc(c.date)}</div><p>${esc(c.message)}</p></button>`).join('')
   }
   $('#tree').innerHTML=html
 }
@@ -180,7 +184,7 @@ function renderCode(){
     const folded=folds.has(i)
     if(folded)hiddenTo=blocks[i]
     html+=`<div class="line" data-line="${i+1}">`
-    if(blame)html+=a?`<span class="blame" data-commit="${a.sha}" title="${esc(a.author+' · '+a.sha+' · '+a.message)}" style="--author:${colors[authors.indexOf(a.author)%4]}">${start?esc(a.author)+'<small>'+a.date+'</small>':''}</span>`:'<span class="blame"></span>'
+    if(blame)html+=a?`<span class="blame" data-commit="${esc(a.fullSha||a.sha)}" title="${esc(a.author+' · '+a.sha+' · '+a.message)}" style="--author:${colors[authors.indexOf(a.author)%4]}">${start?esc(a.author)+'<small>'+a.date+'</small>':''}</span>`:'<span class="blame"></span>'
     html+=`<span class="lineno" data-number="${i+1}" title="Select line">${i+1}</span><span class="fold" ${blocks[i]?'data-fold="'+i+'"':''}>${blocks[i]?icon(folded?'chevron-right':'chevron-down'):''}</span>`
     html+='<pre>'+highlighted(s,file.tokens[i]||[])+(folded?' <span class="comment">… }</span>':'')+'</pre></div>'
   })
@@ -442,6 +446,9 @@ function side(m){
   renderSide()
 }
 Object.assign(actions,{
+  reviews:()=>reviews.open('pulls'),
+  commits:()=>reviews.open('commits'),
+  fileHistory:()=>reviews.open('commits',{path:file?.path,preferred:file?.path}),
   solution:()=>side('solution'),history:()=>side('history'),structure:()=>side('structure'),
   hideSide:()=>{visible=false;renderSide()},
   locate:()=>{expandPath();renderSide();$('#tree .sel')?.scrollIntoView({block:'nearest'})},
@@ -501,7 +508,7 @@ Object.assign(handlers,{
   },
   hit:i=>chooseHit(+i),member:i=>openFile(file.members[i].declaration),
   lens:i=>showResults(+i),impl:i=>showResults(+i,'implementations'),
-  commit:sha=>{pinnedCommit=sha;visible=true;mode='history';renderSide()},
+  commit:sha=>{pinnedCommit=sha;renderSide();return reviews.open('commits',{id:sha,preferred:file?.path})},
   fold:i=>{if(!folds.delete(+i))folds.add(+i);renderCode()},
   number:n=>{setPosition(+n);highlight();reveal()},
   scope:s=>{
@@ -514,6 +521,7 @@ Object.assign(handlers,{
 })
 
 async function handle(e){
+  if(reviews.active())return
   if(!status?.files&&!e.target.closest('[data-action="status"],[data-action="dismiss"],dialog'))return
   const el=e.target.closest('[data-id]')
   popup.hidden=true
@@ -533,7 +541,7 @@ async function handle(e){
   for(let node=e.target;node&&node!==document;node=node.parentElement){
     for(const key of Object.keys(node.dataset||{})){
       if(Object.hasOwn(handlers,key)){
-        if(key==='action'&&!file&&!['status','dismiss','search','text','solution','structure','history',
+        if(key==='action'&&!file&&!['status','dismiss','search','text','solution','structure','history','reviews','commits','fileHistory',
           'hideSide','settings','keys','smaller','bigger'].includes(node.dataset[key]))return
         return handlers[key](node.dataset[key])
       }
@@ -549,6 +557,7 @@ document.addEventListener('click',handle)
 document.addEventListener('contextmenu',e=>{if(e.target.closest('[data-id]')){e.preventDefault();handle(e)}})
 code.addEventListener('scroll',()=>popup.hidden=true)
 document.addEventListener('keydown',e=>{
+  if(reviews.active())return
   if(e.key==='Escape')popup.hidden=true
   if(dialog.open){
     if(!$('#suggest'))return
@@ -563,7 +572,7 @@ document.addEventListener('keydown',e=>{
   }
   if(!status?.files)return
   const key=(e.ctrlKey||e.metaKey?'Ctrl':'')+(e.altKey?'Alt':'')+(e.shiftKey?'Shift':'')+e.code.replace(/^(Key|Digit)/,'')
-  const action={CtrlK:'search',CtrlShiftF:'text',CtrlF:'text',CtrlB:'definition',F12:'definition',AltF7:'usages',ShiftF12:'usages',
+  const action={Alt9:'reviews',Alt8:'commits',CtrlK:'search',CtrlShiftF:'text',CtrlF:'text',CtrlB:'definition',F12:'definition',AltF7:'usages',ShiftF12:'usages',
     CtrlAltB:'implementations',Alt1:'solution',Alt7:'structure',Alt3:'find',AltB:'blame',CtrlShiftL:'share',AltArrowLeft:'back',AltArrowRight:'next'}[key]
   if(action&&(file||['search','text','solution','structure'].includes(action))){
     e.preventDefault();popup.hidden=true;actions[action]()
@@ -695,6 +704,7 @@ async function refresh(){
     })
     if(offline){console.info('[CodeAtlas] Backend reconnected');offline=false;lastLog=''}
     if(status?.sha && (status.stats.serverId!==update.stats.serverId || update.ready && status.sha!==update.sha)){
+      if(reviews.active()){reviews.outdated();return}
       console.info('[CodeAtlas] New server or snapshot, refreshing')
       location.reload()
       return
@@ -754,6 +764,7 @@ async function start(){
     if(request!==seq)return
     const hit=direct?{file:hash.get('file'),line:+hash.get('line'),column:+hash.get('col')}:method?.declaration||{file:initial}
     await openFile(hit,true,true)
+    if(hash.has('pr')||hash.has('commit'))void reviews.fromLink(hash)
     if(method&&file?.path===initial&&line===method.declaration.line)await showResults(method.declaration.id)
   }catch(error){
     if(!file)editorMessage('Could not open the initial file. Select another file in Solution.')

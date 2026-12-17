@@ -15,6 +15,8 @@ sealed class Options
     public int Port { get; private set; } = 5187;
     public int Watch { get; private set; }
     public int MaxKiB { get; private set; } = 1024;
+    public List<string> ReviewRepos { get; } = [];
+    public bool Offline { get; private set; }
     public List<string> Includes { get; } = [];
     public List<string> Excludes { get; } = [];
     public List<string> Defines { get; } = [];
@@ -25,6 +27,8 @@ sealed class Options
         dotnet run -c Release -- --repo /path/to/git/repo [options]
           --ref develop        local ref, tag, SHA, origin/develop or HEAD
                                default: origin/develop, develop, HEAD (first available)
+          --review-repo OWNER/NAME   add GitHub repository to review queue (repeatable)
+          --offline            disable all remote GitHub and PR access
           --include Assets     repository-relative directory or file (repeatable)
           --exclude Packages   exclude path (repeatable)
           --define A,B         additional C# preprocessor symbols
@@ -82,6 +86,12 @@ sealed class Options
                 case "--unity": o.Unity = true; break;
                 case "--unity-refs": o.Unity = true; o.UnityRefs = Path.GetFullPath(Value(),root); break;
                 case "--export-unity-refs": o.ExportUnityRefs = Path.GetFullPath(Value(),root); break;
+                case "--review-repo":
+                    string repo=Value();
+                    if (!ReviewHub.ValidRepository(repo)) throw new ArgumentException("Expected GitHub OWNER/NAME");
+                    o.ReviewRepos.Add(repo);
+                    break;
+                case "--offline": o.Offline=true; break;
                 case "--watch": o.Watch = Number(0,86400); break;
                 case "--max-kib": o.MaxKiB = Number(1,65536); break;
                 case "--port": o.Port = Number(1024,65535); break;

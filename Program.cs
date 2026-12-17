@@ -275,6 +275,8 @@ app.MapGet("/api/search", (string q, string scope, string sha) =>
     return Results.Ok(data.Search(q,scope).Take(100).ToArray());
 });
 
+new ReviewHub(git,options).Map(app,git,()=>Volatile.Read(ref current)?.Sha ?? Volatile.Read(ref browsing)?.Sha,serverId);
+
 async Task Watch(CancellationToken token)
 {
     do

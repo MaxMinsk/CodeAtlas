@@ -1,0 +1,134 @@
+using System.Text.RegularExpressions;
+
+sealed class ReviewHub
+{
+    private readonly Dictionary<string,GithubReviews> providers=new(StringComparer.OrdinalIgnoreCase);
+    private readonly string? origin;
+    private readonly GitPulls? refs;
+    private readonly bool demo;
+    private readonly bool offline;
+    private long gitUntil;
+    private const string DemoRepo="Demo/Starfall";
+
+    public static bool ValidRepository(string name) =>
+        Regex.IsMatch(name,@"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\z")
+            && name.Split('/')[1] is not ("." or "..");
+
+    private static string? Detect(GitSource git)
+    {
+        string url;
+        try { url=git.Run("remote","get-url","origin").Trim(); }
+        catch (InvalidOperationException) { return null; }
+        var m=Regex.Match(url,@"\A(?:https://(?:[^/@\s]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([^?#\s]+?)(?:\.git)?/?\z",
+            RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+        return m.Success && ValidRepository(m.Groups[1].Value) ? m.Groups[1].Value : null;
+    }
+
+    public ReviewHub(GitSource git,Options options)
+    {
+        demo=options.Demo;
+        offline=options.Offline;
+        origin=demo ? DemoRepo : Detect(git);
+        if (origin!=null && (!offline || demo))
+            refs=new GitPulls(git,origin,demo);
+        if (!offline)
+        {
+            if (origin!=null && !demo) providers.Add(origin,new GithubReviews(origin));
+            foreach (var name in options.ReviewRepos)
+                providers.TryAdd(name,new GithubReviews(name));
+        }
+    }
+
+    private bool Local(string name) => string.Equals(name,origin,StringComparison.OrdinalIgnoreCase);
+    private GithubReviews Github(string name) => providers.TryGetValue(name,out var provider) ? provider :
+        throw new ReviewException(404,"Choose one of the configured repositories.");
+    private GitPulls LocalProvider(string name) => Local(name) && refs!=null ? refs :
+        throw new ReviewException(404,"This repository is not available through local Git.");
+
+    private object Configuration() => new {
+        offline, origin, demo, repositories=(demo ? new[]{DemoRepo} : []).Concat(providers.Keys).ToArray()
+    };
+
+    private async Task<object> List(string sha,string repository,string state,string? author,string? q,
+        int page,bool refresh,CancellationToken token)
+    {
+        if (state is not ("open" or "merged" or "closed" or "all") || page is <1 or >34 ||
+            author?.Length>100 || q?.Length>200) throw new ReviewException(400,"Invalid pull request filters.");
+        if (!(demo && Local(repository)))
+        {
+            var github=Github(repository);
+            if (refresh || !Local(repository) || Environment.TickCount64>=Interlocked.Read(ref gitUntil))
+            {
+                try
+                {
+                    var list=await github.List(state,author,q,page,token);
+                    if (Local(repository)) Interlocked.Exchange(ref gitUntil,0);
+                    return new { repository, source="github",auth=github.AuthMode, list };
+                }
+                catch (ReviewException ex) when (Local(repository) && ex.Status is 401 or 403 or 404 or 422 or 429 or >=500)
+                {
+                    Interlocked.Exchange(ref gitUntil,Environment.TickCount64+300000);
+                }
+            }
+        }
+        var local=await LocalProvider(repository).List(sha,state,author,q,page,refresh,token);
+        return new { repository, source=demo?"demo":"git",auth="read-only",list=local,limited=refs?.Limited==true };
+    }
+
+    public void Map(WebApplication app,GitSource git,Func<string?> activeSha,string serverId)
+    {
+        string Snapshot(string sha)
+        {
+            if (sha!=activeSha()) throw new ReviewException(409,"Snapshot changed. Reload the page.");
+            return sha;
+        }
+        var slots=new SemaphoreSlim(4);
+        async Task<IResult> Execute(Func<Task<object>> load,CancellationToken token)
+        {
+            await slots.WaitAsync(token);
+            try { return Results.Ok(await load()); }
+            catch (ReviewException e) { return Results.Json(new {error=e.Message},statusCode:e.Status); }
+            catch (ArgumentException) { return Results.BadRequest(new {error="Invalid revision, file or filter."}); }
+            catch (KeyNotFoundException) { return Results.NotFound(new {error="The selected revision or file was not found."}); }
+            catch (OperationCanceledException) { return Results.Json(new {error="Request timed out."},statusCode:504); }
+            catch (Exception e) when (e is InvalidOperationException or IOException or InvalidDataException or HttpRequestException)
+            {
+                return Results.Json(new {error="Could not read the review. Check Git objects and repository access."},statusCode:502);
+            }
+            finally { slots.Release(); }
+        }
+        Task<IResult> Read(Func<object> fn,CancellationToken token) => Execute(()=>Task.Run(fn,token),token);
+        app.MapGet("/api/history",(string sha,int? offset,string? path,CancellationToken token)=>
+            Read(()=>CommitReview.History(git,Snapshot(sha),offset??0,path),token));
+        app.MapGet("/api/commit",(string sha,string id,CancellationToken token)=>
+            Read(()=>CommitReview.Details(git,Snapshot(sha),id),token));
+        app.MapGet("/api/commit/file",(string sha,string id,string path,CancellationToken token)=>
+            Read(()=>CommitReview.Patch(git,Snapshot(sha),id,path),token));
+
+        app.MapGet("/api/reviews",()=>Configuration());
+        app.MapGet("/api/pulls",(string sha,string repo,string? state,string? author,string? q,int? page,
+            bool? refresh,CancellationToken token)=>Execute(()=>List(Snapshot(sha),repo,state??"open",author,q,
+                page??1,refresh==true,token),token));
+        app.MapGet("/api/pull",(string sha,string repo,int number,string source,CancellationToken token)=>
+            Execute(async ()=>{
+                Snapshot(sha);
+                if (number<=0) throw new ReviewException(400,"Invalid pull request number.");
+                return source=="github" ? await Github(repo).Details(number,token)
+                    : await LocalProvider(repo).Details(sha,number,token);
+            },token));
+        app.MapGet("/api/pull/file",(string sha,string repo,int number,string head,string path,CancellationToken token)=>
+            Execute(async ()=>await LocalProvider(repo).File(Snapshot(sha),number,head,path,token),token));
+        app.MapPost("/api/pull/comment",(HttpContext context,string sha,string repo,int number,
+            CommentRequest input,CancellationToken token)=>Execute(async ()=>{
+                var request=context.Request;
+                if (!request.HasJsonContentType() || request.Headers["X-CodeAtlas-Session"]!=serverId ||
+                    request.Headers.Origin!=$"{request.Scheme}://{request.Host}")
+                    throw new ReviewException(403,"Open this review in CodeAtlas to publish comments.");
+                Snapshot(sha);
+                if (string.IsNullOrWhiteSpace(input.Head) || string.IsNullOrWhiteSpace(input.Path) ||
+                    string.IsNullOrWhiteSpace(input.Body) || input.Side is not ("LEFT" or "RIGHT") || input.Line<=0)
+                    throw new ReviewException(400,"Choose a line in the diff and enter a comment.");
+                return await Github(repo).Comment(number,input.Head,input.Path,input.Line,input.Side,input.Body.Trim(),token);
+            },token));
+    }
+}

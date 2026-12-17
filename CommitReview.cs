@@ -1,0 +1,207 @@
+using System.Globalization;
+using System.Text;
+
+record CommitDetails(string Sha, string Author, string Date, string Message, string? Parent,
+    ReviewFile[] Files, bool Truncated);
+
+static class CommitReview
+{
+    public const int PageSize = 50;
+    private const int FileLimit = 500;
+    private const int PatchLimit = 128 * 1024;
+
+    public static Revision[] History(GitSource git, string sha, int offset, string? path)
+    {
+        ValidateSnapshot(sha);
+        if (offset < 0) throw new ArgumentException("The history offset must be nonnegative.", nameof(offset));
+        if (path != null) ValidatePath(path);
+
+        string[] args = ["--literal-pathspecs", "log", "--no-patch", "--no-notes", "--no-show-signature",
+            "--encoding=UTF-8", "-z", $"-{PageSize}", $"--skip={offset.ToString(CultureInfo.InvariantCulture)}",
+            "--format=%h%x00%an%x00%as%x00%s", sha, "--"];
+        if (path != null) args = [..args, path];
+        using var records = git.ReadNulFields(args).GetEnumerator();
+        var revisions = new List<Revision>(PageSize);
+        while (records.MoveNext())
+        {
+            string hash = records.Current.Value;
+            string author = Clean(Next(records).Value);
+            string date = Next(records).Value;
+            string subject = Clean(Next(records).Value);
+            revisions.Add(new(hash, author, date, subject));
+        }
+        return revisions.ToArray();
+    }
+
+    public static CommitDetails Details(GitSource git, string sha, string id)
+    {
+        string hash = Resolve(git, sha, id);
+        var commit = ReadCommit(git, hash);
+        var (files, truncated) = ChangedFiles(git, hash, commit.Parent, null);
+        return commit with { Files = files, Truncated = truncated || commit.Truncated };
+    }
+
+    public static ReviewFile Patch(GitSource git, string sha, string id, string path)
+    {
+        ValidatePath(path);
+        string hash = Resolve(git, sha, id);
+        var commit = ReadCommit(git, hash);
+        return ReadPatch(git, hash, commit.Parent, path);
+    }
+
+    public static ReviewFile[] FilesBetween(GitSource git, string from, string to, out bool truncated)
+    {
+        ValidateSnapshot(from);
+        ValidateSnapshot(to);
+        var (files, limited) = ChangedFiles(git, to, from, null);
+        truncated = limited;
+        return files;
+    }
+
+    public static ReviewFile PatchBetween(GitSource git, string from, string to, string path)
+    {
+        ValidateSnapshot(from);
+        ValidateSnapshot(to);
+        ValidatePath(path);
+        return ReadPatch(git, to, from, path);
+    }
+
+    private static ReviewFile ReadPatch(GitSource git, string hash, string? parent, string path)
+    {
+        var (files, _) = ChangedFiles(git, hash, parent, path);
+        if (files.Length == 0) throw new KeyNotFoundException("The commit does not change this file.");
+
+        ReviewFile file = files[0];
+        if (file.Binary) return file;
+        string[] args = [..DiffArgs(hash, parent, file.PreviousPath != null), "--patch", "--unified=3",
+            "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short", "--", ExactPathspec(path)];
+        if (file.PreviousPath != null) args = [..args, ExactPathspec(file.PreviousPath)];
+
+        var (patch, truncated) = git.RunLimited(PatchLimit, args);
+        if (truncated)
+        {
+            int lastLine = patch.LastIndexOf('\n');
+            if (lastLine >= 0) patch = patch[..(lastLine + 1)];
+            else if (char.IsHighSurrogate(patch[^1])) patch = patch[..^1];
+        }
+        return file with { Patch = patch, Truncated = truncated };
+    }
+
+    private static CommitDetails ReadCommit(GitSource git, string hash)
+    {
+        using var records = git.ReadNulFields("log", "-1", "-z", "--no-patch", "--no-notes",
+            "--no-show-signature", "--encoding=UTF-8", "--format=%P%x00%an%x00%as%x00%B", hash,
+            "--").GetEnumerator();
+        string parents = Next(records).Value;
+        var author = Next(records);
+        string date = Next(records).Value;
+        var message = Next(records);
+        string? parent = parents.Length > 0 ? parents.Split(' ', 2)[0] : null;
+        if (records.MoveNext()) throw new IOException("Unexpected Git commit metadata.");
+        return new(hash, Clean(author.Value), date, Clean(message.Value), parent, [], author.Truncated || message.Truncated);
+    }
+
+    private static (ReviewFile[] Files, bool Truncated) ChangedFiles(GitSource git, string hash, string? parent, string? requestedPath)
+    {
+        var files = new List<ReviewFile>();
+        var positions = new Dictionary<string, int>(StringComparer.Ordinal);
+        bool truncated = false;
+        using var records = git.ReadNulFields([..DiffArgs(hash, parent, true), "--raw", "--numstat", "-z", "--"])
+            .GetEnumerator();
+        while (records.MoveNext())
+        {
+            string entry = records.Current.Value;
+            if (entry.StartsWith(':'))
+            {
+                char kind = entry[entry.LastIndexOf(' ') + 1];
+                var oldPath = Next(records);
+                var path = kind == 'R' ? Next(records) : oldPath;
+                if (requestedPath != null && path.Value != requestedPath) continue;
+                if (files.Count == FileLimit || path.Truncated || oldPath.Truncated)
+                {
+                    truncated = true;
+                    continue;
+                }
+                string status = kind switch { 'A' => "added", 'D' => "removed", 'R' => "renamed", _ => "modified" };
+                positions.Add(path.Value, files.Count);
+                files.Add(new(path.Value, kind == 'R' ? oldPath.Value : null, status, 0, 0));
+            }
+            else
+            {
+                int firstTab = entry.IndexOf('\t');
+                int secondTab = firstTab < 0 ? -1 : entry.IndexOf('\t', firstTab + 1);
+                if (secondTab < 0) throw new IOException("Invalid Git diff statistics.");
+                string path = entry[(secondTab + 1)..];
+                bool pathTruncated = records.Current.Truncated;
+                if (path.Length == 0)
+                {
+                    // NUL-delimited numstat uses an empty path field before the old and new names.
+                    Next(records);
+                    (path, pathTruncated) = Next(records);
+                }
+                if (pathTruncated || !positions.TryGetValue(path, out int index)) continue;
+
+                bool binary = entry[0] == '-';
+                int added = binary ? 0 : Count(entry.AsSpan(0, firstTab));
+                int removed = binary ? 0 : Count(entry.AsSpan(firstTab + 1, secondTab - firstTab - 1));
+                files[index] = files[index] with { Additions = added, Deletions = removed, Binary = binary };
+            }
+        }
+        return (files.ToArray(), truncated);
+    }
+
+    private static int Count(ReadOnlySpan<char> value) =>
+        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int count) ? count : int.MaxValue;
+
+    private static string[] DiffArgs(string hash, string? parent, bool renames)
+    {
+        string[] args = ["--no-literal-pathspecs", "diff-tree", "-r", "--no-commit-id", "--no-color",
+            "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none",
+            renames ? "--find-renames" : "--no-renames"];
+        return parent == null ? [..args, "--root", hash] : [..args, parent, hash];
+    }
+
+    private static string ExactPathspec(string path)
+    {
+        var pattern = new StringBuilder(":(top,glob)");
+        for (int index = 0; index < path.Length; index++)
+        {
+            char character = path[index];
+            // The first escape forces a whole-path match even when the file name has no glob characters.
+            if (index == 0 || character is '\\' or '*' or '?' or '[') pattern.Append('\\');
+            pattern.Append(character);
+        }
+        return pattern.ToString();
+    }
+
+    private static (string Value, bool Truncated) Next(IEnumerator<(string Value, bool Truncated)> records) =>
+        records.MoveNext() ? records.Current : throw new IOException("Incomplete Git review output.");
+
+    private static string Resolve(GitSource git, string sha, string id)
+    {
+        ValidateSnapshot(sha);
+        if (id.Length < 4 || id.Length > sha.Length || !id.All(char.IsAsciiHexDigit))
+            throw new ArgumentException("A hexadecimal commit ID is required.", nameof(id));
+        string hash;
+        try { hash = git.Resolve(id); }
+        catch (InvalidOperationException) { throw new KeyNotFoundException("The commit ID could not be resolved."); }
+        if (!hash.StartsWith(id, StringComparison.OrdinalIgnoreCase) || !git.IsAncestor(hash, sha))
+            throw new KeyNotFoundException("The commit is outside this snapshot's history.");
+        return hash;
+    }
+
+    private static void ValidateSnapshot(string sha)
+    {
+        if (sha.Length is not (40 or 64) || !sha.All(char.IsAsciiHexDigit))
+            throw new ArgumentException("A full hexadecimal snapshot SHA is required.", nameof(sha));
+    }
+
+    private static void ValidatePath(string path)
+    {
+        if (path.Length is 0 or > 8192 || path.Contains('\0') || path.Split('/').Any(segment => segment is "" or "." or ".."))
+            throw new ArgumentException("A repository-relative Git path is required.", nameof(path));
+    }
+
+    private static string Clean(string value) =>
+        string.Concat(value.ReplaceLineEndings("\n").Where(c => !char.IsControl(c) || c is '\n' or '\t')).Trim();
+}

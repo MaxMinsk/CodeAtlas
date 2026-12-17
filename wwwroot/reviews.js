@@ -1,0 +1,434 @@
+import {renderDiff} from './diff.js'
+
+export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
+  const root=document.getElementById('reviews')
+  const find=selector=>root.querySelector(selector)
+  const many=selector=>Array.from(root.querySelectorAll(selector))
+  const control=(name,label,glyph='')=>'<button type="button" data-rv="'+name+'">'+(glyph?icon(glyph):'')+label+'</button>'
+  const note=text=>'<div class="rv-note">'+esc(text)+'</div>'
+  const loading=text=>'<div class="rv-note rv-busy">'+text+'</div>'
+  const base=path=>path.split('/').pop()
+  const date=s=>s?esc(String(s).slice(0,10)):''
+  const states={open:'Open',merged:'Merged',closed:'Closed',all:'All',unknown:'Unverified'}
+  const chip=p=>'<span class="rv-state rv-'+esc(p.state)+'">'+(p.draft?'Draft':states[p.state]||'Unknown')+'</span>'
+  const link=url=>/^https:\/\/github\.com\//.test(url)?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">GitHub ↗</a>':''
+  const short=id=>id?.slice(0,8)
+  const active=()=>root.open
+  const dirty=()=>!!find('[data-dirty="true"]')
+  const mobile=()=>innerWidth<850
+  let config,view,repo='',author='',query='',state='all',path='',preferred='',rows=[],selected,details,focused=-1
+  let generation=0,detailId=0,fileId=0,lastHash='',timer,refreshTimer,obsolete=false,loadingList=false
+  const authors=new Set()
+  let viewed=new Set()
+  function viewKey(){return 'atlas.review.'+rowKey(selected)}
+  function readViewed(){
+    viewed=new Set()
+    if(!details.pull||!details.headSha)return
+    try{
+      const saved=JSON.parse(localStorage.getItem(viewKey()))
+      if(saved?.head===details.headSha&&Array.isArray(saved.paths)){
+        const paths=new Set(saved.paths)
+        for(const f of details.files)if(paths.has(f.path))viewed.add(f.path)
+      }
+    }catch{/* Local storage may be disabled. */}
+  }
+  function toggleViewed(){
+    const file=details?.files[focused]
+    if(!file||!details.pull)return
+    if(!viewed.delete(file.path))viewed.add(file.path)
+    try{
+      localStorage.setItem(viewKey(),JSON.stringify({head:details.headSha,paths:[...viewed]}))
+    }catch{/* Keep the current review usable in memory. */}
+    markFile()
+  }
+  const staleMessage='The indexed revision changed. Return to code to load the new version.'
+  function outdated(){
+    obsolete=true
+    const notice=find('.rv-notice')
+    if(notice){notice.hidden=false;notice.textContent=staleMessage}
+  }
+  function proceed(){
+    if(!dirty())return true
+    find('.rd-input')?.focus()
+    const notice=find('.rv-notice')
+    notice.hidden=false
+    notice.textContent='Publish or cancel your draft before leaving this diff.'
+    return false
+  }
+  function close(){
+    if(!proceed())return
+    generation++;detailId++;fileId++
+    clearInterval(refreshTimer);clearTimeout(timer)
+    root.close()
+    root.replaceChildren()
+    history.replaceState(null,'',location.pathname+location.search+lastHash)
+    if(obsolete)location.reload()
+  }
+  window.addEventListener('beforeunload',event=>{
+    if(dirty()){event.preventDefault();event.returnValue=''}
+  })
+  root.addEventListener('cancel',e=>{e.preventDefault();close()})
+  async function request(route,params={},body){
+    const s=getStatus()
+    const url='/api/'+route+'?'+new URLSearchParams({sha:s.sha,...params})
+    const response=await fetch(url,{cache:'no-store',...(body?{
+      method:'POST',headers:{'Content-Type':'application/json','X-CodeAtlas-Session':s.stats.serverId},
+      body:JSON.stringify(body)
+    }:{})})
+    const data=await response.json().catch(()=>null)
+    if(!response.ok)throw Error(data?.error||'Unable to load review ('+response.status+')')
+    return data
+  }
+  function setLink(){
+    if(!selected)return
+    const params=new URLSearchParams(lastHash.slice(1))
+    if(view==='pulls'){
+      params.set('pr',selected.number)
+      params.set('repo',selected.repo)
+      params.set('source',selected.source)
+    }else params.set('commit',selected.sha)
+    const current=details?.files[focused]
+    if(current)params.set('diff',current.path)
+    history.replaceState(null,'','#'+params)
+  }
+  function shell(){
+    root.classList.remove('rv-chosen')
+    root.innerHTML='<div class="rv-top">'+control('close','<span>Code</span>','arrow-left')+
+      '<strong class="rv-brand">'+esc(getStatus().stats.name)+'</strong><i></i>'+
+      '<div class="rv-tabs">'+control('pulls','Pull requests')+control('commits','Commits')+'</div>'+
+      '<div class="spacer"></div><span class="rv-live"></span>'+control('refresh','<span>Refresh</span>','refresh-cw')+
+      '<button data-rv="close" title="Close (Esc)" aria-label="Close review">'+icon('x')+'</button></div>'+
+      '<div class="rv-notice" role="alert" hidden></div><div class="rv-layout">'+
+      '<div class="rv-side"><div class="rv-filters"></div><div class="rv-list" aria-label="Review queue"></div>'+
+      '<div class="rv-footer"></div></div><div class="rv-work"></div></div>'
+    find('[data-rv="'+view+'"]').classList.add('rv-active')
+    if(obsolete)outdated()
+  }
+  function filters(){
+    const sources=config.repositories
+    const choices=sources.length>1?['',...sources]:sources
+    const selector='<select aria-label="Repository" id="rv-repo">'+choices.map(s=>
+      '<option value="'+esc(s)+'" '+(repo===s?'selected':'')+'>'+esc(s||'All repositories')+'</option>').join('')+'</select>'
+    const field=(id,label,val,extras='')=>'<input id="rv-'+id+'" type="search" aria-label="'+label+'" placeholder="'+label+'" value="'+esc(val)+'" '+extras+'>'
+    find('.rv-filters').innerHTML=view==='commits'?
+      '<div class="rv-toggle">'+control('all-history','All commits')+control('file-history','This file')+'</div>'+
+      '<div class="rv-scope" title="'+esc(path)+'">'+icon(path?'git-commit-horizontal':'git-branch')+esc(path?base(path):getStatus().stats.branch)+'</div>':
+      !sources.length?'':selector+
+      '<div class="rv-toggle">'+['all','open','merged','closed'].map(s=>control(s,states[s])).join('')+'</div>'+
+      '<div class="rv-fields">'+field('query','Search PRs',query,'maxlength="200"')+field('author','Author',author,'list="rv-authors" maxlength="100"')+'</div><datalist id="rv-authors"></datalist>'
+    markFilters()
+    if(view==='pulls'&&sources.length){
+      find('#rv-repo').onchange=e=>{
+        if(!proceed()){e.target.value=repo;return}
+        repo=e.target.value;authors.clear();author='';filters();load()
+      }
+      for(const input of many('.rv-fields input')){
+        input.oninput=()=>{
+          clearTimeout(timer)
+          timer=setTimeout(()=>{if(proceed()){readFilters();load()}},450)
+        }
+        input.onkeydown=e=>{
+          if(e.key==='Enter'&&proceed()){clearTimeout(timer);readFilters();load()}
+        }
+      }
+    }
+  }
+  function readFilters(){
+    if(!find('#rv-author'))return
+    author=find('#rv-author').value.trim().replace(/^@/,'')
+    query=find('#rv-query').value.trim()
+  }
+  function markFilters(){
+    const current=view==='pulls'?state:path?'file-history':'all-history'
+    for(const b of many('.rv-toggle button')){
+      b.classList.toggle('rv-active',b.dataset.rv===current)
+      b.setAttribute('aria-pressed',b.dataset.rv===current)
+    }
+  }
+  function rowKey(r){return r.number?r.repo+'#'+r.number:r.sha}
+  function selectedRow(r){return selected&&(rowKey(selected)===rowKey(r)||!r.number&&selected.sha?.startsWith(r.sha))}
+  function list(){
+    const current=find('.rv-list')
+    const top=current.scrollTop
+    current.innerHTML=rows.map((row,i)=>{
+      const title=row.number?row.title:row.message
+      const line=row.number?chip(row)+'<span>#'+row.number+'</span>'+(!repo?'<span class="clip">'+esc(row.repo)+'</span>':''):
+        icon('git-commit-horizontal')+'<code>'+esc(row.sha)+'</code>'
+      return '<button class="rv-row '+(selectedRow(row)?'rv-current':'')+'" data-row="'+i+'" title="'+esc(title)+'">'+
+        '<div>'+line+'<time>'+date(row.date)+'</time></div><strong>'+esc(title||'(no subject)')+'</strong>'+
+        '<small>'+esc(row.author||'Unknown author')+'</small></button>'
+    }).join('')
+    current.scrollTop=top
+  }
+  function clearDetail(message='Select a review to see its changes.'){
+    selected=details=null;focused=-1
+    detailId++;fileId++
+    history.replaceState(null,'',location.pathname+location.search+lastHash)
+    find('.rv-work').innerHTML=note(message)
+    root.classList.remove('rv-chosen')
+  }
+  async function load({append=false,refresh=false,initial,quiet=false}={}){
+    const serial=++generation
+    loadingList=true
+    const queue=find('.rv-list'),footer=find('.rv-footer'),notice=find('.rv-notice')
+    if(!append&&!quiet){
+      clearDetail(view==='pulls'?'Choose a pull request to review.':'Choose a commit to see its diff.')
+      rows=[];queue.innerHTML=loading(view==='pulls'?'Loading pull requests…':'Loading commits…')
+    }
+    if(!quiet)footer.replaceChildren()
+    if(!obsolete&&!quiet)notice.hidden=true
+    const page=append?Number(footer.dataset.next||2):1
+    let more=false,source='',total=0,warnings=[]
+    try{
+      if(view==='commits'){
+        const data=await request('history',{offset:rows.length,...(path?{path}:{})})
+        if(serial!==generation)return
+        rows.push(...data)
+        more=data.length===50
+        source='git-history'
+      }else{
+        const repos=repo?[repo]:config.repositories
+        if(!repos.length){
+          queue.innerHTML=note(config.offline?'GitHub is disabled by --offline.':'No GitHub origin. Start CodeAtlas with --review-repo owner/name to add a repository.')
+          return
+        }
+        const results=await Promise.allSettled(repos.map(name=>request('pulls',{repo:name,state,q:query,author,page,refresh})))
+        if(serial!==generation)return
+        const pageRows=[]
+        for(const [idx,res] of results.entries()){
+          if(res.status==='rejected'){warnings.push(repos[idx]+' · '+res.reason.message);continue}
+          const {list:batch,source:via,repository,auth}=res.value
+          if(res.value.limited)warnings.push(repository+' · Showing up to 300 Git refs, prioritizing open PRs.')
+          if(!source||via==='git')source=via
+          if(auth==='anonymous')warnings.push('Public GitHub access · Sign in with gh auth login for private PRs and comments.')
+          for(const person of batch.authors)authors.add(person)
+          pageRows.push(...batch.items.map(r=>({...r,repo:repository,source:via})))
+          more||=batch.more
+          total+=batch.total
+        }
+        if(quiet&&(!source||dirty()||append))return
+        if(!append)rows=[]
+        const known=new Set(rows.map(rowKey))
+        rows.push(...pageRows.filter(r=>!known.has(rowKey(r))).sort((a,b)=>b.date.localeCompare(a.date)))
+        find('#rv-authors').innerHTML=[...authors].sort().map(name=>'<option value="'+esc(name)+'"></option>').join('')
+        if(source==='git')warnings.unshift('Git refs · Read-only. Authors and titles come from commits. Sign in with gh auth login and restart for full PR metadata and comments.')
+        if(source==='demo')warnings.unshift('Demo reviews from local Starfall commits. No GitHub connection.')
+      }
+      list()
+      if(!rows.length)queue.innerHTML=note(warnings.length&&!source?'Could not load the queue.':view==='commits'?'No commits for this path.':'No matching pull requests.')+
+        (view==='pulls'&&source?control('reset','Clear filters'):'')
+      if(more)queue.insertAdjacentHTML('beforeend',control('more','Load more'))
+      footer.dataset.next=String(page+1)
+      footer.innerHTML='<strong>'+rows.length+(total>rows.length?' of '+total:'')+(view==='pulls'?' pull request':' commit')+(Math.max(total,rows.length)===1?'':'s')+'</strong>'+
+        [...new Set(warnings)].map(w=>'<div>'+esc(w)+'</div>').join('')
+      find('.rv-live').textContent=view==='pulls'?'Checked '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):getStatus().sha.slice(0,8)
+      if(quiet||append)return
+      let choice
+      if(initial?.id)choice=rows.find(c=>c.sha?.startsWith(initial.id)||initial.id.startsWith(c.sha))||{sha:initial.id}
+      if(initial?.number){
+        choice=rows.find(r=>r.number===initial.number&&r.repo===initial.repo)||
+          {number:initial.number,repo:initial.repo,source:initial.source||'github'}
+      }
+      if(initial?.preferred)preferred=initial.preferred
+      if(choice||(!mobile()&&rows.length))await choose(choice||rows[0])
+    }catch(error){
+      if(serial===generation&&!quiet)queue.innerHTML=note(error.message)+control('refresh','Retry')
+    }finally{if(serial===generation)loadingList=false}
+  }
+  async function choose(row){
+    if(!row||!proceed())return
+    const id=++detailId
+    fileId++;selected=row;details=null;focused=-1
+    root.classList.add('rv-chosen')
+    const work=find('.rv-work')
+    work.innerHTML=loading('Reading changes…')
+    listHighlight()
+    try{
+      const data=row.number?await request('pull',{repo:row.repo,number:row.number,source:row.source}):await request('commit',{id:row.sha})
+      if(id!==detailId)return
+      details=data
+      readViewed()
+      if(!row.number)selected={...row,sha:data.sha}
+      listHighlight()
+      const p=data.pull
+      const [title,...rest]=p?[p.title]:data.message.split('\n')
+      const description=(p?data.body:rest.join('\n')).trim()
+      const head=p?chip(p)+'<span>#'+p.number+'</span>':'<code>'+esc(short(data.sha))+'</code>'
+      const by=esc((p||data).author||'Unknown')+' · '+date((p||data).date)
+      const context=p?esc(row.repo)+' · '+esc(data.head)+' → '+esc(data.base):'Parent '+esc(short(data.parent)||'—')
+      const files=data.files
+      const sum=k=>files.reduce((n,f)=>n+f[k],0)
+      work.innerHTML='<div class="rv-summary"><div class="rv-summary-top">'+control('back','List','arrow-left')+head+
+        '<span class="clip">'+by+'</span><div class="spacer"></div>'+control('copy','Copy link','link')+(p?link(p.url):'')+'</div>'+
+        '<h2>'+esc(title)+'</h2><div class="rv-branch">'+context+'</div>'+
+        (description?'<details><summary>Description</summary><div>'+esc(description)+'</div></details>':'')+
+        (data.truncated?'<small class="rv-warn">Some files or patches are incomplete.</small>':'')+
+        (p&&row.source==='github'&&!data.canComment?'<small class="rv-warn">Read-only review · Sign in with GitHub to comment on unlocked PRs.</small>':'')+
+        '</div><div class="rv-filesbar">'+control('toggle-files','<span>'+files.length+(files.length===1?' file':' files')+'</span>','list-tree')+
+        '<span class="rv-green">+'+sum('additions')+'</span><span class="rv-red">−'+sum('deletions')+'</span>'+
+        '<div class="spacer"></div>'+(p&&files.length?control('viewed','Viewed')+control('unread','Next unread'):'')+
+        '<span class="rv-counter"></span>'+control('prev','','arrow-up')+control('next','','arrow-down')+'</div>'+
+        '<div class="rv-main"><div class="rv-files"></div><div class="rv-diff"></div></div>'
+      find('[data-rv="prev"]').title='Previous file (K)'
+      find('[data-rv="next"]').title='Next file (J)'
+      renderFiles()
+      let chosen=files.findIndex(f=>f.path===(preferred||path))
+      if(chosen<0)chosen=files.findIndex(f=>f.path.endsWith('.cs')&&!viewed.has(f.path))
+      if(chosen<0)chosen=files.findIndex(f=>!viewed.has(f.path))
+      preferred=''
+      if(files.length)await showFile(Math.max(0,chosen))
+      else{
+        find('.rv-main').classList.add('rv-collapsed')
+        find('.rv-diff').innerHTML=note(data.truncated?description||'Files unavailable.':'No files changed.')
+        setLink()
+      }
+    }catch(error){if(id===detailId)work.innerHTML=note(error.message)+control('back','Back to list')+control('retry','Retry')}
+  }
+  function listHighlight(){
+    for(const b of many('[data-row]'))b.classList.toggle('rv-current',!!selectedRow(rows[b.dataset.row]))
+    find('.rv-row.rv-current')?.scrollIntoView({block:'nearest'})
+  }
+  function renderFiles(){
+    const counts=new Map()
+    for(const c of details.comments||[])counts.set(c.path,(counts.get(c.path)||0)+1)
+    find('.rv-files').innerHTML=details.files.map((f,i)=>{
+      const label=base(f.path)
+      return '<button data-rvfile="'+i+'" title="'+esc(f.path)+'"><span class="rv-mark rv-'+esc(f.status)+'">'+esc(f.status[0].toUpperCase())+
+        '</span><div><strong>'+esc(label)+'</strong><small>'+esc(f.path.slice(0,-label.length))+'</small></div>'+
+        (counts.has(f.path)?'<b>'+counts.get(f.path)+'</b>':'')+'</button>'
+    }).join('')
+    markFile()
+  }
+  function markFile(){
+    for(const el of many('[data-rvfile]')){
+      el.classList.toggle('rv-current',+el.dataset.rvfile===focused)
+      el.classList.toggle('rv-read',viewed.has(details.files[+el.dataset.rvfile].path))
+    }
+    const toggle=find('[data-rv="viewed"]')
+    if(toggle){
+      const checked=viewed.has(details.files[focused]?.path)
+      toggle.disabled=focused<0
+      toggle.setAttribute('aria-pressed',checked)
+      toggle.textContent=(checked?'✓ ':'')+'Viewed '+viewed.size+'/'+details.files.length
+      toggle.title='Mark file as viewed in this browser (V)'
+      find('[data-rv="unread"]').disabled=viewed.size===details.files.length
+    }
+    find('[data-rv="prev"]').disabled=focused<=0
+    find('[data-rv="next"]').disabled=focused<0||focused>=details.files.length-1
+    find('.rv-counter').textContent=focused<0?'':(focused+1)+' / '+details.files.length
+  }
+  async function showFile(i){
+    if(!details?.files[i]||!proceed())return
+    const seq=++fileId
+    const row=selected, data=details
+    const dest=find('.rv-diff')
+    focused=i;markFile();setLink()
+    find('[data-rvfile="'+i+'"]')?.scrollIntoView({block:'nearest'})
+    if(innerWidth<1080)find('.rv-main').classList.remove('rv-expanded')
+    dest.innerHTML=loading('Loading diff…')
+    try{
+      let file=data.files[i]
+      const path=file.path
+      if(!file.patch&&!file.binary&&row.source!=='github'){
+        file=await request(row.number?'pull/file':'commit/file',row.number?
+          {repo:row.repo,number:row.number,head:data.headSha,path}:{id:data.sha,path})
+        if(seq!==fileId)return
+        data.files[i]=file
+      }
+      const canOpen=(!row.number||row.repo===config.origin)&&getStatus().files.includes(path)
+      const onOpen=canOpen?line=>{
+        if(!proceed())return
+        close()
+        if(!obsolete){
+          openFile({file:path,line})
+          if((data.headSha||data.sha)!==getStatus().sha)toast('Showing the indexed revision · '+short(getStatus().sha))
+        }
+      }:null
+      const onComment=async input=>{
+        const c=await request('pull/comment',{repo:row.repo,number:row.number},{...input,head:data.headSha})
+        data.comments.push(c)
+        if(seq===fileId){renderFiles();if(!obsolete)find('.rv-notice').hidden=true}
+        return c
+      }
+      renderDiff(dest,{file,comments:data.comments||[],canComment:data.canComment,onOpen,onComment})
+    }catch(error){
+      if(seq===fileId)dest.innerHTML=note(error.message)+control('retry-file','Retry')
+    }
+  }
+  async function open(next='pulls',initial={}){
+    if(!getStatus()?.sha||!proceed())return
+    if(!active()){
+      lastHash=location.hash
+      root.showModal()
+      refreshTimer=setInterval(()=>{
+        if(view==='pulls'&&!loadingList&&rows.length<=30&&!dirty()&&!obsolete&&!document.hidden&&!root.querySelector('input:focus'))
+          void load({quiet:true})
+      },90000)
+    }
+    const serial=++generation
+    clearTimeout(timer)
+    view=next;path=initial.path||'';preferred=initial.preferred||''
+    if(initial.number)state='all'
+    shell()
+    try{
+      config??=await request('reviews')
+      if(serial!==generation)return
+      if(!config.repositories.includes(repo))repo=config.repositories.length===1?config.repositories[0]:''
+      if(initial.repo&&config.repositories.includes(initial.repo))repo=initial.repo
+      filters()
+      await load({initial})
+    }catch(error){if(serial===generation)find('.rv-work').innerHTML=note(error.message)}
+  }
+  async function fromLink(hash){
+    const pr=Number(hash.get('pr')),preferred=hash.get('diff')
+    if(Number.isInteger(pr)&&pr>0)await open('pulls',{number:pr,repo:hash.get('repo'),source:hash.get('source'),preferred})
+    else if(hash.get('commit'))await open('commits',{id:hash.get('commit'),preferred})
+  }
+  root.addEventListener('click',async event=>{
+    const b=event.target.closest('button')
+    if(!b)return
+    if(b.dataset.row!=null)return choose(rows[+b.dataset.row])
+    if(b.dataset.rvfile!=null)return showFile(+b.dataset.rvfile)
+    const action=b.dataset.rv
+    if(!action)return
+    if(action==='copy'){
+      try{await navigator.clipboard.writeText(location.href);b.textContent='Copied'}catch{b.textContent='Copy failed'}
+      return
+    }
+    if(!proceed())return
+    clearTimeout(timer)
+    readFilters()
+    if(Object.hasOwn(states,action)){state=action;markFilters();return load()}
+    switch(action){
+      case 'close':return close()
+      case 'back':return root.classList.remove('rv-chosen')
+      case 'pulls':case 'commits':return open(action)
+      case 'file-history':return open('commits',{path:currentPath(),preferred:currentPath()})
+      case 'all-history':return open('commits')
+      case 'reset':state='all';query=author='';filters();return load()
+      case 'more':if(!loadingList)return load({append:true});break
+      case 'refresh':return config?load({refresh:true,initial:selected?.number?{...selected,preferred:details?.files[focused]?.path}:{id:selected?.sha}}):open(view)
+      case 'retry':return choose(selected)
+      case 'retry-file':return showFile(focused)
+      case 'viewed':return toggleViewed()
+      case 'unread':
+        for(let k=1;k<=details.files.length;k++){
+          const i=(focused+k)%details.files.length
+          if(!viewed.has(details.files[i].path))return showFile(i)
+        }
+        return
+      case 'prev':return showFile(focused-1)
+      case 'next':return showFile(focused+1)
+      case 'toggle-files':return find('.rv-main').classList.toggle(innerWidth<1080?'rv-expanded':'rv-collapsed')
+    }
+  })
+  root.addEventListener('keydown',event=>{
+    if(event.target.closest('textarea,input,select')||event.ctrlKey||event.metaKey||event.altKey)return
+    if(event.code==='KeyV'&&!event.repeat)toggleViewed()
+    if(event.code==='KeyJ'||event.code==='KeyK'){
+      event.preventDefault()
+      void showFile(focused+(event.code==='KeyJ'?1:-1))
+    }
+  })
+  return {open,active,outdated,fromLink}
+}

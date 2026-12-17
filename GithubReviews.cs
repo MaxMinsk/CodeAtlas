@@ -1,0 +1,384 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+internal sealed class GithubReviews
+{
+    private const string ApiRoot = "https://api.github.com/";
+    private const string ApiVersion = "2022-11-28";
+    private const string Accept = "application/vnd.github+json";
+    private const int PullPageSize = 30;
+    private const int DetailPageSize = 100;
+    private const int FilePageLimit = 30;
+    private const int CommentPageLimit = 20;
+    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
+    {
+        Timeout = TimeSpan.FromSeconds(30)
+    };
+
+    private readonly string repository;
+    private readonly string repositoryPath;
+    private readonly string? accessToken;
+    private readonly Lazy<string?> cli;
+
+    public GithubReviews(string repository)
+    {
+        if (!Regex.IsMatch(repository, @"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\z")
+            || repository.Split('/')[1] is "." or "..")
+            throw new ArgumentException("Select a GitHub repository in owner/name format.", nameof(repository));
+
+        this.repository = repository;
+        repositoryPath = $"repos/{repository}";
+        accessToken = new[] { "GH_TOKEN", "GITHUB_TOKEN" }
+            .Select(Environment.GetEnvironmentVariable)
+            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();
+        cli = new Lazy<string?>(() => accessToken is null ? FindAuthenticatedCli() : null);
+    }
+
+    public string AuthMode => accessToken is not null ? "token" : cli.Value is not null ? "gh" : "anonymous";
+
+    public async Task<PullPage> List(string state, string? author, string? query, int page, CancellationToken token)
+    {
+        if (page < 1) throw new ReviewException(400, "Choose a positive page number.");
+        string stateFilter = state switch
+        {
+            "all" => "",
+            "open" => " is:open",
+            "merged" => " is:merged",
+            "closed" => " is:closed is:unmerged",
+            _ => throw new ReviewException(400, "Choose Open, Merged, Closed, or All.")
+        };
+
+        var search = new StringBuilder($"repo:{repository} is:pr{stateFilter}");
+        author = author?.Trim();
+        if (!string.IsNullOrEmpty(author))
+        {
+            if (!Regex.IsMatch(author, @"\A(?:app/)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,99})(?:\[bot\])?\z"))
+                throw new ReviewException(400, "Enter a valid GitHub username.");
+            if (author.EndsWith("[bot]", StringComparison.Ordinal))
+                author = "app/" + author[..^5].Replace("app/", "", StringComparison.Ordinal);
+            search.Append(" author:").Append(author);
+        }
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            if (query.Length > 200)
+                throw new ReviewException(400, "Keep the search text to 200 characters or fewer.");
+            // Quotes make the search text literal and keep GitHub qualifiers under our control.
+            string phrase = query.Replace('"', ' ').Replace('\\', ' ');
+            phrase = string.Join(' ', phrase.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            if (phrase.Length > 0)
+                search.Append(" in:title,body \"").Append(phrase).Append('"');
+        }
+
+        if ((long)(page - 1) * PullPageSize >= 1000)
+            throw new ReviewException(400, "GitHub limits search to the first 1,000 results. Narrow your search.");
+        string endpoint = FormattableString.Invariant(
+            $"search/issues?q={Uri.EscapeDataString(search.ToString())}&sort=updated&order=desc&per_page={PullPageSize}&page={page}");
+        var result = await Request(endpoint, token);
+        PullItem[] items = Child(result.Body, "items").EnumerateArray()
+            .Where(item => string.Equals(Text(item, "repository_url"), ApiRoot + repositoryPath, StringComparison.OrdinalIgnoreCase))
+            .Where(item => Child(item, "pull_request").ValueKind == JsonValueKind.Object)
+            .Select(ParsePull).ToArray();
+        int total = Number(result.Body, "total_count");
+        return new PullPage(items, total, page * PullPageSize < Math.Min(1000, total),
+            items.Select(item => item.Author).Where(name => name != "ghost")
+                .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray());
+    }
+
+    public async Task<PullDetails> Details(int number, CancellationToken token)
+    {
+        string endpoint = PullPath(number);
+        var pull = (await Request(endpoint, token)).Body;
+        var filesTask = ReadPages(endpoint + "/files", FilePageLimit, ParseFile, token);
+        var commentsTask = ReadPages(endpoint + "/comments", CommentPageLimit, ParseComment, token);
+        await Task.WhenAll(filesTask, commentsTask);
+        var files = await filesTask;
+        var comments = await commentsTask;
+        string head = Text(Child(pull, "head"), "sha");
+        var item = ParsePull(pull);
+        return new PullDetails(item, Text(pull, "body"), Text(Child(pull, "base"), "ref"),
+            Text(Child(pull, "head"), "ref"), head, files.Items, comments.Items,
+            files.Truncated || comments.Truncated || Number(pull, "changed_files") > files.Items.Length
+                || files.Items.Any(file => file.Truncated),
+            AuthMode != "anonymous" && IsSha(head) && !Flag(pull, "locked"));
+    }
+
+    public async Task<ReviewComment> Comment(int number, string head, string path, int line, string side, string body,
+        CancellationToken token)
+    {
+        string endpoint = PullPath(number);
+        if (AuthMode == "anonymous")
+            throw new ReviewException(401, "Sign in with GitHub CLI or set GH_TOKEN with pull request write access.");
+        if (!IsSha(head) || string.IsNullOrEmpty(path) || path.Length > 4096
+            || line < 1 || side is not ("LEFT" or "RIGHT") || string.IsNullOrWhiteSpace(body) || body.Length > 65536)
+            throw new ReviewException(400, "Choose a valid diff line and enter a comment of 65,536 characters or fewer.");
+
+        CheckReviewHead((await Request(endpoint, token)).Body, head);
+        ReviewFile? target = null;
+        for (int page = 1; page <= FilePageLimit; page++)
+        {
+            var result = await Request(PagePath(endpoint + "/files", page), token);
+            target = result.Body.EnumerateArray().Select(ParseFile)
+                .FirstOrDefault(file => string.Equals(file.Path, path, StringComparison.Ordinal));
+            if (target is not null || !result.More) break;
+        }
+        if (target is null || target.Truncated || target.Binary || !ReviewDiff.Valid(target.Patch, line, side))
+            throw new ReviewException(422, "This line is no longer available for an inline comment. Reload the pull request.");
+
+        var payload = JsonSerializer.Serialize(new { body, commit_id = head, path, line, side });
+        CheckReviewHead((await Request(endpoint, token)).Body, head);
+        return ParseComment((await Request(endpoint + "/comments", token, payload)).Body);
+    }
+
+    private static void CheckReviewHead(JsonElement pull, string head)
+    {
+        if (Flag(pull, "locked")) throw new ReviewException(403, "This pull request is locked.");
+        if (!string.Equals(Text(Child(pull, "head"), "sha"), head, StringComparison.OrdinalIgnoreCase))
+            throw new ReviewException(409, "The pull request head changed. Reload the diff before commenting.");
+    }
+
+    private static bool IsSha(string? value) =>
+        value is not null && value.Length is 40 or 64 && value.All(Uri.IsHexDigit);
+
+    private string PullPath(int number)
+    {
+        if (number < 1) throw new ReviewException(400, "Choose a valid pull request number.");
+        return FormattableString.Invariant($"{repositoryPath}/pulls/{number}");
+    }
+
+    private static string PagePath(string endpoint, int page) =>
+        FormattableString.Invariant($"{endpoint}?per_page={DetailPageSize}&page={page}");
+
+    private async Task<(T[] Items, bool Truncated)> ReadPages<T>(string endpoint, int limit,
+        Func<JsonElement, T> parse, CancellationToken token)
+    {
+        var items = new List<T>();
+        for (int page = 1; page <= limit; page++)
+        {
+            var result = await Request(PagePath(endpoint, page), token);
+            items.AddRange(result.Body.EnumerateArray().Select(parse));
+            if (!result.More) return (items.ToArray(), false);
+        }
+        return (items.ToArray(), true);
+    }
+
+    private static PullItem ParsePull(JsonElement value)
+    {
+        bool merged = Flag(value, "merged") || OptionalText(Child(value, "pull_request"), "merged_at") is not null;
+        return new PullItem(Number(value, "number"), Text(value, "title"), Author(value),
+            merged ? "merged" : Text(value, "state"), Flag(value, "draft"),
+            Text(value, "updated_at"), Text(value, "html_url"));
+    }
+
+    private static ReviewFile ParseFile(JsonElement value)
+    {
+        string? patch = OptionalText(value, "patch");
+        int additions = Number(value, "additions");
+        int deletions = Number(value, "deletions");
+        bool binary = Flag(value, "binary") || patch?.StartsWith("Binary files ", StringComparison.Ordinal) == true
+            || patch?.StartsWith("GIT binary patch", StringComparison.Ordinal) == true;
+        bool truncated = !binary && !PatchComplete(patch, additions, deletions);
+        return new ReviewFile(Text(value, "filename"), OptionalText(value, "previous_filename"),
+            Text(value, "status"), additions, deletions, patch, truncated, binary);
+    }
+
+    private static bool PatchComplete(string? patch, int additions, int deletions)
+    {
+        if (patch is null) return additions == 0 && deletions == 0;
+        foreach (Range range in patch.AsSpan().Split('\n'))
+        {
+            ReadOnlySpan<char> line = patch.AsSpan(range);
+            if (line.StartsWith("+", StringComparison.Ordinal)) additions--;
+            if (line.StartsWith("-", StringComparison.Ordinal)) deletions--;
+        }
+        return additions == 0 && deletions == 0;
+    }
+
+    private static ReviewComment ParseComment(JsonElement value)
+    {
+        var id = Child(value, "id");
+        var line = Child(value, "line");
+        return new ReviewComment(id.ValueKind == JsonValueKind.Number ? id.GetInt64() : 0,
+            Author(value), Text(value, "body"), Text(value, "path"),
+            line.ValueKind == JsonValueKind.Number ? line.GetInt32() : null,
+            Text(value, "side"), Text(value, "created_at"), Text(value, "html_url"));
+    }
+
+    private static JsonElement Child(JsonElement value, string name) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var child) ? child : default;
+    private static string? OptionalText(JsonElement value, string name) =>
+        Child(value, name) is { ValueKind: JsonValueKind.String } child ? child.GetString() : null;
+    private static string Text(JsonElement value, string name) => OptionalText(value, name) ?? "";
+    private static int Number(JsonElement value, string name) =>
+        Child(value, name) is { ValueKind: JsonValueKind.Number } child ? child.GetInt32() : 0;
+    private static bool Flag(JsonElement value, string name) => Child(value, name).ValueKind == JsonValueKind.True;
+    private static string Author(JsonElement value) => OptionalText(Child(value, "user"), "login") ?? "ghost";
+
+    private async Task<ApiResult> Request(string endpoint, CancellationToken token, string? payload = null)
+    {
+        try
+        {
+            if (cli.Value is string gh) return await RequestWithCli(gh, endpoint, payload, token);
+
+            using var request = new HttpRequestMessage(payload is null ? HttpMethod.Get : HttpMethod.Post, ApiRoot + endpoint);
+            request.Headers.UserAgent.ParseAdd("CodeAtlas/1.0");
+            request.Headers.Accept.ParseAdd(Accept);
+            request.Headers.Add("X-GitHub-Api-Version", ApiVersion);
+            if (accessToken is not null)
+            {
+                if (!Regex.IsMatch(accessToken, @"\A[A-Za-z0-9_.~+/-]+=*\z"))
+                    throw new ReviewException(401, "The GitHub token has an invalid format. Check GH_TOKEN or GITHUB_TOKEN.");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            }
+            if (payload is not null)
+                request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            else
+                request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+            using var response = await Http.SendAsync(request, token);
+            if (!response.IsSuccessStatusCode)
+                throw ApiError((int)response.StatusCode, response.Headers.RetryAfter is not null
+                    || response.Headers.TryGetValues("X-RateLimit-Remaining", out var limits) && limits.Contains("0"),
+                    payload is not null);
+            using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(token), cancellationToken: token);
+            bool more = response.Headers.TryGetValues("Link", out var links) && links.Any(HasNext);
+            return new ApiResult(document.RootElement.Clone(), more);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw Unavailable(payload is not null, true);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or Win32Exception)
+        {
+            throw Unavailable(payload is not null, false);
+        }
+    }
+
+    private static async Task<ApiResult> RequestWithCli(string executable, string endpoint, string? payload, CancellationToken token)
+    {
+        string[] arguments = ["api", endpoint, "--hostname", "github.com", "--include", "--method",
+            payload is null ? "GET" : "POST", "-H", $"Accept: {Accept}", "-H", $"X-GitHub-Api-Version: {ApiVersion}"];
+        if (payload is not null)
+            arguments = [.. arguments, "-H", "Content-Type: application/json", "--input", "-"];
+        else
+            arguments = [.. arguments, "-H", "Cache-Control: no-cache"];
+        var result = await RunCli(executable, arguments, payload, TimeSpan.FromSeconds(30), token);
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        using var lines = new StringReader(result.Output);
+        string[] statusParts = (lines.ReadLine() ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (statusParts.Length < 2 || !statusParts[0].StartsWith("HTTP/", StringComparison.Ordinal)
+            || !int.TryParse(statusParts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int status))
+            throw Unavailable(payload is not null, false);
+
+        while (lines.ReadLine() is { Length: > 0 } line)
+        {
+            int split = line.IndexOf(':');
+            if (split > 0) headers[line[..split]] = line[(split + 1)..].Trim();
+        }
+        if (status is < 200 or >= 300)
+            throw ApiError(status, headers.ContainsKey("Retry-After")
+                || headers.GetValueOrDefault("X-RateLimit-Remaining") == "0", payload is not null);
+        if (result.ExitCode != 0) throw Unavailable(payload is not null, false);
+        using var document = JsonDocument.Parse(lines.ReadToEnd());
+        return new ApiResult(document.RootElement.Clone(), HasNext(headers.GetValueOrDefault("Link", "")));
+    }
+
+    private static bool HasNext(string value) => value.Contains("rel=\"next\"", StringComparison.OrdinalIgnoreCase);
+
+    private static ReviewException ApiError(int status, bool rateLimited, bool write) => status switch
+    {
+        429 => new ReviewException(429, "GitHub rate limited the request. Wait and try again."),
+        403 when rateLimited => new ReviewException(429, "GitHub rate limited the request. Wait and try again."),
+        401 => new ReviewException(401, "GitHub could not authenticate. Sign in again or update GH_TOKEN."),
+        403 => new ReviewException(403, write
+            ? "GitHub denied the comment. Check pull request write access for this repository."
+            : "GitHub denied access. Check repository permissions and organization SSO."),
+        404 => new ReviewException(404, "GitHub could not find the repository or pull request. Check the name and access."),
+        409 when write => new ReviewException(409, "GitHub reported a conflict. Reload the pull request before retrying."),
+        422 => new ReviewException(422, write
+            ? "GitHub rejected the comment. Reload the diff and check the selected line."
+            : "GitHub rejected the search or request. Check the selected repository and filters."),
+        _ => Unavailable(write, false)
+    };
+
+    private static ReviewException Unavailable(bool write, bool timedOut) => new(timedOut ? 504 : 502,
+        write
+            ? "GitHub did not confirm the comment. Reload the pull request before trying again."
+            : timedOut ? "GitHub took too long to respond. Try again." : "GitHub could not complete the request. Try again.");
+
+    private static string? FindAuthenticatedCli()
+    {
+        string executable = OperatingSystem.IsWindows() ? "gh.exe" : "gh";
+        foreach (string entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+        {
+            string folder = entry.Trim().Trim('"');
+            if (!Path.IsPathFullyQualified(folder)) continue;
+            string path = Path.GetFullPath(Path.Combine(folder, executable));
+            string fromRepository = Path.GetRelativePath(Environment.CurrentDirectory, path);
+            if (!Path.IsPathRooted(fromRepository) && !fromRepository.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                continue;
+            if (!File.Exists(path)) continue;
+            try
+            {
+                var status = RunCli(path, ["auth", "status", "--hostname", "github.com"], null,
+                    TimeSpan.FromSeconds(5), CancellationToken.None).GetAwaiter().GetResult();
+                return status.ExitCode == 0 ? path : null;
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or Win32Exception or IOException)
+            {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunCli(string executable, string[] arguments,
+        string? input, TimeSpan timeout, CancellationToken token)
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+        cancel.CancelAfter(timeout);
+        var info = new ProcessStartInfo(executable)
+        {
+            WorkingDirectory = OperatingSystem.IsWindows() ? Path.GetPathRoot(Environment.SystemDirectory)! : "/",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = Encoding.UTF8
+        };
+        foreach (string argument in arguments) info.ArgumentList.Add(argument);
+        info.Environment["GH_PROMPT_DISABLED"] = "1";
+        info.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
+        info.Environment["GH_NO_EXTENSION_UPDATE_NOTIFIER"] = "1";
+        info.Environment["NO_COLOR"] = "1";
+        foreach (string variable in new[] { "GH_DEBUG", "GH_FORCE_TTY", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE" })
+            info.Environment.Remove(variable);
+
+        using var process = Process.Start(info)!;
+        try
+        {
+            var stdout = process.StandardOutput.ReadToEndAsync(cancel.Token);
+            var drainErrors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, cancel.Token);
+            if (input is not null)
+                await process.StandardInput.WriteAsync(input.AsMemory(), cancel.Token);
+            process.StandardInput.Close();
+            await Task.WhenAll(stdout, drainErrors, process.WaitForExitAsync(cancel.Token));
+            return (process.ExitCode, await stdout);
+        }
+        finally
+        {
+            try
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
+        }
+    }
+
+    private sealed record ApiResult(JsonElement Body, bool More);
+}

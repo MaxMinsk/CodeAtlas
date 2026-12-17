@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
-record Annotation(string Sha, string Author, string Date, string Message);
+record Annotation(string Sha, string Author, string Date, string Message, string FullSha);
 record Revision(string Sha, string Author, string Date, string Message);
 
 sealed class GitSource(string directory)
@@ -116,9 +116,69 @@ sealed class GitSource(string directory)
         Run("diff","--no-ext-diff","--no-renames","--name-only","-z",previous,sha,"--")
             .Split('\0',StringSplitOptions.RemoveEmptyEntries);
 
-    public string Run(params string[] args) => Execute(null, null, args);
+    public string Run(params string[] args) => Execute(null, null, false, args).Output;
 
-    private ProcessStartInfo StartInfo()
+    public bool IsAncestor(string ancestor, string descendant) =>
+        Execute(null, null, true, "merge-base", "--is-ancestor", ancestor, descendant).ExitCode == 0;
+
+    public IEnumerable<(string Value, bool Truncated)> ReadNulFields(params string[] args)
+    {
+        const int limit = 65536;
+        using var process = Process.Start(StartInfo(args))!;
+        var errors = process.StandardError.ReadToEndAsync();
+        var field = new StringBuilder();
+        var buffer = new char[8192];
+        bool truncated = false;
+        try
+        {
+            int count;
+            while ((count = process.StandardOutput.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                int start = 0;
+                while (start < count)
+                {
+                    int end = Array.IndexOf(buffer, '\0', start, count - start);
+                    int length = (end < 0 ? count : end) - start;
+                    int take = Math.Min(length, limit - field.Length);
+                    field.Append(buffer, start, take);
+                    truncated |= take < length;
+                    if (end < 0) break;
+                    yield return (field.ToString(), truncated);
+                    field.Clear();
+                    truncated = false;
+                    start = end + 1;
+                }
+            }
+            process.WaitForExit();
+            if (process.ExitCode != 0) throw new InvalidOperationException(errors.Result);
+            if (field.Length > 0) throw new IOException("Incomplete NUL-delimited Git output.");
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill();
+        }
+    }
+
+    public (string Output, bool Truncated) RunLimited(int limit, params string[] args)
+    {
+        using var process = Process.Start(StartInfo(args))!;
+        var errors = process.StandardError.ReadToEndAsync();
+        try
+        {
+            var buffer = new char[limit + 1];
+            int length = process.StandardOutput.ReadBlock(buffer, 0, buffer.Length);
+            if (length > limit) return (new string(buffer, 0, limit), true);
+            process.WaitForExit();
+            if (process.ExitCode != 0) throw new InvalidOperationException(errors.Result);
+            return (new string(buffer, 0, length), false);
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill();
+        }
+    }
+
+    private ProcessStartInfo StartInfo(params string[] args)
     {
         var info = new ProcessStartInfo("git")
         {
@@ -129,13 +189,13 @@ sealed class GitSource(string directory)
         info.Environment["GIT_OPTIONAL_LOCKS"] = "0";
         info.Environment["GIT_NO_LAZY_FETCH"] = "1";
         info.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        foreach (var arg in args) info.ArgumentList.Add(arg);
         return info;
     }
 
-    private string Execute(string? author, string? date, params string[] args)
+    private (string Output, int ExitCode) Execute(string? author, string? date, bool allowFalse, params string[] args)
     {
-        var info = StartInfo();
-        foreach (var arg in args) info.ArgumentList.Add(arg);
+        var info = StartInfo(args);
         if (author != null)
         {
             foreach (var role in new[] { "AUTHOR", "COMMITTER" })
@@ -149,8 +209,8 @@ sealed class GitSource(string directory)
         var error = proc.StandardError.ReadToEndAsync();
         string result = proc.StandardOutput.ReadToEnd();
         proc.WaitForExit();
-        if (proc.ExitCode != 0) throw new InvalidOperationException(error.Result);
-        return args[0] is "ls-tree" or "diff" ? result : result.ReplaceLineEndings("\n");
+        if (proc.ExitCode != 0 && !(allowFalse && proc.ExitCode == 1)) throw new InvalidOperationException(error.Result);
+        return (args[0] is "ls-tree" or "diff" ? result : result.ReplaceLineEndings("\n"), proc.ExitCode);
     }
 
     public void Seed(string template)
@@ -172,7 +232,7 @@ sealed class GitSource(string directory)
         void Commit(string who, int day, string message)
         {
             Run("add", ".");
-            Execute(who, $"2026-12-{day:00}T12:00:00+03:00", "commit", "--no-gpg-sign", "-m", message);
+            Execute(who, $"2026-12-{day:00}T12:00:00+03:00", false, "commit", "--no-gpg-sign", "-m", message);
         }
         string service = Path.Combine(directory, "Starfall.Core/Combat/DamageService.cs");
         string current = File.ReadAllText(service);
@@ -201,14 +261,14 @@ sealed class GitSource(string directory)
     {
         List<Annotation> rows = [];
         string id = "", author = "", date = "", message = "";
-        foreach (var line in Run("blame", "--line-porcelain", sha, "--", file).Split('\n'))
+        foreach (var line in Run("--literal-pathspecs","blame", "--line-porcelain", sha, "--", file).Split('\n'))
         {
-            if (line.StartsWith('\t')) rows.Add(new(id, author, date, message));
+            if (line.StartsWith('\t')) rows.Add(new(id[..Math.Min(7,id.Length)], author, date, message,id));
             else if (line.StartsWith("author ")) author = line[7..];
             else if (line.StartsWith("author-time "))
                 date = DateTimeOffset.FromUnixTimeSeconds(long.Parse(line[12..])).ToString("dd MMM", CultureInfo.InvariantCulture);
             else if (line.StartsWith("summary ")) message = line[8..];
-            else if (line.Length > 40 && line[40] == ' ') id = line[..7];
+            else if (line.IndexOf(' ') == sha.Length && Uri.IsHexDigit(line[0])) id = line[..sha.Length];
         }
         return rows;
     }

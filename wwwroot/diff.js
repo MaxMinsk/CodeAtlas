@@ -1,0 +1,410 @@
+const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
+const keywords = new Set((
+  'abstract as async await base bool break byte case catch char checked class const continue decimal ' +
+  'default delegate do double else enum event explicit extern false finally fixed float for foreach ' +
+  'get global goto if implicit in init int interface internal is lock long namespace new null object ' +
+  'operator out override params partial private protected public readonly record ref required return ' +
+  'sbyte sealed set short sizeof stackalloc static string struct switch this throw true try typeof ' +
+  'uint ulong unchecked unsafe ushort using var virtual void volatile when where while with yield'
+).split(' '))
+const csToken = /\/\/.*|\/\*.*?(?:\*\/|$)|^\s*#.*|\$?@"(?:""|[^"])*(?:"|$)|@\$"(?:""|[^"])*(?:"|$)|\$?"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\b(?:0[xX][0-9A-Fa-f_]+|0[bB][01_]+|[0-9][0-9_]*(?:\.[0-9_]+)?(?:[eE][+-]?[0-9_]+)?)[uUlLfFdDmM]*\b|@?\b[A-Za-z_]\w*/g
+
+function element(tag, className, value) {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (value != null) node.textContent = value
+  return node
+}
+
+function button(label, className) {
+  const node = element('button', className, label)
+  node.type = 'button'
+  return node
+}
+
+function parsePatch(patch) {
+  const rows = []
+  let left, right, leftEnd, rightEnd
+  for (const text of (patch || '').split(/\r?\n/)) {
+    const hunk = hunkHeader.exec(text)
+    if (hunk) {
+      left = Number(hunk[1])
+      right = Number(hunk[3])
+      leftEnd = left + Number(hunk[2] ?? 1)
+      rightEnd = right + Number(hunk[4] ?? 1)
+      rows.push({ kind: 'hunk', text })
+      continue
+    }
+    if (text === '\\ No newline at end of file' && rows.length) {
+      rows.push({ kind: 'meta', text: text.slice(2) })
+      continue
+    }
+    const marker = text[0]
+    if (marker === '+' && right < rightEnd) rows.push({ kind: 'add', right: right++, marker, text: text.slice(1) })
+    else if (marker === '-' && left < leftEnd) rows.push({ kind: 'remove', left: left++, marker, text: text.slice(1) })
+    else if (marker === ' ' && left < leftEnd && right < rightEnd) {
+      rows.push({ kind: 'context', left: left++, right: right++, marker, text: text.slice(1) })
+    }
+  }
+  return rows
+}
+
+function highlight(node, text) {
+  let end = 0
+  for (const match of text.matchAll(csToken)) {
+    const token = match[0]
+    let kind
+    if (token[0] === '/' || token.trimStart()[0] === '#') kind = 'comment'
+    else if (/^["@'$]/.test(token) && /["']/.test(token)) kind = 'string'
+    else if (/^\d/.test(token)) kind = 'number'
+    else if (keywords.has(token)) kind = 'keyword'
+    else if (/^[A-Z]/.test(token)) kind = 'type'
+    if (!kind) continue
+    if (match.index > end) node.append(text.slice(end, match.index))
+    node.append(element('span', 'rd-syntax-' + kind, token))
+    end = match.index + token.length
+  }
+  if (end < text.length) node.append(text.slice(end))
+}
+
+function normalizeSide(side) {
+  return ['left', 'old', 'original'].includes(String(side).toLowerCase()) ? 'LEFT' : 'RIGHT'
+}
+
+function githubLink(value) {
+  try {
+    const url = new URL(value)
+    if (url.origin === 'https://github.com' && !url.username && !url.password) return url.href
+  } catch {
+    // A missing or invalid URL simply omits the link.
+  }
+}
+
+function displayComment(comment) {
+  const card = element('article', 'rd-comment')
+  const heading = element('div', 'rd-comment-heading')
+  heading.append(element('strong', '', comment.author || 'GitHub user'))
+  const date = new Date(comment.date || '')
+  if (!Number.isNaN(date.valueOf())) {
+    const time = element('time', '', date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))
+    time.dateTime = date.toISOString()
+    time.title = date.toLocaleString()
+    heading.append(time)
+  }
+  const url = githubLink(comment.url)
+  if (url) {
+    const link = element('a', 'rd-comment-link', 'View on GitHub ↗')
+    link.href = url
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    heading.append(link)
+  }
+  card.append(heading, element('div', 'rd-comment-body', comment.body))
+  return card
+}
+
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onOpen, focusLine, focusSide }) {
+  root.classList.add('rd-host')
+  delete root.dataset.dirty
+  const panel = element('div', 'rd-diff')
+  root.replaceChildren(panel)
+  const rows = file ? parsePatch(file.patch) : []
+  const toolbar = element('div', 'rd-header')
+  const fileName = element('div', 'rd-file-path', file?.previousPath && file.previousPath !== file.path
+    ? file.previousPath + ' → ' + file.path : file?.path || 'File diff')
+  fileName.title = fileName.textContent
+  toolbar.append(fileName)
+  if (file) {
+    const stats = element('div', 'rd-stats')
+    const adds = file.additions ?? rows.filter(row => row.kind === 'add').length
+    const removes = file.deletions ?? rows.filter(row => row.kind === 'remove').length
+    stats.setAttribute('aria-label', adds + ' additions, ' + removes + ' deletions')
+    stats.append(element('span', 'rd-stat-add', '+' + adds), element('span', 'rd-stat-remove', '−' + removes))
+    toolbar.append(stats)
+  }
+  const scroller = element('div', 'rd-scroll')
+  scroller.tabIndex = 0
+  scroller.setAttribute('role', 'region')
+  scroller.setAttribute('aria-label', 'Unified diff')
+  const lines = element('div', 'rd-lines')
+  scroller.append(lines)
+  panel.append(toolbar, scroller)
+
+  const firstNewLine = rows.find(row => row.right > 0)?.right
+  const isDeleted = ['delete', 'deleted', 'remove', 'removed', 'd'].includes(String(file?.status).toLowerCase())
+  const open = typeof onOpen === 'function' && file && !isDeleted ? button('Open in code', 'rd-open') : null
+  const mode = element('div', 'rd-view-controls')
+  const wrap = button('Wrap', 'rd-view')
+  const split = button('Split', 'rd-view rd-split-button')
+  wrap.title = 'Wrap long lines'
+  split.title = 'Show previous and current lines side by side'
+  wrap.setAttribute('aria-pressed', 'false')
+  split.setAttribute('aria-pressed', 'false')
+  mode.append(wrap, split)
+  if (rows.some(row => row.left != null || row.right != null)) toolbar.append(mode)
+  let isSplit = false
+  let selected, composer, outsideComments
+  let openLine = firstNewLine || 1
+  if (open) {
+    open.addEventListener('click', () => onOpen(openLine))
+    toolbar.append(open)
+  }
+
+  function displayRow(row, side) {
+    return isSplit && side === 'LEFT' && row.oldNode ? row.oldNode : row.node
+  }
+
+  function select(row, side = row.right == null ? 'LEFT' : 'RIGHT') {
+    if (selected) displayRow(selected.row, selected.side).classList.remove('rd-selected')
+    selected = { row, side }
+    displayRow(row, side).classList.add('rd-selected')
+    openLine = row.right
+    if (open) open.disabled = side === 'LEFT' || openLine == null
+  }
+
+  function closeComposer(returnFocus = false) {
+    if (!composer) return
+    const { node, trigger } = composer
+    composer = undefined
+    delete root.dataset.dirty
+    node.remove()
+    if (returnFocus) trigger.focus({ preventScroll: true })
+  }
+
+  function startComposer(row, trigger) {
+    if (composer && (composer.pending || root.dataset.dirty === 'true' || composer.row === row)) {
+      composer.input.focus()
+      return
+    }
+    closeComposer()
+    const side = row.right == null ? 'LEFT' : 'RIGHT'
+    const line = row.right ?? row.left
+    select(row, side)
+    const form = element('form', 'rd-composer')
+    form.tabIndex = -1
+    const label = element('label', 'rd-composer-label', 'Comment on ' + (side === 'LEFT' ? 'old' : 'new') + ' line ' + line)
+    const input = element('textarea', 'rd-input')
+    input.placeholder = 'Write a comment…'
+    input.rows = 3
+    label.append(input)
+    const error = element('div', 'rd-error')
+    error.setAttribute('role', 'alert')
+    const actions = element('div', 'rd-composer-actions')
+    const hint = element('span', 'rd-submit-hint', 'Ctrl+Enter to publish')
+    hint.setAttribute('role', 'status')
+    const cancel = button('Cancel', 'rd-cancel')
+    const publish = element('button', 'rd-publish', 'Publish to GitHub')
+    publish.type = 'submit'
+    publish.disabled = true
+    actions.append(hint, cancel, publish)
+    form.append(label, error, actions)
+    const notes = side === 'LEFT' ? row.leftNotes : row.rightNotes
+    notes.append(form)
+    const draft = { row, side, node: form, input, trigger, hint, pending: false }
+    composer = draft
+    input.addEventListener('input', () => {
+      if (input.value) root.dataset.dirty = 'true'
+      else delete root.dataset.dirty
+      publish.disabled = !input.value.trim()
+    })
+    cancel.addEventListener('click', () => closeComposer(true))
+    form.addEventListener('keydown', event => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault()
+        if (!publish.disabled) form.requestSubmit()
+      }
+    })
+    form.addEventListener('submit', async event => {
+      event.preventDefault()
+      const body = input.value.trim()
+      if (draft.pending || !body) return
+      draft.pending = true
+      input.disabled = publish.disabled = cancel.disabled = true
+      form.focus({ preventScroll: true })
+      publish.textContent = 'Publishing…'
+      error.textContent = ''
+      try {
+        const result = await onComment({ path: file.path, line, side, body })
+        if (root.firstChild !== panel) return
+        if (result) {
+          notes.insertBefore(displayComment(result), form)
+          markComments(row)
+        }
+        closeComposer(true)
+      } catch (failure) {
+        if (root.firstChild !== panel) return
+        error.textContent = failure?.message || 'Could not publish the comment.'
+        draft.pending = false
+        input.disabled = publish.disabled = cancel.disabled = false
+        publish.textContent = 'Publish to GitHub'
+        input.focus()
+      }
+    })
+    input.focus()
+  }
+
+  panel.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !composer) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (composer.pending || event.isComposing) return
+    if (root.dataset.dirty === 'true') {
+      composer.hint.textContent = 'Draft kept. Use Cancel to discard it.'
+      composer.input.focus({ preventScroll: true })
+    } else closeComposer(true)
+  })
+
+  const byLine = new Map()
+  const isCSharp = /\.csx?$/i.test(file?.path || file?.previousPath || '')
+
+  function buildRow(row, oldCopy = false) {
+    const node = element('div', 'rd-row rd-' + row.kind)
+    const oldLine = element('span', 'rd-number', row.left)
+    const newLine = element('span', 'rd-number', row.right)
+    const gutter = element('span', 'rd-gutter', row.marker)
+    const code = element('code', 'rd-code')
+    if (isCSharp) highlight(code, row.text)
+    else code.textContent = row.text
+    if (!oldCopy && canComment && typeof onComment === 'function' && (row.right > 0 || row.left > 0)) {
+      const add = button('+', 'rd-add-comment')
+      add.title = 'Add inline comment'
+      add.setAttribute('aria-label', 'Add comment on ' + (row.right == null ? 'old line ' + row.left : 'new line ' + row.right))
+      add.addEventListener('click', event => {
+        event.stopPropagation()
+        startComposer(row, add)
+      })
+      gutter.append(add)
+    }
+    node.append(oldLine, newLine, gutter, code)
+    node.addEventListener('click', event => {
+      select(row, oldCopy || (!isSplit && event.target === oldLine && row.left != null) ? 'LEFT' : undefined)
+    })
+    return node
+  }
+
+  function markComments(row) {
+    row.node.classList.toggle('rd-has-comments', Boolean(row.rightNotes.querySelector('.rd-comment') ||
+      ((!isSplit || !row.oldNode) && row.leftNotes.querySelector('.rd-comment'))))
+    row.oldNode?.classList.toggle('rd-has-comments', Boolean(row.leftNotes.querySelector('.rd-comment')))
+  }
+
+  for (const row of rows) {
+    if (row.kind === 'hunk' || row.kind === 'meta') {
+      row.node = element('div', 'rd-' + row.kind, row.text)
+      continue
+    }
+    row.node = buildRow(row)
+    row.leftNotes = element('div', 'rd-notes')
+    row.rightNotes = element('div', 'rd-notes')
+    if (row.left > 0) byLine.set('LEFT:' + row.left, row)
+    if (row.right > 0) byLine.set('RIGHT:' + row.right, row)
+  }
+  let summary
+  if (!byLine.size || file?.truncated) {
+    const notice = !file ? 'Select a file to view its changes.'
+      : file.binary ? 'This file is binary. A text diff is unavailable.'
+      : file.truncated && byLine.size ? 'Only part of this patch is available.'
+      : file.truncated ? 'The patch is too large to display here.'
+      : 'No line changes are available for this file.'
+    summary = element('div', byLine.size ? 'rd-notice rd-partial' : 'rd-notice', notice)
+  }
+  for (const comment of comments) {
+    if (!file || (comment.path && comment.path !== file.path && comment.path !== file.previousPath)) continue
+    const side = normalizeSide(comment.side)
+    const row = comment.outdated ? undefined : byLine.get(side + ':' + comment.line)
+    if (row) {
+      const notes = side === 'LEFT' ? row.leftNotes : row.rightNotes
+      notes.append(displayComment(comment))
+    } else {
+      if (!outsideComments) {
+        outsideComments = element('section', 'rd-notes rd-outside')
+        outsideComments.append(element('h3', '', 'Comments outside this patch'))
+      }
+      outsideComments.append(displayComment(comment))
+    }
+  }
+
+  function renderLayout() {
+    const fragment = document.createDocumentFragment()
+    if (summary) fragment.append(summary)
+    if (isSplit) {
+      const labels = element('div', 'rd-pair rd-column-labels')
+      labels.append(element('span', '', 'Previous'), element('span', '', 'Current'))
+      fragment.append(labels)
+    }
+
+    function pair(left, right) {
+      const node = element('div', 'rd-pair')
+      const oldSlot = element('div', 'rd-slot rd-left')
+      const newSlot = element('div', 'rd-slot rd-right')
+      if (left) {
+        if (left.kind === 'context' && !left.oldNode) left.oldNode = buildRow(left, true)
+        oldSlot.append(displayRow(left, 'LEFT'), left.leftNotes)
+        markComments(left)
+      }
+      if (right) {
+        newSlot.append(right.node, right.rightNotes)
+        markComments(right)
+      }
+      node.append(oldSlot, newSlot)
+      fragment.append(node)
+    }
+
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]
+      if (row.kind === 'hunk' || row.kind === 'meta') fragment.append(row.node)
+      else if (!isSplit) {
+        fragment.append(row.node, row.leftNotes, row.rightNotes)
+        markComments(row)
+      } else if (row.kind === 'context') pair(row, row)
+      else {
+        const removed = [], added = [], metadata = []
+        let end = index
+        while (end < rows.length && ['remove', 'add', 'meta'].includes(rows[end].kind)) {
+          const change = rows[end++]
+          if (change.kind === 'remove') removed.push(change)
+          else if (change.kind === 'add') added.push(change)
+          else metadata.push(change.node)
+        }
+        for (let position = 0; position < Math.max(removed.length, added.length); position++) {
+          pair(removed[position], added[position])
+        }
+        fragment.append(...metadata)
+        index = end - 1
+      }
+    }
+    if (outsideComments) fragment.append(outsideComments)
+    lines.replaceChildren(fragment)
+  }
+
+  renderLayout()
+  wrap.addEventListener('click', () => {
+    const active = panel.classList.toggle('rd-wrap')
+    wrap.setAttribute('aria-pressed', String(active))
+    if (active) scroller.scrollLeft = 0
+  })
+  split.addEventListener('click', () => {
+    const anchor = composer || selected
+    const previous = anchor && displayRow(anchor.row, anchor.side)
+    const top = previous?.getBoundingClientRect().top
+    if (selected) displayRow(selected.row, selected.side).classList.remove('rd-selected')
+    isSplit = !isSplit
+    panel.classList.toggle('rd-split', isSplit)
+    split.setAttribute('aria-pressed', String(isSplit))
+    scroller.setAttribute('aria-label', isSplit ? 'Side-by-side diff' : 'Unified diff')
+    renderLayout()
+    if (selected) select(selected.row, selected.side)
+    if (anchor) scroller.scrollTop += displayRow(anchor.row, anchor.side).getBoundingClientRect().top - top
+    scroller.scrollLeft = 0
+  })
+  const side = normalizeSide(focusSide)
+  const focused = byLine.get(side + ':' + Number(focusLine))
+  if (focused) {
+    select(focused, side)
+    requestAnimationFrame(() => {
+      if (root.firstChild === panel) {
+        scroller.scrollTop += focused.node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3
+      }
+    })
+  }
+}

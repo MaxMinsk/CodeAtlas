@@ -1,0 +1,450 @@
+const $ = s => document.querySelector(s)
+const $$ = s => [...document.querySelectorAll(s)]
+const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const icon = (name,cls='') => `<svg class="${cls}" aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`
+const btn = (action, title, img, text='', cls='') => `<button data-action="${action}" class="${cls}" title="${esc(title)}">${img?icon(img):''}${text}</button>`
+const cs = '<b class="cs">C#</b>'
+const badge = kind => kind==='File'?cs:`<b class="badge ${kind}">${kind[0]}</b>`
+const spacer = '<div class="spacer"></div>'
+const base = path => path.split('/').pop()
+const shortName = path => base(path).replace(/\.cs$/,'')
+const pathOf = name => status.files.find(p=>base(p)===name)
+const panel = $('#results'), code = $('#code'), dialog = $('#overlay'), popup = $('#popup')
+const compact = () => innerWidth<=759
+const options = JSON.parse(localStorage.atlasOptions||'{}')
+const closed = new Set(['World'])
+const folds = new Set()
+const documents = new Map(), symbols = new Map()
+let status, file, tabs=[], mode='solution', visible=!compact(), line=1, col=1, selected=null
+let result, kind='usages', resultIndex=-1, pinnedCommit='', blame=innerWidth>=970&&(options.blame??(innerWidth>=1150))
+let visits=[], pos=-1, request=0, scope='all', suggestions=[], choice=0, timer, searchSerial=0
+const labels = {usages:'Find Usages',implementations:'Implementations',calls:'Outgoing Calls'}
+const actions = {}
+const handlers = {}
+const keys = {'Search Everywhere':'Ctrl K','Find in Files':'Ctrl Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
+$$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
+function toast(msg){
+  clearTimeout(timer)
+  $('#toast').textContent=msg
+  $('#toast').hidden=false
+  timer=setTimeout(()=>$('#toast').hidden=true,2400)
+}
+async function api(route, params={}) {
+  if(status) params.sha=status.sha
+  const response=await fetch('/api/'+route+'?'+new URLSearchParams(params),{cache:'no-store'})
+  if(response.status===409){location.reload();throw Error('Snapshot changed')}
+  if(!response.ok) throw Error('Cannot load '+route)
+  return response.json()
+}
+async function cached(cache,key,fn) {
+  if(!cache.has(key)) cache.set(key,fn())
+  try { return await cache.get(key) } catch(e){cache.delete(key);throw e}
+}
+const symbol = id => cached(symbols,id,()=>api('symbol/'+id))
+const documentFor = path => cached(documents,path,()=>api('file',{path}))
+
+function renderSide(){
+  $('aside').hidden=!visible
+  $$('nav button').forEach(b=>b.classList.toggle('active',b.dataset.action==='find'?!panel.hidden:visible&&mode===b.dataset.action))
+  if(!visible) return
+  const heading={solution:'Solution',structure:'Structure',history:'Git · develop'}[mode]
+  $('#sideTitle').innerHTML='<strong>'+heading+'</strong>'+spacer+(mode==='solution'?
+    btn('locate','Select Opened File','locate-fixed')+btn('collapse','Collapse / Expand All','chevrons-down-up'):'')+btn('hideSide','Hide','minus')
+  let html=''
+  if(mode==='solution'){
+    function group(name,level,img,cls){
+      html+=`<button class="row" data-group="${esc(name)}" style="--indent:${level};padding-left:${level*17+4}px">${icon(closed.has(name)?'chevron-right':'chevron-down','small')}${icon(img,cls)}<span>${esc(name)}</span></button>`
+      return !closed.has(name)
+    }
+    if(group('Starfall',0,'boxes','root')&&group('Starfall.Core',1,'box','project')){
+      for(const folder of new Set(status.files.map(p=>p.split('/')[1]))){
+        if(!group(folder,2,'folder','folder')) continue
+        status.files.forEach((p,i)=>{
+          if(p.split('/')[1]===folder)
+            html+=`<button class="row ${file.path===p?'sel':''}" style="padding-left:74px" data-file="${i}">${cs}<span>${esc(base(p))}</span></button>`
+        })
+      }
+    }
+  } else if(mode==='structure'){
+    file.members.forEach(({declaration:d},i)=>{
+      html+=`<button class="row" title="${esc(d.label)}" data-member="${i}">${badge(d.kind)}<span>${esc(d.label)}</span></button>`
+    })
+  } else {
+    html=status.history.map(c=>`<div class="commit ${c.sha===pinnedCommit?'sel':''}"><code>${esc(c.sha)}</code><div>${esc(c.author)} · ${c.date}</div><p>${esc(c.message)}</p></div>`).join('')
+  }
+  $('#tree').innerHTML=html
+}
+
+function renderTabs(){
+  $('#tabs').innerHTML=tabs.map((p,i)=>`<button class="tab ${file.path===p?'active':''}" data-tab="${i}" title="${esc(p)}">${cs}${esc(base(p))}<span class="close" data-close="${i}">${icon('x','small')}</span></button>`).join('')
+  $('#tabs .active')?.scrollIntoView({block:'nearest',inline:'nearest'})
+  document.title=base(file.path)+' — Starfall · CodeAtlas'
+}
+function activeMember(){
+  return file.members.filter(m=>m.declaration.line<=line).at(-1)?.declaration
+}
+function renderPath(){
+  const d=activeMember()
+  const crumb=file.path.split('/').slice(0,-1).map(esc).join(icon('chevron-right','small'))
+  const end=badge(file.members[0]?.declaration.kind||'Class')+esc(shortName(file.path))
+  const method=d && ['Method','Constructor'].includes(d.kind) ? icon('chevron-right','small')+badge(d.kind)+esc(d.text.slice(d.column-1,d.column-1+d.length)):''
+  $('#path').innerHTML='<div id="crumbs">'+crumb+icon('chevron-right','small')+end+method+'</div>'+spacer+
+    btn('blame','Toggle Git Blame (Alt+B)','git-commit-horizontal','Blame',blame?'on':'')+'<i></i>'+btn('share','Copy link to line (Ctrl+Shift+L)','link')
+  $('#location').innerHTML=icon('boxes')+'Starfall'+icon('chevron-right','small')+crumb+icon('chevron-right','small')+cs+esc(base(file.path))
+  $('#cursor').textContent=line+':'+col
+  $('[data-action=back]').disabled=pos<=0
+  $('[data-action=next]').disabled=pos>=visits.length-1
+}
+function highlighted(text,tokens){
+  let html='',cursor=0
+  while(text.slice(cursor,cursor+4)==='    '){
+    html+='<span class="guide">    </span>'
+    cursor+=4
+  }
+  for(const t of tokens){
+    const attrs=t.id==null?'':`data-id="${t.id}" data-col="${t.start+1}" title="Click for actions · Ctrl+Click to navigate"`
+    html+=esc(text.slice(cursor,t.start))+`<span class="${t.style}" ${attrs}>${esc(text.slice(t.start,t.start+t.length))}</span>`
+    cursor=t.start+t.length
+  }
+  return html+esc(text.slice(cursor))
+}
+function foldBlocks(lines){
+  const stack=[],ends={}
+  lines.forEach((s,i)=>{
+    if(s.trim()==='{')stack.push(i)
+    if(s.trim()==='}'&&stack.length)ends[stack.pop()]=i
+  })
+  return ends
+}
+function renderCode(){
+  let html='', hiddenTo=-1
+  const blocks=foldBlocks(file.lines)
+  const authors=[...new Set(file.blame.map(b=>b.author))]
+  const colors=['#6582b1','#8b70a9','#599a8b','#bc9255']
+  file.lines.forEach((s,i)=>{
+    if(i<=hiddenTo) return
+    const a=file.blame[i], start=a&&file.blame[i-1]?.sha!==a.sha
+    const m=file.members.find(m=>m.declaration.line===i+1)
+    const indent=s.length-s.trimStart().length
+    if(m && !['Field','Property','Event'].includes(m.declaration.kind)){
+      const usages=m.count+' usage'+(m.count===1?'':'s')
+      html+=`<div class="lens"><span style="width:calc(${indent}ch + ${blame?'var(--blame)':'0px'});margin-right:-10px"></span><button data-lens="${m.declaration.id}">${usages}</button>${m.implementations?`<button data-impl="${m.declaration.id}">${m.implementations} implementation${m.implementations>1?'s':''}</button>`:''}</div>`
+    }
+    const folded=folds.has(i)
+    if(folded)hiddenTo=blocks[i]
+    html+=`<div class="line" data-line="${i+1}">`
+    if(blame)html+=a?`<span class="blame" data-commit="${a.sha}" title="${esc(a.author+' · '+a.sha+' · '+a.message)}" style="--author:${colors[authors.indexOf(a.author)%4]}">${start?esc(a.author)+'<small>'+a.date+'</small>':''}</span>`:'<span class="blame"></span>'
+    html+=`<span class="lineno" data-number="${i+1}" title="Select line">${i+1}</span><span class="fold" ${blocks[i]?'data-fold="'+i+'"':''}>${blocks[i]?icon(folded?'chevron-right':'chevron-down'):''}</span>`
+    html+='<pre>'+highlighted(s,file.tokens[i])+(folded?' <span class="comment">… }</span>':'')+'</pre></div>'
+  })
+  code.innerHTML=html
+  highlight()
+}
+function highlight(){
+  $$('#code .focus,#code .related,#code .current').forEach(el=>el.classList.remove('focus','related','current'))
+  const current=$(`[data-line="${line}"]`)
+  current?.classList.add('current')
+  const matches=selected==null?[]:$$('#code [data-id="'+selected+'"]')
+  for(const node of matches)node.classList.add(current?.contains(node)&&+node.dataset.col===col?'focus':'related')
+  $('#marks').innerHTML=[...new Set([line,...matches.map(n=>+n.closest('.line').dataset.line)])].map(n=>`<span style="top:${(n-1)/file.lines.length*100}%" class="${n===line?'here':''}" data-number="${n}"></span>`).join('')
+  renderPath()
+}
+function reveal(center=false){
+  const el=$('[data-line="'+line+'"]')
+  if(!el)return
+  if(center){
+    // Align the first visible row with the gutter, including any usage counter.
+    const top=el.offsetTop-code.clientHeight*.44
+    const row=[...code.children].find(child=>child.offsetTop>=top)
+    code.scrollTop=top<=10?0:Math.max(0,(row?.offsetTop??top)-4)
+  }
+  else el.scrollIntoView({block:'nearest'})
+  const focus=$('#code .focus')
+  if(focus)focus.scrollIntoView({block:'nearest',inline:'nearest'})
+}
+function remember(){
+  if(pos>=0)visits[pos]={file:file.path,line,column:col,scroll:code.scrollTop}
+}
+function setPosition(n,c=1){
+  line=Math.max(1,Math.min(n,file.lines.length))
+  col=c
+  selected=file.tokens[line-1].find(t=>t.start+1<=c&&c<=t.start+t.length)?.id??null
+  if(selected===null && c===1){
+    const first=file.tokens[line-1].find(t=>t.id!=null)
+    if(first){selected=first.id;col=first.start+1}
+  }
+  history.replaceState(null,'','#'+new URLSearchParams({file:file.path,line,col}))
+}
+function expandPath(){
+  closed.delete('Starfall')
+  closed.delete('Starfall.Core')
+  closed.delete(file.path.split('/')[1])
+}
+async function openFile(hit,record=true,first=false){
+  const seq=++request
+  const data=await documentFor(hit.file)
+  if(seq!==request)return
+  if(file&&record)remember()
+  if(record){visits.splice(++pos);visits.push(hit)}
+  file=data
+  folds.clear()
+  if(!tabs.includes(data.path))tabs.push(data.path)
+  setPosition(hit.line||1,hit.column||1)
+  expandPath()
+  if(compact())visible=false
+  renderSide()
+  renderTabs()
+  renderCode()
+  code.scrollLeft=0
+  if(hit.scroll!=null)code.scrollTop=hit.scroll
+  else if(first&&code.scrollHeight-code.clientHeight<160)code.scrollTop=0
+  else reveal(true)
+}
+function jump(step){
+  if(!visits[pos+step])return
+  remember()
+  pos+=step
+  return openFile(visits[pos],false)
+}
+
+function snippet(hit){
+  const {text:t,column,length}=hit
+  const start=column-1
+  return esc(t.slice(0,start).trimStart()).replace(/^return /,'<span class="kw">return </span>')+
+    '<mark>'+esc(t.slice(start,start+length))+'</mark>'+esc(t.slice(start+length))
+}
+function renderResults(){
+  if(!result)return
+  const list=result[kind]
+  const files=new Set(list.map(h=>h.file)).size
+  const description=`${list.length} ${kind==='usages'?'usage':'result'}${list.length===1?'':'s'} in ${files} file${files===1?'':'s'}`
+  $('#resultTitle').innerHTML=`<strong>${labels[kind]}</strong><i></i>${badge(result.kind)}<button data-action="origin" class="clip" title="${esc(result.signature)}">${esc(result.name)}</button><span class="muted">${description}</span>${spacer}`+
+    btn('up','Previous result','arrow-up')+btn('down','Next result','arrow-down')+'<i></i>'+btn('maximize','Expand / Restore','maximize-2')+btn('hideResults','Hide results','minus')
+  $('#hits').innerHTML=list.map((h,i)=>`<button class="item ${i===resultIndex?'sel':''}" data-hit="${i}" title="${esc(h.file+':'+h.line+' · '+h.label)}"><span class="file">${cs}<span class="clip">${esc(base(h.file))}</span><small>:${h.line}</small></span><code>${snippet(h)}</code><span class="caller">${badge(kind==='implementations'?h.kind:'Method')}<span class="clip">${esc(h.label.split('(')[0].split(' ').at(-1))}</span></span></button>`).join('')||
+    '<div class="muted empty">No '+labels[kind].toLowerCase().replace('find ','')+' in Starfall.Core</div>'
+  if(resultIndex>=0)$('#hits .sel')?.scrollIntoView({block:'nearest'})
+}
+async function showResults(id,view='usages'){
+  if(id==null)return toast('Select a symbol in the editor')
+  result=await symbol(id)
+  kind=view
+  resultIndex=-1
+  panel.hidden=false
+  renderSide()
+  renderResults()
+  reveal()
+}
+async function chooseHit(i){
+  if(!result?.[kind].length)return
+  resultIndex=(i+result[kind].length)%result[kind].length
+  renderResults()
+  await openFile(result[kind][resultIndex])
+}
+async function go(id){
+  if(id==null)return toast('Select a symbol in the editor')
+  const s=await symbol(id)
+  if(s.declaration.file===file.path&&line===s.declaration.line&&col===s.declaration.column)
+    return showResults(id)
+  return openFile(s.declaration)
+}
+
+function modal(title,body){
+  dialog.innerHTML='<div class="bar"><strong>'+title+'</strong>'+spacer+btn('dismiss','Close','x')+'</div>'+body
+  if(!dialog.open)dialog.showModal()
+}
+function search(mode='all'){
+  scope=mode
+  const groups=['all','symbols','files','text']
+  dialog.innerHTML='<div class="bar">'+groups.map(s=>`<button class="scope ${s===scope?'active':''}" data-scope="${s}">${s[0].toUpperCase()+s.slice(1)}</button>`).join('')+spacer+btn('dismiss','Close','x')+'</div>'+
+    '<div class="query">'+icon('search')+'<input type="text" autocomplete="off" placeholder="Search Everywhere" aria-label="Search Everywhere"><kbd>Esc</kbd></div><div id="suggest"></div>'
+  dialog.showModal()
+  $('input').focus()
+  $('input').oninput=updateSearch
+  updateSearch()
+}
+async function updateSearch(){
+  const serial=++searchSerial, q=$('input').value
+  suggestions=[]
+  const data=await api('search',{q,scope})
+  if(serial!==searchSerial||!$('#suggest'))return
+  suggestions=data
+  choice=0
+  $('#suggest').innerHTML=data.map((h,i)=>`<button class="item ${i===0?'sel':''}" data-choice="${i}">${h.kind==='Text'?cs:badge(h.kind)}<span class="clip">${h.kind==='Text'?snippet(h):esc(h.label)}</span><small>${esc(h.file)}${h.kind==='File'?'':':'+h.line}</small></button>`).join('')+
+    (!data.length?'<div class="pad muted">'+(!q.trim()?'Start typing to search the codebase':'No matches')+'</div>':'')
+}
+async function menu(id,x,y){
+  const s=await symbol(id)
+  if(selected!==id||dialog.open)return
+  popup.innerHTML='<div class="clip">'+esc(s.signature)+'</div>'+
+    btn('definition','Go to Declaration','corner-down-left','Go to Declaration<kbd>Ctrl B</kbd>')+
+    btn('usages','Find Usages','search','Find Usages ('+s.usages.length+')<kbd>Alt F7</kbd>')+
+    btn('implementations','Implementations','list-tree','Implementations ('+s.implementations.length+')')+
+    btn('calls','Outgoing Calls','network','Outgoing Calls ('+s.calls.length+')')+
+    (['Method','Constructor'].includes(s.kind)?btn('diagram','Call Hierarchy','git-fork','Call Hierarchy'):'')
+  popup.hidden=false
+  popup.style.left=Math.max(4,Math.min(innerWidth-popup.offsetWidth-10,x))+'px'
+  popup.style.top=Math.max(4,Math.min(innerHeight-popup.offsetHeight-10,y+10))+'px'
+}
+let nodes=[]
+async function diagram(id){
+  if(id==null)return toast('Select a method first')
+  const s=await symbol(id)
+  if(!['Method','Constructor'].includes(s.kind))return toast('Select a method first')
+  nodes=[]
+  function node(hit,primary=false){
+    const index=nodes.push(hit)-1
+    const name=hit.label.split('(')[0].split(' ').at(-1)
+    return `<button class="${primary?'primary':''}" data-node="${index}" title="${esc(hit.label+' · '+base(hit.file)+':'+hit.line)}">${badge('Method')}<span class="clip">${esc(name||base(hit.file))}</span></button>`
+  }
+  function group(label,hits){
+    return '<div><span class="muted">'+label+' · '+hits.length+'</span>'+hits.map(h=>node(h)).join('')+'</div>'
+  }
+  modal('Call Hierarchy', '<div class="graph">'+group('Callers',s.usages)+icon('arrow-right')+
+    '<div><span class="muted">Declaration</span>'+node(s.declaration,true)+'</div>'+
+    icon('arrow-right')+group('Outgoing calls',s.calls)+'</div>')
+}
+function resizeFont(delta){
+  options.size=Math.min(22,Math.max(11,(options.size||parseInt(getComputedStyle(code).fontSize))+delta))
+  document.body.style.setProperty('--size',options.size+'px')
+  localStorage.atlasOptions=JSON.stringify(options)
+  if($('#fontSize'))$('#fontSize').textContent=options.size+' px'
+}
+function side(m){
+  visible=mode!==m||!visible
+  mode=m
+  renderSide()
+}
+Object.assign(actions,{
+  solution:()=>side('solution'),history:()=>side('history'),structure:()=>side('structure'),
+  hideSide:()=>{visible=false;renderSide()},
+  locate:()=>{expandPath();renderSide();$('#tree .sel')?.scrollIntoView({block:'nearest'})},
+  collapse:()=>{if(closed.size>=5)closed.clear();else status.files.forEach(p=>closed.add(p.split('/')[1]));renderSide()},
+  back:()=>jump(-1),next:()=>jump(1),
+  blame:()=>{blame=!blame;options.blame=blame;localStorage.atlasOptions=JSON.stringify(options);if(innerWidth<970){visible=!blame&&!compact();renderSide()}renderCode();reveal()},
+  share:async()=>{await navigator.clipboard.writeText(location.href);toast('Link to line '+line+' copied')},
+  search:()=>search(),text:()=>search('text'),
+  dismiss:()=>dialog.close(),
+  status:()=>modal('Index status',`<div class="pad"><div class="opt">Starfall / develop<kbd>${status.sha.slice(0,7)}</kbd></div><div class="opt">${status.files.length} C# files · ${status.symbols} symbols</div><div class="opt">Indexed ${new Date(status.indexed).toLocaleString()}</div><div class="opt">Local demo · Checks develop every 15 seconds</div></div>`),
+  settings:()=>modal('Appearance','<div class="pad"><div class="opt">JetBrains Mono'+spacer+btn('smaller','Decrease font size','minus')+'<span id="fontSize">'+parseInt(getComputedStyle(code).fontSize)+' px</span>'+btn('bigger','Increase font size','','＋')+'</div>'+btn('keys','Keyboard Shortcuts','keyboard','Keyboard Shortcuts','opt')+'</div>'),
+  smaller:()=>resizeFont(-1),bigger:()=>resizeFont(1),
+  keys:()=>modal('Keyboard Shortcuts','<div class="pad">'+Object.entries(keys).map(([k,v])=>'<div class="opt">'+k+'<kbd>'+v+'</kbd></div>').join('')+'</div>'),
+  up:()=>chooseHit(resultIndex<0?-1:resultIndex-1),down:()=>chooseHit(resultIndex+1),
+  origin:()=>openFile(result.declaration),
+  maximize:()=>{panel.style.height=panel.style.height?'':'55%';reveal()},
+  find:()=>{if(!result)return showResults(selected);panel.hidden=!panel.hidden;renderSide();reveal()},
+  hideResults:()=>{panel.hidden=true;renderSide()},
+  usages:()=>showResults(selected),implementations:()=>showResults(selected,'implementations'),
+  definition:()=>go(selected),calls:()=>showResults(selected,'calls'),
+  graph:()=>diagram(activeMember()?.id??selected),diagram:()=>diagram(selected)
+})
+Object.assign(handlers,{
+  action:a=>actions[a](),
+  node:i=>{dialog.close();return openFile(nodes[i])},
+  group:g=>{if(!closed.delete(g))closed.add(g);renderSide()},
+  file:i=>openFile({file:status.files[i]}),
+  tab:i=>openFile([...visits].reverse().find(v=>v.file===tabs[i])||{file:tabs[i]}),
+  close:i=>{
+    if(tabs.length<2)return toast('One tab stays open')
+    if(tabs.splice(+i,1)[0]===file.path)return handlers.tab(Math.min(i,tabs.length-1))
+    renderTabs()
+  },
+  hit:i=>chooseHit(+i),member:i=>openFile(file.members[i].declaration),
+  lens:i=>showResults(+i),impl:i=>showResults(+i,'implementations'),
+  commit:sha=>{pinnedCommit=sha;visible=true;mode='history';renderSide()},
+  fold:i=>{if(!folds.delete(+i))folds.add(+i);renderCode()},
+  number:n=>{setPosition(+n);highlight();reveal()},
+  scope:s=>{
+    scope=s
+    $$('.scope').forEach(b=>b.classList.toggle('active',b.dataset.scope===s))
+    $('input').focus()
+    return updateSearch()
+  },
+  choice:i=>{if(!suggestions[i])return;dialog.close();return openFile(suggestions[i])}
+})
+
+async function handle(e){
+  const el=e.target.closest('[data-id]')
+  popup.hidden=true
+  if(e.target===dialog){
+    const r=dialog.getBoundingClientRect()
+    if(e.clientX<r.left||e.clientY<r.top||e.clientX>r.right||e.clientY>r.bottom)dialog.close()
+    return
+  }
+  if(el){
+    if(window.getSelection().toString()&&e.type==='click')return
+    setPosition(+el.closest('.line').dataset.line,+el.dataset.col)
+    highlight()
+    if(e.ctrlKey||e.metaKey)return go(selected)
+    if(e.altKey)return showResults(selected)
+    return menu(selected,e.clientX,e.clientY)
+  }
+  for(let node=e.target;node&&node!==document;node=node.parentElement){
+    for(const key of Object.keys(node.dataset||{})){
+      if(Object.hasOwn(handlers,key))return handlers[key](node.dataset[key])
+    }
+    if(node.classList?.contains('line')){
+      setPosition(+node.dataset.line)
+      highlight()
+      return
+    }
+  }
+}
+document.addEventListener('click',handle)
+document.addEventListener('contextmenu',e=>{if(e.target.closest('[data-id]')){e.preventDefault();handle(e)}})
+code.addEventListener('scroll',()=>popup.hidden=true)
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape')popup.hidden=true
+  if(dialog.open){
+    if(!$('#suggest'))return
+    if(['ArrowDown','ArrowUp'].includes(e.key)&&suggestions.length){
+      e.preventDefault()
+      choice=(choice+(e.key==='ArrowDown'?1:-1)+suggestions.length)%suggestions.length
+      $$('#suggest .item').forEach((el,i)=>el.classList.toggle('sel',i===choice))
+      $('#suggest .sel').scrollIntoView({block:'nearest'})
+    }
+    if(e.key==='Enter'){e.preventDefault();handlers.choice(choice)}
+    return
+  }
+  if(!file)return
+  const key=(e.ctrlKey||e.metaKey?'Ctrl':'')+(e.altKey?'Alt':'')+(e.shiftKey?'Shift':'')+e.code.replace(/^(Key|Digit)/,'')
+  const action={CtrlK:'search',CtrlShiftF:'text',CtrlF:'text',CtrlB:'definition',F12:'definition',AltF7:'usages',ShiftF12:'usages',
+    CtrlAltB:'implementations',Alt1:'solution',Alt7:'structure',Alt3:'find',AltB:'blame',CtrlShiftL:'share',AltArrowLeft:'back',AltArrowRight:'next'}[key]
+  if(action){e.preventDefault();popup.hidden=true;actions[action]()}
+})
+for(const [selector,name] of [['#widthGrip','--panel'],['#heightGrip','--bottom']]){
+  const grip=$(selector)
+  grip.onpointerdown=e=>{
+    grip.setPointerCapture(e.pointerId)
+    if(name==='--bottom')panel.style.height=''
+    grip.onpointermove=ev=>{
+      const value=name==='--panel'?Math.max(190,Math.min(innerWidth*.45,ev.clientX-45)):Math.max(94,Math.min(innerHeight-270,innerHeight-ev.clientY-27))
+      document.body.style.setProperty(name,value+'px')
+    }
+    grip.onlostpointercapture=()=>grip.onpointermove=null
+  }
+}
+async function refresh(){
+  const update=await api('status')
+  if(status&&status.sha!==update.sha){location.reload();return}
+  status=update
+  $('#indexed').innerHTML=icon('circle-check')+(status.error||'Indexed')
+  $('#sha').innerHTML=icon('git-commit-horizontal')+status.sha.slice(0,7)
+}
+async function init(){
+  await Promise.all([refresh(),document.fonts.load('14px JetBrains').catch(()=>{})])
+  setInterval(()=>refresh().catch(()=>$('#indexed').textContent='Offline'),15000)
+  if(options.size)resizeFont(0)
+  tabs=['DamageService.cs','Character.cs','CombatSystem.cs'].map(pathOf).filter(Boolean)
+  const hash=new URLSearchParams(location.hash.slice(1))
+  const initial=tabs[0]||status.files[0]
+  const direct=status.files.includes(hash.get('file'))
+  const doc=await documentFor(initial)
+  const method=doc.members.find(m=>m.declaration.kind==='Method')
+  const hit=direct?{file:hash.get('file'),line:+hash.get('line'),column:+hash.get('col')}:method?.declaration||{file:initial}
+  const initialResults=method&&(!direct||(hit.file===initial&&hit.line===method.declaration.line))
+  if(initialResults)panel.hidden=false
+  await openFile(hit,true,true)
+  if(initialResults)await showResults(method.declaration.id)
+}
+window.addEventListener('unhandledrejection',e=>toast(e.reason.message))
+init()

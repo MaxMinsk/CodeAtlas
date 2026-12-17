@@ -1,0 +1,6 @@
+bin/
+obj/
+.atlas/
+node_modules/
+.vs/
+.idea/

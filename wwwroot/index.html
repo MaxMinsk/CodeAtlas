@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CodeAtlas · Starfall</title>
+<link rel="icon" href="/atlas.svg">
+<link rel="stylesheet" href="/ui.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header>
+  <strong class="brand"><img src="/atlas.svg" alt="">CodeAtlas</strong>
+  <i></i>
+  <button data-action="history" title="View develop history"><b data-icon="git-branch"></b>develop<b data-icon="chevron-down"></b></button>
+  <div class="nav">
+    <button data-action="back" title="Back (Alt+Left)"><b data-icon="arrow-left"></b></button>
+    <button data-action="next" title="Forward (Alt+Right)"><b data-icon="arrow-right"></b></button>
+  </div>
+  <button class="search" data-action="search"><b data-icon="search"></b>Search Everywhere <kbd>Ctrl K</kbd></button>
+  <div class="spacer"></div>
+  <button data-action="status" id="indexed"></button>
+  <button data-action="history" id="sha"></button>
+  <i></i>
+  <button data-action="settings" title="Appearance"><b data-icon="settings"></b></button>
+</header>
+<div id="workspace">
+  <nav>
+    <button data-action="solution" title="Solution (Alt+1)"><b data-icon="folder"></b></button>
+    <button data-action="search" title="Search Everywhere (Ctrl+K)"><b data-icon="search"></b></button>
+    <button data-action="structure" title="File Structure (Alt+7)"><b data-icon="list-tree"></b></button>
+    <button data-action="graph" title="Call Hierarchy"><b data-icon="network"></b></button>
+    <div class="spacer"></div>
+    <button data-action="find" title="Find Results (Alt+3)"><b data-icon="text-search"></b></button>
+    <button data-action="history" title="Git History"><b data-icon="git-branch"></b></button>
+    <button data-action="keys" title="Keyboard Shortcuts"><b data-icon="keyboard"></b></button>
+  </nav>
+  <aside>
+    <div id="sideTitle" class="bar"></div>
+    <div id="tree"></div>
+    <div id="widthGrip"></div>
+  </aside>
+  <main>
+    <div class="bar" id="tabs"></div>
+    <div class="bar" id="path"></div>
+    <div id="viewport">
+      <div id="code" tabindex="0" aria-label="Read-only code"></div>
+      <div id="marks"></div>
+    </div>
+    <section id="results" hidden>
+      <div id="heightGrip"></div>
+      <div class="bar" id="resultTitle"></div>
+      <div id="hits"></div>
+    </section>
+  </main>
+</div>
+<footer>
+  <span id="location"></span><div class="spacer"></div>
+  <span id="cursor"></span><span>LF</span><span>UTF-8</span>
+  <span>4 spaces</span><span>C#</span><span><b data-icon="lock-keyhole"></b>Read-only</span>
+</footer>
+<dialog id="overlay"></dialog>
+<div id="popup" hidden></div>
+<div id="toast" hidden></div>
+</body>
+</html>

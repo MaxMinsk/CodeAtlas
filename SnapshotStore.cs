@@ -21,15 +21,20 @@ sealed class SnapshotStore
         return Convert.ToHexStringLower(SHA256.HashData(input));
     }
 
-    public SnapshotStore(GitSource git, Options options, string sha, UnityGraph? unity)
+    public static string CacheRoot(Options options)
     {
-        this.git=git;
-        this.sha=sha;
         string home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string cache=OperatingSystem.IsMacOS() ? Path.Combine(home,"Library","Caches")
             : OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
             : Environment.GetEnvironmentVariable("XDG_CACHE_HOME") ?? Path.Combine(home,".cache");
-        string root=options.CacheDir ?? Path.Combine(cache,"CodeAtlas");
+        return options.CacheDir ?? Path.Combine(cache,"CodeAtlas");
+    }
+
+    public SnapshotStore(GitSource git, Options options, string sha, UnityGraph? unity, bool review=false)
+    {
+        this.git=git;
+        this.sha=sha;
+        string root=CacheRoot(options);
         key=Digest(JsonSerializer.SerializeToUtf8Bytes(new {
             Schema, git.Root, options.Unity, editorProfile=unity?.ProfileKey, options.TextOnly, options.MaxKiB,
             includes=options.Includes.Order(StringComparer.Ordinal),
@@ -39,7 +44,7 @@ sealed class SnapshotStore
             compiler=typeof(CSharpCompilation).Module.ModuleVersionId,
             runtime=typeof(object).Module.ModuleVersionId
         }));
-        folder=Path.Combine(root,"snapshots",key);
+        folder=Path.Combine(root,review?"review-snapshots":"snapshots",key);
         path=Path.Combine(folder,sha+".atlas");
         Console.WriteLine($"Snapshot: {path}");
     }

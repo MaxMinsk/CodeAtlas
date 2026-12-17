@@ -177,7 +177,7 @@ static class CommitReview
     private static (string Value, bool Truncated) Next(IEnumerator<(string Value, bool Truncated)> records) =>
         records.MoveNext() ? records.Current : throw new IOException("Incomplete Git review output.");
 
-    private static string Resolve(GitSource git, string sha, string id)
+    public static string Resolve(GitSource git, string sha, string id)
     {
         ValidateSnapshot(sha);
         if (id.Length < 4 || id.Length > sha.Length || !id.All(char.IsAsciiHexDigit))

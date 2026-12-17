@@ -91,6 +91,30 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
     if(current)params.set('diff',current.path)
     history.replaceState(null,'','#'+params)
   }
+  function localRevision(){
+    return details && (!selected.number||selected.repo===config.origin) ? details.headSha||details.sha : null
+  }
+  async function browse(line){
+    const id=localRevision()
+    if(!id||!proceed())return
+    const number=selected.number, seq=fileId
+    let target=details.files[focused]
+    if(target?.status==='removed'||!target?.path.toLowerCase().endsWith('.cs'))target=null
+    const notice=find('.rv-notice')
+    notice.hidden=false
+    notice.textContent='Preparing '+short(id)+'…'
+    try{
+      await request('revision',{id,...(number?{number,repo:selected.repo,source:selected.source}:{})},{})
+      if(seq!==fileId||!proceed())return
+      const url=new URL('/',location.origin)
+      url.searchParams.set('revision',id)
+      url.searchParams.set('back',location.hash.slice(1))
+      if(target)url.hash=new URLSearchParams({file:target.path,line:line||1,col:1})
+      location.assign(url)
+    }catch(error){
+      if(seq===fileId)notice.textContent=error.message
+    }
+  }
   function shell(){
     root.classList.remove('rv-chosen')
     root.innerHTML='<div class="rv-top">'+control('close','<span>Code</span>','arrow-left')+
@@ -241,7 +265,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
     fileId++;selected=row;details=null;focused=-1
     root.classList.add('rv-chosen')
     const work=find('.rv-work')
-    work.innerHTML=loading('Reading changes…')
+    if(!obsolete)find('.rv-notice').hidden=true
+    work.innerHTML=loading('Reading changes…')+control('back','Back to list')
     listHighlight()
     try{
       const data=row.number?await request('pull',{repo:row.repo,number:row.number,source:row.source}):await request('commit',{id:row.sha})
@@ -259,7 +284,9 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
       const files=data.files
       const sum=k=>files.reduce((n,f)=>n+f[k],0)
       work.innerHTML='<div class="rv-summary"><div class="rv-summary-top">'+control('back','List','arrow-left')+head+
-        '<span class="clip">'+by+'</span><div class="spacer"></div>'+control('copy','Copy link','link')+(p?link(p.url):'')+'</div>'+
+        '<span class="clip">'+by+'</span><div class="spacer"></div>'+
+        (localRevision()&&localRevision()!==getStatus().sha?control('browse','Browse '+short(localRevision())):'')+
+        control('copy','Copy link','link')+(p?link(p.url):'')+'</div>'+
         '<h2>'+esc(title)+'</h2><div class="rv-branch">'+context+'</div>'+
         (description?'<details><summary>Description</summary><div>'+esc(description)+'</div></details>':'')+
         (data.truncated?'<small class="rv-warn">Some files or patches are incomplete.</small>':'')+
@@ -335,14 +362,13 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
         if(seq!==fileId)return
         data.files[i]=file
       }
-      const canOpen=(!row.number||row.repo===config.origin)&&getStatus().files.includes(path)
+      const revision=localRevision()
+      const canOpen=revision&&(revision===getStatus().sha?getStatus().files.includes(path):path.toLowerCase().endsWith('.cs'))
       const onOpen=canOpen?line=>{
         if(!proceed())return
+        if(revision!==getStatus().sha)return browse(line)
         close()
-        if(!obsolete){
-          openFile({file:path,line})
-          if((data.headSha||data.sha)!==getStatus().sha)toast('Showing the indexed revision · '+short(getStatus().sha))
-        }
+        if(!obsolete)openFile({file:path,line})
       }:null
       const onComment=async input=>{
         const c=await request('pull/comment',{repo:row.repo,number:row.number},{...input,head:data.headSha})
@@ -410,6 +436,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
       case 'refresh':return config?load({refresh:true,initial:selected?.number?{...selected,preferred:details?.files[focused]?.path}:{id:selected?.sha}}):open(view)
       case 'retry':return choose(selected)
       case 'retry-file':return showFile(focused)
+      case 'browse':return browse()
       case 'viewed':return toggleViewed()
       case 'unread':
         for(let k=1;k<=details.files.length;k++){
@@ -430,5 +457,14 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
       void showFile(focused+(event.code==='KeyJ'?1:-1))
     }
   })
-  return {open,active,outdated,fromLink}
+  function monitor(stats){
+    const live=find('.rv-live')
+    if(!live||view!=='pulls'||!stats)return
+    live.title=''
+    if(stats.building)live.textContent='Indexing '+short(stats.target)+' · '+stats.progress+'%'
+    else if(stats.error||stats.failed){live.textContent='Monitor issue';live.title=stats.error||stats.failed}
+    else if(stats.interval&&stats.checked)live.textContent='Origin · '+stats.open+' open · '+stats.interval+'s'
+    else if(stats.ready&&stats.target===details?.headSha)live.textContent=short(stats.target)+' indexed'
+  }
+  return {open,active,outdated,fromLink,monitor}
 }

@@ -8,7 +8,7 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
     private const int CatalogLimit=300;
     private const string MissingObjects="This Git ref is available, but its objects are missing locally. Sign in with GitHub CLI to load files.";
     private sealed record Entry(PullItem Item,string? From,string? To,string Head,string Base,string Description,
-        string? CompareWith=null);
+        string? CompareWith=null,string? Advertised=null);
     private sealed record Catalog(string Snapshot,Dictionary<int,Entry> Entries,bool Limited,DateTimeOffset Expires);
     private readonly SemaphoreSlim gate=new(1);
     private Catalog? cached;
@@ -35,11 +35,24 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
         return item;
     }
 
+    public async Task<string> Revision(string sha,int number,CancellationToken token)
+    {
+        var entry=await Get(sha,number,token);
+        return entry.To ?? entry.Advertised ?? throw new ReviewException(404,"No Git revision available.");
+    }
+
+    public async Task<ReviewHead[]> OpenHeads(string sha,CancellationToken token)
+    {
+        var entries=await Read(sha,true,token);
+        return entries.Values.Where(e=>e.Item.State=="open" && e.Advertised!=null)
+            .OrderByDescending(e=>e.Item.Number).Select(e=>new ReviewHead(e.Item.Number,e.Advertised!)).ToArray();
+    }
+
     public async Task<PullDetails> Details(string sha,int number,CancellationToken token)
     {
         var e=Comparison(await Get(sha,number,token),token);
         if (e.From==null || e.To==null)
-            return new(e.Item,e.Description,e.Base,e.Head,"",[],[],true,false);
+            return new(e.Item,e.Description,e.Base,e.Head,e.Advertised??"",[],[],true,false);
         var files=CommitReview.FilesBetween(git,e.From,e.To,out bool truncated);
         return new(e.Item,e.Description,e.Base,e.Head,e.To,files,[],truncated,false);
     }
@@ -49,7 +62,7 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
         var e=await Get(sha,number,token);
         if (e.To!=head) throw new ReviewException(409,"The revision changed. Refresh the queue.");
         e=Comparison(e,token);
-        if (e.From==null || e.To==null || e.To!=head) throw new ReviewException(409,"The revision changed. Refresh the queue.");
+        if (e.From==null || e.To==null) throw new ReviewException(409,"The revision changed. Refresh the queue.");
         return CommitReview.PatchBetween(git,e.From,e.To,path);
     }
 
@@ -147,6 +160,7 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
             if (match.Groups[2].Value=="head") heads[n]=pair[0];
             else mergeable.Add(n);
         }
+        if (heads.Count==0) return ([],false);
         var merged=new Dictionary<int,(string Parent,string Commit,string Head,string Title,string Date)>();
         var log=git.ReadNulFields("log","-z","--first-parent","--merges","--grep=^Merge pull request #","-n","3000",
             "--format=%H%x00%P%x00%s%x00%aI%x00%b",target,"--");
@@ -190,7 +204,7 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
                 }
             }
             var item=new PullItem(number,title,author,state,false,date,$"https://github.com/{repository}/pull/{number}");
-            result.Add(number,new(item,from,to,head,branch,description,compareWith));
+            result.Add(number,new(item,from,to,head,branch,description,compareWith,hash));
         }
         return (result,heads.Count>CatalogLimit);
     }

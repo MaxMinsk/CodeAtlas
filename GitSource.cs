@@ -8,6 +8,7 @@ record Revision(string Sha, string Author, string Date, string Message);
 
 sealed class GitSource(string directory)
 {
+    public string? ReviewObjectsPath { get; set; }
     public string Name => new DirectoryInfo(directory).Name;
     public string Root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
     public string Resolve(string reference) => Run("rev-parse","--verify","--end-of-options", reference+"^{commit}").Trim();
@@ -186,6 +187,11 @@ sealed class GitSource(string directory)
             RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8,
             UseShellExecute = false, CreateNoWindow = true
         };
+        if (ReviewObjectsPath is {} alt && Directory.Exists(alt))
+        {
+            info.Environment.TryGetValue("GIT_ALTERNATE_OBJECT_DIRECTORIES",out var existing);
+            info.Environment["GIT_ALTERNATE_OBJECT_DIRECTORIES"]=string.IsNullOrEmpty(existing) ? alt : existing+Path.PathSeparator+alt;
+        }
         info.Environment["GIT_OPTIONAL_LOCKS"] = "0";
         info.Environment["GIT_NO_LAZY_FETCH"] = "1";
         info.Environment["GIT_TERMINAL_PROMPT"] = "0";

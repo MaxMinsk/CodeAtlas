@@ -12,9 +12,11 @@ const temp=mkdtempSync(join(tmpdir(),'CodeAtlas reviews '))
 const repo=join(temp,'repo')
 const bin=join(temp,'bin')
 const calls=join(temp,'calls.log')
+const cache=join(temp,'cache')
+const gitTrace=join(temp,'git-trace.log')
 const repository='Fixture/Game'
-const head='a'.repeat(40)
 const atlas=process.argv[2]??'bin/Release/net10.0/CodeAtlas.dll'
+let primary,head,onDemandHead
 const env=Object.fromEntries(Object.keys(process.env)
   .filter(key=>!/^(GH_|GITHUB_|GIT_CONFIG|GIT_DIR$|GIT_WORK_TREE$|HTTP_PROXY$|HTTPS_PROXY$|ALL_PROXY$|NO_PROXY$)/i.test(key))
   .map(key=>[key,process.env[key]]))
@@ -31,11 +33,24 @@ function prepareFixture(){
   mkdirSync(env.GH_CONFIG_DIR)
   writeFileSync(calls,'')
   const git=(...args)=>execFileSync('git',args,{cwd:repo,env,stdio:'pipe'})
+  function commit(message){
+    git('add','Game.cs')
+    git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--no-gpg-sign','-qm',message)
+    return git('rev-parse','HEAD').toString().trim()
+  }
   git('init','-b','develop')
   git('remote','add','origin','https://github.com/'+repository+'.git')
   writeFileSync(join(repo,'Game.cs'),'public class Game { }\n')
-  git('add','Game.cs')
-  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--no-gpg-sign','-qm','Start')
+  primary=commit('Start')
+  git('switch','-c','fixture-pr')
+  writeFileSync(join(repo,'Game.cs'),'public class Game { int Score; }\n')
+  head=commit('Monitored PR')
+  git('switch','-c','fixture-on-demand','develop')
+  writeFileSync(join(repo,'Game.cs'),'public class Game { int Bonus; }\n')
+  onDemandHead=commit('On-demand PR')
+  git('switch','develop')
+  env.REVIEW_FIXTURE_HEAD=head
+  env.REVIEW_FIXTURE_ON_DEMAND_HEAD=onDemandHead
   writeFileSync(join(temp,'NuGet.Config'),'<configuration><packageSources><clear /></packageSources></configuration>')
   writeFileSync(join(temp,'gh.csproj'),'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>')
   writeFileSync(join(temp,'Program.cs'),fakeGh)
@@ -57,7 +72,8 @@ if (args.Length < 7 || args[0] != "api" || args[2] != "--hostname" || args[3] !=
 
 const string repo = "repos/Fixture/Game";
 const string url = "https://github.com/Fixture/Game/pull/7";
-string sha = new string('a', 40);
+string sha = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_HEAD")!;
+string onDemandSha = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_ON_DEMAND_HEAD")!;
 string endpoint = Uri.UnescapeDataString(args[1]);
 string method = args[6];
 if (!endpoint.Contains("/comments?")) Log(method + " " + endpoint);
@@ -93,6 +109,9 @@ else if (method == "GET" && endpoint.StartsWith("search/issues?"))
     result = new { items = match ? new[] { item } : Array.Empty<object>(), total_count = match ? 1 : 0 };
 }
 else if (method == "GET" && endpoint == repo + "/pulls/7") result = pull;
+else if (method == "GET" && endpoint == repo + "/pulls/8") result = new { head = new { sha = onDemandSha } };
+else if (method == "GET" && endpoint == repo + "/pulls?state=open&sort=updated&direction=desc&per_page=100")
+    result = new[] { pull };
 else if (method == "GET" && endpoint == repo + "/pulls/7/files?per_page=100&page=1")
 {
     result = new[] { new { filename = "Game.cs", status = "modified", additions = 1, deletions = 1,
@@ -119,8 +138,10 @@ async function withServer(options, task){
   const {port}=probe.address()
   await new Promise(resolve=>probe.close(resolve))
   const address='http://127.0.0.1:'+port
-  const child=spawn('dotnet',[atlas,'--repo',repo,'--port',port,'--no-cache',...options],
-    {env,windowsHide:true})
+  const watch=options.includes('--watch-prs')
+  const storage=watch?['--cache-dir',cache]:['--no-cache']
+  const child=spawn('dotnet',[atlas,'--repo',repo,'--port',port,...storage,...options],
+    {env:watch?{...env,GIT_TRACE:gitTrace}:env,windowsHide:true})
   const exited=once(child,'exit')
   let log=''
   for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>log+=chunk)
@@ -155,10 +176,10 @@ async function withServer(options, task){
 }
 
 const readCalls=()=>readFileSync(calls,'utf8').replaceAll('\r\n','\n')
-const payload={head,path:'Game.cs',line:1,side:'RIGHT',body:'Fixture comment'}
+const commentBody='Fixture comment'
 const post=(headers,body={})=>({
   method:'POST',headers:{'content-type':'application/json',...headers},
-  body:JSON.stringify({...payload,...body})
+  body:JSON.stringify({head,path:'Game.cs',line:1,side:'RIGHT',body:commentBody,...body})
 })
 try{
   prepareFixture()
@@ -180,7 +201,7 @@ try{
     assert.equal(pull.canComment,true)
     assert.equal(pull.truncated,false)
     assert.deepEqual(pull.files.map(file=>file.path),['Game.cs','Other.cs'])
-    assert.equal(pull.comments[0].body,payload.body)
+    assert.equal(pull.comments[0].body,commentBody)
     const publish=(status,headers,body)=>request('pull/comment',{number:7},status,post(headers,body))
     const headers={origin:address,'X-CodeAtlas-Session':session}
     const beforeGuard=readCalls()
@@ -190,7 +211,7 @@ try{
     assert.match((await publish(409,headers,{head:'b'.repeat(40)})).error,/head changed/)
     await publish(422,headers,{line:999})
     assert.doesNotMatch(readCalls(),/^POST /m)
-    assert.equal((await publish(200,headers)).body,payload.body)
+    assert.equal((await publish(200,headers)).body,commentBody)
     assert.deepEqual(readCalls().trimEnd().split('\n').slice(-4),[
       'GET repos/Fixture/Game/pulls/7',
       'GET repos/Fixture/Game/pulls/7/files?per_page=100&page=1',
@@ -208,7 +229,53 @@ try{
     await request('pull/comment',{number:7},404,post({origin:address,'X-CodeAtlas-Session':session}))
   })
   assert.equal(readCalls(),beforeOffline)
-  console.log('PASS: pull filters, paginated diffs, comments, origin and session checks, stale head, invalid line, simulated POST and offline mode')
+  await withServer(['--watch-prs','30'],async ({request,address,session})=>{
+    let status
+    for(let attempt=0;attempt<160;attempt++){
+      status=await request('status')
+      assert.equal(status.sha,primary)
+      assert.equal(status.ready,true)
+      assert.equal(status.stats.monitor.interval,30)
+      assert.equal(status.stats.monitor.error,null)
+      if(status.stats.monitor.ready && !status.stats.monitor.building)break
+      await pause(50)
+    }
+    assert.equal(status.stats.monitor.ready,true,'The monitor should index the advertised local PR head.')
+    assert.equal(status.stats.monitor.building,false)
+    assert.equal(status.stats.monitor.source,'github')
+    assert.equal(status.stats.monitor.open,1)
+    assert.equal(status.stats.monitor.target,head)
+    assert.match(readCalls(),/GET repos\/Fixture\/Game\/pulls\?state=open&sort=updated&direction=desc&per_page=100/)
+    const watched=await request('status',{revision:head})
+    assert.equal(watched.ready,true)
+    assert.equal(watched.sha,head)
+    assert.equal(watched.stats.review,true)
+    assert.match((await request('file',{sha:head,path:'Game.cs'})).lines[0],/int Score/)
+
+    const revision=(id,expected)=>request('revision',{id,number:8,source:'github'},expected,{
+      method:'POST',headers:{origin:address,'X-CodeAtlas-Session':session,'content-type':'application/json'},
+      body:'{}'
+    })
+    assert.match((await revision(head,409)).error,/PR changed/)
+    assert.equal((await request('status')).stats.monitor.target,head)
+    assert.deepEqual(await revision(onDemandHead,200),{sha:onDemandHead})
+    let opened
+    for(let attempt=0;attempt<160;attempt++){
+      opened=await request('status',{revision:onDemandHead})
+      if(opened.ready)break
+      assert.equal(opened.stats.error,null)
+      await pause(50)
+    }
+    assert.equal(opened.ready,true,'The on-demand PR revision should finish indexing.')
+    assert.equal(opened.sha,onDemandHead)
+    assert.match((await request('file',{sha:onDemandHead,path:'Game.cs'})).lines[0],/int Bonus/)
+    assert.equal((await request('status')).sha,primary)
+    assert.equal((await request('file',{path:'Game.cs'})).lines[0],'public class Game { }')
+    assert.equal(readCalls().split('\n').filter(line=>line==='GET repos/Fixture/Game/pulls/8').length,2)
+  })
+  assert.equal(existsSync(join(cache,'review-objects')),false,'Local PR heads should not use the fetch object cache.')
+  assert.doesNotMatch(readFileSync(gitTrace,'utf8'),/\bgit (?:fetch|ls-remote)\b/)
+  console.log('PASS: pull filters, diffs, comment guards and simulated POST, offline mode, PR monitor and exact on-demand revisions')
 }finally{
   rmSync(temp,{recursive:true,force:true,maxRetries:3})
 }

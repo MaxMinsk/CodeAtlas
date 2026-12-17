@@ -89,6 +89,20 @@ internal sealed class GithubReviews
                 .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray());
     }
 
+    public async Task<string> Revision(int number,CancellationToken token)
+    {
+        var sha=Text(Child((await Request(PullPath(number),token)).Body,"head"),"sha");
+        if (!IsSha(sha)) throw new ReviewException(502,"GitHub returned no valid PR head.");
+        return sha;
+    }
+
+    public async Task<ReviewHead[]> OpenHeads(CancellationToken token)
+    {
+        var result=await Request(repositoryPath+"/pulls?state=open&sort=updated&direction=desc&per_page=100",token);
+        return result.Body.EnumerateArray().Select(p=>new ReviewHead(Number(p,"number"),Text(Child(p,"head"),"sha")))
+            .Where(h=>h.Number>0 && IsSha(h.Sha)).ToArray();
+    }
+
     public async Task<PullDetails> Details(int number, CancellationToken token)
     {
         string endpoint = PullPath(number);

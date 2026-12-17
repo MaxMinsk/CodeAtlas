@@ -13,6 +13,7 @@ sealed class Options
     public bool NoCache { get; private set; }
     public string? CacheDir { get; private set; }
     public int Port { get; private set; } = 5187;
+    public int WatchPrs { get; private set; }
     public int Watch { get; private set; }
     public int MaxKiB { get; private set; } = 1024;
     public List<string> ReviewRepos { get; } = [];
@@ -39,6 +40,8 @@ sealed class Options
                                save a portable reference pack from --unity-refs and exit
           --max-kib 1024       skip larger blobs
           --text-only          only file and text search, no semantic graph
+          --watch-prs 90       poll GitHub origin and prepare the two latest open PRs
+                               in a separate local cache (30..86400 seconds, opt in)
           --watch 60           poll local ref in seconds (default: off outside demo)
           --cache-dir PATH     backend cache root (default: user cache directory)
           --no-cache           skip disk reads and writes, e.g. for cold benchmarks
@@ -92,6 +95,7 @@ sealed class Options
                     o.ReviewRepos.Add(repo);
                     break;
                 case "--offline": o.Offline=true; break;
+                case "--watch-prs": o.WatchPrs = Number(30,86400); break;
                 case "--watch": o.Watch = Number(0,86400); break;
                 case "--max-kib": o.MaxKiB = Number(1,65536); break;
                 case "--port": o.Port = Number(1024,65535); break;
@@ -102,6 +106,8 @@ sealed class Options
                 default: throw new ArgumentException("Unknown option: "+arg);
             }
         }
+        if (o.WatchPrs>0 && (o.Demo || o.Offline || o.NoCache || o.Benchmark || o.ExportUnityRefs!=null))
+            throw new ArgumentException("--watch-prs requires a local repository, network access and disk caching in server mode");
         if (o.ExportUnityRefs != null && (o.UnityRefs == null || o.Benchmark || o.Watch != 0))
             throw new ArgumentException("--export-unity-refs requires --unity-refs and runs separately from --watch or --benchmark");
         if (o.Unity && (o.Demo || o.TextOnly)) throw new ArgumentException("Unity analysis requires --repo and is incompatible with --text-only");

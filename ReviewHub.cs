@@ -39,6 +39,20 @@ sealed class ReviewHub
         }
     }
 
+    public string? Origin => origin;
+    public async Task<(ReviewHead[] Items,string Source)> OpenHeads(string sha,CancellationToken token)
+    {
+        if (origin==null || refs==null) throw new ReviewException(400,"No GitHub origin.");
+        if (Environment.TickCount64<Interlocked.Read(ref gitUntil))
+            return (await refs.OpenHeads(sha,token),"git");
+        try { return (await Github(origin).OpenHeads(token),"github"); }
+        catch (ReviewException e) when (e.Status is 401 or 403 or 404 or 422 or 429 or >=500)
+        {
+            Interlocked.Exchange(ref gitUntil,Environment.TickCount64+300000);
+            return (await refs.OpenHeads(sha,token),"git");
+        }
+    }
+
     private bool Local(string name) => string.Equals(name,origin,StringComparison.OrdinalIgnoreCase);
     private GithubReviews Github(string name) => providers.TryGetValue(name,out var provider) ? provider :
         throw new ReviewException(404,"Choose one of the configured repositories.");
@@ -75,11 +89,11 @@ sealed class ReviewHub
         return new { repository, source=demo?"demo":"git",auth="read-only",list=local,limited=refs?.Limited==true };
     }
 
-    public void Map(WebApplication app,GitSource git,Func<string?> activeSha,string serverId)
+    public void Map(WebApplication app,GitSource git,Func<string,bool> available,string serverId,ReviewIndex revisions)
     {
         string Snapshot(string sha)
         {
-            if (sha!=activeSha()) throw new ReviewException(409,"Snapshot changed. Reload the page.");
+            if (!available(sha)) throw new ReviewException(409,"Snapshot changed. Reload the page.");
             return sha;
         }
         var slots=new SemaphoreSlim(4);
@@ -118,12 +132,31 @@ sealed class ReviewHub
             },token));
         app.MapGet("/api/pull/file",(string sha,string repo,int number,string head,string path,CancellationToken token)=>
             Execute(async ()=>await LocalProvider(repo).File(Snapshot(sha),number,head,path,token),token));
+        void RequireSession(HttpRequest request)
+        {
+            if (!request.HasJsonContentType() || request.Headers["X-CodeAtlas-Session"]!=serverId ||
+                request.Headers.Origin!=$"{request.Scheme}://{request.Host}")
+                throw new ReviewException(403,"Open this review in CodeAtlas to continue.");
+        }
+        app.MapPost("/api/revision",(HttpContext context,string sha,string id,int? number,string? repo,string? source,
+            CancellationToken token)=>Execute(async ()=>{
+                RequireSession(context.Request);
+                Snapshot(sha);
+                if (id.Length!=sha.Length || !id.All(char.IsAsciiHexDigit)) throw new ReviewException(400,"Invalid revision.");
+                if (number is {} n)
+                {
+                    if (repo==null || !Local(repo) || n<=0) throw new ReviewException(400,"Indexing requires the current repository.");
+                    string expected=source=="github" ? await Github(repo).Revision(n,token)
+                        : await LocalProvider(repo).Revision(sha,n,token);
+                    if (id!=expected) throw new ReviewException(409,"PR changed. Refresh the diff before opening this revision.");
+                }
+                else id=CommitReview.Resolve(git,sha,id);
+                await revisions.Open(id,number,token);
+                return new {sha=id};
+            },token));
         app.MapPost("/api/pull/comment",(HttpContext context,string sha,string repo,int number,
             CommentRequest input,CancellationToken token)=>Execute(async ()=>{
-                var request=context.Request;
-                if (!request.HasJsonContentType() || request.Headers["X-CodeAtlas-Session"]!=serverId ||
-                    request.Headers.Origin!=$"{request.Scheme}://{request.Host}")
-                    throw new ReviewException(403,"Open this review in CodeAtlas to publish comments.");
+                RequireSession(context.Request);
                 Snapshot(sha);
                 if (string.IsNullOrWhiteSpace(input.Head) || string.IsNullOrWhiteSpace(input.Path) ||
                     string.IsNullOrWhiteSpace(input.Body) || input.Side is not ("LEFT" or "RIGHT") || input.Line<=0)

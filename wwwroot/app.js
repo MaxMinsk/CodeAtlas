@@ -13,6 +13,16 @@ const pathOf = name => status.files.find(p=>base(p)===name)
 const panel = $('#results'), code = $('#code'), dialog = $('#overlay'), popup = $('#popup')
 const compact = () => innerWidth<=759
 const options = JSON.parse(localStorage.atlasOptions||'{}')
+const routeParams=new URLSearchParams(location.search)
+const revision=routeParams.get('revision')
+let expired=false
+if(revision){
+  const back=$('#reviewBack')
+  back.hidden=false
+  back.href='/#'+(routeParams.get('back')||'')
+  back.title='Return to the main index and review'
+  document.body.classList.add('revision')
+}
 const closed = new Set()
 let treeRoot
 function buildTree(resetFolds=false){
@@ -51,8 +61,19 @@ function toast(msg){
 }
 async function api(route, params={}) {
   if(status?.sha && !Object.hasOwn(params,'sha')) params.sha=status.sha
+  if(revision&&route==='status')params.revision=revision
   const response=await fetch('/api/'+route+'?'+new URLSearchParams(params),{cache:'no-store'})
-  if(response.status===409){location.reload();throw Error('Snapshot changed')}
+  if(response.status===410&&revision){
+    expired=true
+    if(reviews.active())reviews.outdated()
+    else{
+      $('#startup').hidden=false
+      $('#workspace').hidden=true
+      $('#initialStats').innerHTML='<div class="telemetry">This revision is no longer loaded. <a href="'+esc($('#reviewBack').href)+'">Reopen it from the review</a></div>'
+    }
+    throw Error('Review snapshot expired')
+  }
+  if(response.status===409){if(reviews.active())reviews.outdated();else location.reload();throw Error('Snapshot changed')}
   if(!response.ok) throw Error('Cannot load '+route)
   return response.json()
 }
@@ -657,12 +678,27 @@ function statsPanel(compactView=false){
     ${unityView(s.unity)}
     ${updateView(s.incremental)}
     <div class="flexStats"><span>${s.textOnly?'Text only':s.unityMode?'Unity · Git'+(s.unityPack?' + reference pack':s.unity?.editorRefs?' + Editor DLLs':''):'Roslyn · single assembly'} · ${s.watch?'Checks every '+s.watch+'s':'Static snapshot'}</span><span>Uptime ${duration(s.uptime)}</span></div>
+    ${monitorView(s.monitor)}
     ${diagnosticsView(s)}
   </div>`
+}
+function monitorView(m){
+  if(!m)return ''
+  const when=m.checked?new Date(m.checked).toLocaleTimeString():'Waiting for first check'
+  const count=m.open==null?'':m.open+(m.open>=100?'+':'')+' open · '+esc(m.source)+' · '
+  const poll=m.interval?'<div class="flexStats"><span>PR monitor · '+m.interval+'s</span><span>'+count+when+'</span></div>':''
+  const progress=m.target?'<div>Review · '+esc(m.target.slice(0,8))+' · '+(m.ready?'Indexed':m.building?number(m.progress)+'%':'Unavailable')+'</div>':''
+  return poll+progress+(m.error||m.failed?'<div class="warn">'+esc(m.error||m.failed)+'</div>':'')
 }
 function showStats(){
   const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped||s.cache.warning
   $('#branch').textContent=s.branch
+  if(s.monitor){
+    reviews.monitor(s.monitor)
+    const count=s.monitor.open
+    $('#pulls').dataset.open=count==null?'':String(count)+(count>=100?'+':'')
+    $('#pulls').title=s.monitor.error||'Pull requests (Alt+9)'+(count==null?'':' · '+count+' open on origin')
+  }
   $('#indexed').title='Backend statistics · '+s.memory+' MiB'
   $('#indexed').className=warning?'attention':status.preview?'previewStatus':s.busy?'pending':''
   $('#indexed').innerHTML=icon(s.busy?'refresh-cw':warning?'circle-dot':'circle-check')+
@@ -726,6 +762,7 @@ async function refresh(){
     }
     showStats()
   }catch(error){
+    if(expired)return
     $('#indexed').textContent='Offline'
     if(!file){
       if(!status?.files){
@@ -736,7 +773,7 @@ async function refresh(){
     if(!offline)console.error('[CodeAtlas] Refresh failed. Retrying…',error)
     offline=true
   }finally{
-    setTimeout(refresh,!status?.files||status?.preview||status?.stats?.busy?650:dialog.open?1500:4000)
+    if(!expired)setTimeout(refresh,!status?.files||status?.preview||status?.stats?.busy?650:dialog.open?1500:4000)
   }
 }
 function editorMessage(message){
@@ -764,6 +801,7 @@ async function start(){
     if(request!==seq)return
     const hit=direct?{file:hash.get('file'),line:+hash.get('line'),column:+hash.get('col')}:method?.declaration||{file:initial}
     await openFile(hit,true,true)
+    if(revision&&hash.has('file')&&!direct)toast('Requested path is outside this index. Opened the first available file.')
     if(hash.has('pr')||hash.has('commit'))void reviews.fromLink(hash)
     if(method&&file?.path===initial&&line===method.declaration.line)await showResults(method.declaration.id)
   }catch(error){

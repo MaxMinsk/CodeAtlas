@@ -130,7 +130,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   scroller.append(lines)
   panel.append(toolbar, scroller)
 
-  const firstNewLine = rows.find(row => row.right > 0)?.right
+  const firstNewLine = rows.find(row => row.kind === 'add')?.right ?? rows.find(row => row.right > 0)?.right
   const isDeleted = ['delete', 'deleted', 'remove', 'removed', 'd'].includes(String(file?.status).toLowerCase())
   const open = typeof onOpen === 'function' && file && !isDeleted ? button('Open in code', 'rd-open') : null
   const mode = element('div', 'rd-view-controls')
@@ -378,17 +378,23 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   }
 
   renderLayout()
-  wrap.addEventListener('click', () => {
-    const active = panel.classList.toggle('rd-wrap')
+  let unifiedWrap = false
+  function setWrap(active) {
+    panel.classList.toggle('rd-wrap', active)
     wrap.setAttribute('aria-pressed', String(active))
     if (active) scroller.scrollLeft = 0
+  }
+  wrap.addEventListener('click', () => {
+    setWrap(!panel.classList.contains('rd-wrap'))
   })
   split.addEventListener('click', () => {
     const anchor = composer || selected
     const previous = anchor && displayRow(anchor.row, anchor.side)
     const top = previous?.getBoundingClientRect().top
     if (selected) displayRow(selected.row, selected.side).classList.remove('rd-selected')
+    if (!isSplit) unifiedWrap = panel.classList.contains('rd-wrap')
     isSplit = !isSplit
+    setWrap(isSplit || unifiedWrap)
     panel.classList.toggle('rd-split', isSplit)
     split.setAttribute('aria-pressed', String(isSplit))
     scroller.setAttribute('aria-label', isSplit ? 'Side-by-side diff' : 'Unified diff')

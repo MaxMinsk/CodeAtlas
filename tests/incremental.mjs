@@ -1,4 +1,4 @@
-// Run after dotnet build -c Release. The fixture uses Git-only Unity analysis.
+// Run dotnet build -c Release, then node tests/incremental.mjs [path/to/CodeAtlas.dll].
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
@@ -10,6 +10,7 @@ import {setTimeout as pause} from 'node:timers/promises'
 
 const workspace=mkdtempSync(join(tmpdir(),'CodeAtlas Incremental '))
 const repo=join(workspace,'repo')
+const atlas=process.argv[2]??'bin/Release/net10.0/CodeAtlas.dll'
 mkdirSync(repo)
 const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
 
@@ -36,7 +37,7 @@ async function withServer(args,run){
   const closed=once(probe,'close')
   probe.close()
   await closed
-  const child=spawn('dotnet',['bin/Release/net10.0/CodeAtlas.dll','--repo',repo,'--unity',
+  const child=spawn('dotnet',[atlas,'--repo',repo,'--unity','--max-kib','2',
     '--port',port,'--cache-dir',join(workspace,'cache'),...args],{windowsHide:true})
   let log='', spawnError
   const exited=new Promise(resolve=>child.once('close',resolve))
@@ -126,6 +127,7 @@ async function capture(server,status){
     search:search.map(result=>({...result,hits:sorted(normalize(result.hits))})),
     diagnostics:stats.diagnostics.map(group=>({...group,examples:sorted(group.examples)})),
     errors:stats.progress.errors,
+    skipped:stats.progress.skipped,
     references:stats.references
   }
 }
@@ -167,11 +169,18 @@ public static class SharedValue { public static int Number() => 42; }
   write('Assets/Feature/Obsolete.cs','public class Obsolete { public static int One() => 1; }')
   write('Assets/Leaf/Consumer.cs','public class Consumer { public int Use() => new Worker().Run(); }')
   write('Assets/Independent/Unrelated.cs','public class Unrelated { public int Other() => 9; }')
+  const largePath='Assets/Feature/Large.cs'
+  const lfsPath='Assets/Shared/Lfs.cs'
+  const oversized='// Oversized source file\n'.repeat(150)
+  write(largePath,oversized)
+  write(lfsPath,'version https://git-lfs.github.com/spec/v1\noid sha256:'+'0'.repeat(64)+'\nsize 9999\n')
   const initialSha=commit('initial graph')
 
   await withServer(['--watch','1'],async watch=>{
     const first=await compare(watch,'initial graph',initialSha,'full',4,0)
     assert.equal(first.diagnostics.length,0)
+    assert.equal(first.skipped,2)
+    assert(!first.files.some(file=>[largePath,lfsPath].includes(file.path)))
     assert(first.symbols.some(s=>s.name==='Run' && s.implementations.length===1))
     assert(first.symbols.some(s=>s.name==='Use' && s.calls.length>0))
     assert(first.symbols.some(s=>s.name==='Number' && s.usages.length>0))
@@ -185,6 +194,7 @@ public static class SharedValue { public static int Number() => 42; }
     write('Assets/Leaf/Consumer.cs','public class Consumer { public int Use() => ((IWorker)new Worker()).Run() + SharedValue.Bonus(); }')
     const leaf=await compare(watch,'leaf code change',commit('leaf code'),'partial',1,3)
     assert(leaf.diagnostics.some(group=>group.code==='CS0117'))
+    assert.equal(leaf.skipped,2)
 
     write('Assets/Independent/Unrelated.cs','public class Unrelated { public int Other() => 10; }')
     const other=await compare(watch,'retain errors in unaffected assembly',commit('independent edit'),'partial',1,3)
@@ -208,6 +218,34 @@ public static class SharedValue {
     assert(moved.files.some(file=>file.path==='Assets/Feature/MovedWorker.cs'))
     assert(moved.files.some(file=>file.path==='Assets/Feature/AddedHelper.cs'))
     assert(!moved.files.some(file=>/\/(Worker|Obsolete)\.cs$/.test(file.path)))
+
+    write(largePath,oversized+'// Changed while over the limit\n')
+    write('Assets/Shared/Binary.cs','\0binary')
+    const addedSkip=await compare(watch,'modify and add skipped sources',commit('skipped changes'),'unchanged',0,4)
+    assert.deepEqual(addedSkip,{...moved,skipped:3})
+
+    git('rm',lfsPath)
+    const removedSkip=await compare(watch,'delete skipped source',commit('remove LFS pointer'),'unchanged',0,4)
+    assert.deepEqual(removedSkip,{...moved,skipped:2})
+
+    write(largePath,'public class ShrunkFile { public int Value() => SharedValue.Number(); }')
+    const shrunk=await compare(watch,'source shrinks below size limit',commit('shrink oversized source'),'partial',2,2)
+    assert.equal(shrunk.skipped,1)
+    assert(shrunk.symbols.some(symbol=>symbol.name==='ShrunkFile'))
+
+    write(largePath,oversized)
+    const grown=await compare(watch,'source grows beyond size limit',commit('grow oversized source'),'partial',2,2)
+    assert.deepEqual(grown,removedSkip)
+
+    const unrelated='Assets/Independent/Unrelated.cs'
+    write(unrelated,oversized)
+    const deactivated=await compare(watch,'last source in an assembly exceeds the limit',commit('deactivate assembly'),'full',3,0)
+    assert.equal(deactivated.skipped,3)
+    assert(!deactivated.assemblies.assemblies.some(assembly=>assembly.name==='Independent'))
+
+    write(unrelated,'public class Unrelated { public int Other() => 10; }')
+    const activated=await compare(watch,'first source in an assembly drops below the limit',commit('reactivate assembly'),'full',4,0)
+    assert.deepEqual(activated,grown)
 
     write('Assets/Independent/Independent.asmdef',{name:'RenamedIndependent',autoReferenced:false})
     const graph=await compare(watch,'asmdef change',commit('rename independent assembly'),'full',4,0)

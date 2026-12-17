@@ -25,31 +25,36 @@ sealed partial class CodeIndex
         var paths = git.ChangedPaths(previous.Sha,sha);
         if (paths.Any(Configuration)) return null;
         var changed = paths.Where(options.Accepts).ToHashSet(StringComparer.Ordinal);
-        if (changed.Count==0)
+        CodeIndex Unchanged(int skipped)
         {
             graph.CountFiles(previous.Files.Keys);
             return new CodeIndex(sha) {
-                History=git.History(sha), Files=previous.Files, files=previous.files, Symbols=previous.Symbols,
-                LineCount=previous.LineCount, Skipped=previous.Skipped, Errors=previous.Errors,
+                History=preview?.History ?? git.History(sha), Files=previous.Files, files=previous.files, Symbols=previous.Symbols,
+                LineCount=previous.LineCount, Skipped=skipped, Errors=previous.Errors,
                 References=previous.References, Diagnostics=previous.Diagnostics, assemblyErrors=previous.assemblyErrors,
                 implementationOrigins=previous.implementationOrigins, grams=previous.grams,
                 Indexed=DateTimeOffset.UtcNow, Seconds=Math.Round(timer.Elapsed.TotalSeconds,2),
                 Incremental=new("unchanged",0,graph.ActiveNames.Length,previous.Sha)
             };
         }
-        if (previous.Skipped>0) return null;
+        if (changed.Count==0) return Unchanged(previous.Skipped);
 
-        var index = new CodeIndex(sha) { History=preview?.History ?? git.History(sha), Preview=preview };
         var blobs = preview?.Blobs ?? git.Blobs(sha,options.Accepts);
-        var files = blobs.Keys;
         var updated = new Dictionary<string,string[]>();
-        var edits=blobs.Where(pair=>changed.Contains(pair.Key)).ToDictionary();
+        var edits = new Dictionary<string,string>();
+        foreach (var path in changed)
+            if (blobs.TryGetValue(path,out var oid)) edits.Add(path,oid);
         foreach (var (path,code) in git.ReadBlobs(edits,options.MaxKiB))
-        {
-            if (code==null) return null;
-            updated.Add(path,code.Split('\n'));
-        }
-        if (files.Count==0) return null;
+            if (code!=null) updated.Add(path,code.Split('\n'));
+
+        // A blob unchanged under the same profile is indexed exactly when it was in the previous snapshot.
+        var files = blobs.Keys.Where(path=>changed.Contains(path) ? updated.ContainsKey(path) : previous.Files.ContainsKey(path)).ToArray();
+        if (files.Length==0) return null;
+        int skipped = blobs.Count-files.Length;
+        changed.RemoveWhere(path=>!updated.ContainsKey(path) && !previous.Files.ContainsKey(path));
+        if (changed.Count==0) return Unchanged(skipped);
+
+        var index = new CodeIndex(sha) { History=preview?.History ?? git.History(sha), Preview=preview, Skipped=skipped };
         graph.CountFiles(files);
         // Losing the last file or gaining the first one can activate implicit edges.
         var owners = previous.Files.Keys.ToDictionary(p=>p,graph.Owner);
@@ -66,7 +71,7 @@ sealed partial class CodeIndex
         int done = 0;
         foreach (var path in files)
         {
-            if (done++ % 100 == 0) progress(new(0,done-1,files.Count,index.LineCount,0,0,0));
+            if (done++ % 100 == 0) progress(new(0,done-1,files.Length,index.LineCount,0,0,skipped));
             string[] lines=updated.TryGetValue(path,out var rows) ? rows : previous.Files[path].Lines;
             index.AddFile(new SourceFile(path,lines),false);
             if (graph.Owner(path) is {} unit && reuse.Required.Contains(unit))

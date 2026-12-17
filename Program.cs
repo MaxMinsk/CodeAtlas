@@ -24,10 +24,13 @@ catch (Exception ex)
 }
 
 string address = $"http://127.0.0.1:{options.Port}";
-Stage stage = new(0,0,0,0,0,0,0);
+Stage stage = new(-1,0,0,0,0,0,0);
+CacheStatus disk = new(options.NoCache?"disabled":"checking");
+ErrorSummary diagnostics = new();
 string? failed = null;
 CodeIndex? current = null;
 var uptime = Stopwatch.StartNew();
+string serverId = Guid.NewGuid().ToString("N");
 var elapsed = new Stopwatch();
 string target = initial;
 long peak = 0;
@@ -54,16 +57,53 @@ void Progress(Stage next)
 void Publish(string sha)
 {
     Volatile.Write(ref target,sha);
+    Volatile.Write(ref diagnostics,new ErrorSummary());
     Volatile.Write(ref failed,null);
     elapsed.Restart();
-    Progress(new(0,0,0,0,0,0,0));
+    Volatile.Write(ref disk,new CacheStatus(options.NoCache?"disabled":"checking"));
+    Progress(new(-1,0,0,0,0,0,0));
     Console.WriteLine($"{git.Name} · {options.Ref} · {sha[..7]}");
-    var next = CodeIndex.Build(git,sha,options,Progress);
+    SnapshotStore? store = null;
+    CodeIndex? next = null;
+    if (!options.NoCache)
+    {
+        try
+        {
+            store = new SnapshotStore(git,options,sha);
+            next = store.Load(out long bytes);
+            Volatile.Write(ref disk,next == null ? new CacheStatus("miss") : new CacheStatus("hit",bytes));
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or FormatException)
+        {
+            Console.Error.WriteLine("Cache read failed, rebuilding: "+ex.Message);
+            Volatile.Write(ref disk,new CacheStatus("miss",0,"Could not load snapshot. Rebuilding from Git."));
+        }
+    }
+    if (next == null)
+    {
+        next = CodeIndex.Build(git,sha,options,Progress,diagnostics);
+        if (store != null)
+        {
+            Progress(new(4,next.Files.Count,next.Files.Count,next.LineCount,next.Symbols.Count,next.Errors,next.Skipped,next.References));
+            try
+            {
+                Volatile.Write(ref disk,new CacheStatus("saved",store.Save(next)));
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine("Cache write failed: "+ex.Message);
+                Volatile.Write(ref disk,new CacheStatus("unavailable",0,"Snapshot write failed. Serving from memory."));
+            }
+        }
+    }
     elapsed.Stop();
+    Console.WriteLine($"Disk cache: {disk.State} · {disk.Bytes} bytes · total {elapsed.Elapsed.TotalSeconds:F2}s");
     Console.WriteLine($"{next.Files.Count:N0} files · {next.LineCount:N0} lines · {next.Symbols.Count:N0} symbols · " +
-        $"{next.References:N0} references · {next.Seconds}s · {next.Skipped} skipped · {next.Errors:N0} Roslyn errors");
-    Progress(new(3,next.Files.Count,next.Files.Count,next.LineCount,next.Symbols.Count,next.Errors,next.Skipped));
+        $"{next.References:N0} references · original build {next.Seconds}s · {next.Skipped} skipped · {next.Errors:N0} Roslyn errors");
+    Progress(new(3,next.Files.Count,next.Files.Count,next.LineCount,next.Symbols.Count,next.Errors,next.Skipped,next.References));
     Console.WriteLine($"Sampled peak RSS {peak} MiB");
+    foreach (var group in next.Diagnostics.Take(5))
+        Console.WriteLine($"{group.Code}: {group.Count:N0} errors");
     Volatile.Write(ref failed,null);
     Volatile.Write(ref current,next);
     if (!options.Benchmark) Console.WriteLine($"Ready: {address}");
@@ -92,18 +132,19 @@ app.Use(async (context,next) =>
 });
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.MapGet("/api/status", (string? sha) =>
+app.MapGet("/api/status", (string? sha, bool? details) =>
 {
     var data = Volatile.Read(ref current);
     var error = Volatile.Read(ref failed);
     var progress = Volatile.Read(ref stage);
     var stats = new {
-        progress, target=Volatile.Read(ref target), busy=elapsed.IsRunning,
+        progress, overall=progress.Overall(options.TextOnly), target=Volatile.Read(ref target), busy=elapsed.IsRunning,
         elapsed=Math.Round(elapsed.Elapsed.TotalSeconds,1), uptime=(int)uptime.Elapsed.TotalSeconds,
         memory=SampleMemory(), peak=Volatile.Read(ref peak), managed=GC.GetTotalMemory(false)/1048576,
-        name=git.Name, branch=options.Ref, options.Watch, options.TextOnly, options.Demo,
+        serverId, name=git.Name, branch=options.Ref, options.Watch, options.TextOnly, options.Demo,
         lastIndexed=data?.Indexed, indexedFiles=data?.Files.Count, indexedSeconds=data?.Seconds,
-        references=data?.References, error
+        references=data?.References, error, cache=Volatile.Read(ref disk),
+        diagnostics=details==true ? (progress.Number==3 ? data?.Diagnostics : Volatile.Read(ref diagnostics).Snapshot()) : null
     };
     if (data == null) return Results.Ok(new { ready=false, stats });
     if (sha == data.Sha) return Results.Ok(new { ready=true, data.Sha, stats });
@@ -183,7 +224,14 @@ app.Lifetime.ApplicationStarted.Register(() =>
 });
 app.Run();
 
-record Stage(int Number, int Done, int Total, int Lines, int Symbols, int Errors, int Skipped)
+record Stage(int Number, int Done, int Total, int Lines, int Symbols, int Errors, int Skipped, long Links=0)
 {
-    public string Label => Number switch { 0=>"Reading Git", 1=>"Declarations", 2=>"References", _=>"Indexed" };
+    // Count file passes, not elapsed time. Reserve the last percent for publication.
+    public double Overall(bool textOnly) => Number switch
+    {
+        -1 => 0, 3 => 100, 4 => 99,
+        _ => Math.Round(99.0 * (Number + (Total == 0 ? 0 : (double)Done / Total)) / (textOnly ? 1 : 3),1)
+    };
+    public string Label => Number switch { -1=>"Opening snapshot", 0=>"Reading Git", 1=>"Declarations",
+        2=>"References", 4=>"Saving snapshot", _=>"Indexed" };
 }

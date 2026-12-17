@@ -191,6 +191,14 @@ footer svg{width:13px;height:13px}
 .warn{margin-bottom:12px}
 #branch{overflow:hidden;text-overflow:ellipsis;max-width:15vw}
 #tree .row{min-width:max-content}
-#health{padding:2px 4px}
-@media(max-width:759px){#indexed{display:flex!important;font-size:11px}#health{display:none}}
+.loading header #indexed{pointer-events:auto}
+.telemetry .warn{margin:12px 0}
+.telemetry .detailsButton{color:var(--blue);margin-top:14px;padding-left:0}
+.diagnostics{margin-top:18px;border-top:1px solid var(--border);padding-top:14px}
+.diagnostics p{margin:6px 0 14px}
+.diagGroup{border-left:2px solid #c78c57;padding-left:10px;margin-top:14px}
+.diagGroup strong{font:14px var(--mono);color:#ebb489}
+.diagGroup .example{display:block;white-space:normal;text-align:left;width:100%;color:var(--text);padding:5px 6px;overflow-wrap:anywhere}
+.diagGroup code{display:block;color:var(--blue);font:12px/1.5 var(--mono);margin-top:2px}
+@media(max-width:759px){#indexed{display:flex!important;font-size:11px}}
 @media(max-width:570px){#indexed{max-width:30vw;overflow:hidden}#indexed svg{display:none}.telemetry{padding:14px}}

@@ -1,0 +1,38 @@
+using Microsoft.CodeAnalysis;
+using System.Globalization;
+
+record ErrorExample(string File, int Line, int Column, string Message);
+record ErrorGroup(string Code, int Count, ErrorExample[] Examples);
+
+sealed class ErrorSummary
+{
+    private sealed class Bucket
+    {
+        public int Count;
+        public readonly List<ErrorExample> Examples = [];
+    }
+    private readonly Dictionary<string,Bucket> groups = [];
+
+    // Keep counts for every error, but never hold Roslyn Diagnostics (or their trees).
+    public void Add(Diagnostic error, string file)
+    {
+        lock (groups)
+        {
+            if (!groups.TryGetValue(error.Id,out var group)) groups[error.Id]=group=new();
+            group.Count++;
+            if (group.Examples.Count>=3) return;
+            var message=error.GetMessage(CultureInfo.InvariantCulture);
+            if (message.Length>320) message=message[..320]+"…";
+            if (group.Examples.Any(e=>e.Message==message)) return;
+            var pos=error.Location.GetLineSpan().StartLinePosition;
+            group.Examples.Add(new(file,pos.Line+1,pos.Character+1,message));
+        }
+    }
+
+    public ErrorGroup[] Snapshot()
+    {
+        lock(groups)
+            return groups.OrderByDescending(pair=>pair.Value.Count).ThenBy(pair=>pair.Key)
+                .Select(pair=>new ErrorGroup(pair.Key,pair.Value.Count,pair.Value.Examples.ToArray())).ToArray();
+    }
+}

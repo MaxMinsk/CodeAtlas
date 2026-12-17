@@ -19,7 +19,7 @@ record SymbolEntry(int Id, string Name, string Kind, string Signature, Hit Decla
     public List<Hit> Calls { get; } = [];
 }
 
-sealed class CodeIndex(string sha)
+sealed partial class CodeIndex(string sha)
 {
     public string Sha => sha;
     public Dictionary<string,SourceFile> Files { get; } = [];
@@ -29,6 +29,7 @@ sealed class CodeIndex(string sha)
     public int LineCount { get; private set; }
     public int Skipped { get; private set; }
     public int Errors { get; private set; }
+    public ErrorGroup[] Diagnostics { get; private set; } = [];
     public double Seconds { get; private set; }
     public long References { get; private set; }
     private readonly List<SourceFile> files = [];
@@ -52,7 +53,7 @@ sealed class CodeIndex(string sha)
         }
     }
 
-    public static CodeIndex Build(GitSource git, string sha, Options options, Action<Stage> progress)
+    public static CodeIndex Build(GitSource git, string sha, Options options, Action<Stage> progress, ErrorSummary diagnostics)
     {
         var time = System.Diagnostics.Stopwatch.StartNew();
         var index = new CodeIndex(sha) { History = git.History(sha) };
@@ -78,7 +79,8 @@ sealed class CodeIndex(string sha)
             var compilation = CSharpCompilation.Create("CodeAtlasSnapshot",trees,references,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions:NullableContextOptions.Enable,
                     allowUnsafe:true, concurrentBuild:false));
-            index.Bind(compilation,progress);
+            index.Bind(compilation,progress,diagnostics);
+            index.Diagnostics = diagnostics.Snapshot();
         }
         index.Indexed = DateTimeOffset.UtcNow;
         index.Seconds = Math.Round(time.Elapsed.TotalSeconds,2);
@@ -93,7 +95,7 @@ sealed class CodeIndex(string sha)
         _ => s?.Kind.ToString() ?? ""
     };
 
-    private void Bind(CSharpCompilation compilation, Action<Stage> progress)
+    private void Bind(CSharpCompilation compilation, Action<Stage> progress, ErrorSummary diagnostics)
     {
         var bySymbol = new Dictionary<ISymbol,SymbolEntry>(SymbolEqualityComparer.Default);
         var declarations = new Dictionary<(SyntaxTree,int),ISymbol>();
@@ -151,11 +153,12 @@ sealed class CodeIndex(string sha)
         done = 0;
         foreach (var tree in compilation.SyntaxTrees)
         {
-            if (done++ % 10 == 0) progress(new(2,done-1,Files.Count,LineCount,Symbols.Count,Errors,Skipped));
+            if (done++ % 10 == 0) progress(new(2,done-1,Files.Count,LineCount,Symbols.Count,Errors,Skipped,References));
             var model = compilation.GetSemanticModel(tree);
             foreach (var diagnostic in model.GetDiagnostics())
             {
                 if (diagnostic.Severity != DiagnosticSeverity.Error) continue;
+                diagnostics.Add(diagnostic,tree.FilePath);
                 if (++Errors <= 3) Console.WriteLine($"Roslyn: {diagnostic.Id} at {tree.FilePath}:{diagnostic.Location.GetLineSpan().StartLinePosition.Line+1}");
             }
             var file = Files[tree.FilePath];
@@ -190,6 +193,7 @@ sealed class CodeIndex(string sha)
                 var owner = Lookup(caller);
                 var hit = At(token.GetLocation(), owner?.Signature ?? caller?.Name ?? "", entry.Kind,entry.Id);
                 entry.Usages.Add(hit);
+                References++;
                 if (s is IMethodSymbol && owner != null)
                     owner.Calls.Add(hit with { Label = entry.Signature });
             }
@@ -203,6 +207,7 @@ sealed class CodeIndex(string sha)
                     ? explicitNew.Type.GetLastToken() : creation.NewKeyword;
                 var hit = At(token.GetLocation(), owner?.Signature ?? "", ctor.Kind, ctor.Id);
                 ctor.Usages.Add(hit);
+                References++;
                 owner?.Calls.Add(hit with { Label = ctor.Signature });
                 // Keep T clickable as a type. The "new" keyword links to the constructor.
                 var pos = creation.NewKeyword.GetLocation().GetLineSpan().StartLinePosition;

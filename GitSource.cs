@@ -9,6 +9,7 @@ record Revision(string Sha, string Author, string Date, string Message);
 sealed class GitSource(string directory)
 {
     public string Name => new DirectoryInfo(directory).Name;
+    public string Root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
     public string Resolve(string reference) => Run("rev-parse","--verify","--end-of-options", reference+"^{commit}").Trim();
 
     public static GitSource Open(Options options, string root)

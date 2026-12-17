@@ -7,6 +7,8 @@ sealed class Options
     public bool Demo => Repository == null;
     public bool TextOnly { get; private set; }
     public bool Benchmark { get; private set; }
+    public bool NoCache { get; private set; }
+    public string? CacheDir { get; private set; }
     public int Port { get; private set; } = 5187;
     public int Watch { get; private set; }
     public int MaxKiB { get; private set; } = 1024;
@@ -27,7 +29,9 @@ sealed class Options
           --max-kib 1024       skip larger blobs
           --text-only          only file and text search, no semantic graph
           --watch 60           poll local ref in seconds (default: off outside demo)
-          --benchmark          print index metrics and exit
+          --cache-dir PATH     backend cache root (default: user cache directory)
+          --no-cache           skip disk reads and writes, e.g. for cold benchmarks
+          --benchmark          prepare the snapshot, print metrics and exit
           --port 5187          localhost port
         """;
 
@@ -72,6 +76,8 @@ sealed class Options
                 case "--max-kib": o.MaxKiB = Number(1,65536); break;
                 case "--port": o.Port = Number(1024,65535); break;
                 case "--text-only": o.TextOnly = true; break;
+                case "--cache-dir": o.CacheDir = Path.GetFullPath(Value(),root); break;
+                case "--no-cache": o.NoCache = true; break;
                 case "--benchmark": o.Benchmark = true; break;
                 default: throw new ArgumentException("Unknown option: "+arg);
             }

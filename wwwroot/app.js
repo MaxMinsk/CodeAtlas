@@ -374,7 +374,15 @@ Object.assign(actions,{
   share:async()=>{await navigator.clipboard.writeText(location.href);toast('Link to line '+line+' copied')},
   search:()=>search(),text:()=>search('text'),
   dismiss:()=>dialog.close(),
-  status:()=>modal('Backend · Index status','<div id="liveStats">'+statsPanel()+'</div>'),
+  status:async()=>{
+    if(!status?.stats)return
+    modal('Backend · Index status','<div id="liveStats">'+statsPanel()+'</div>')
+    const update=await api('status',{details:true})
+    if(status.sha===update.sha&&update.stats.target===status.stats.target){
+      status.stats.diagnostics=update.stats.diagnostics
+      showStats()
+    }
+  },
   settings:()=>modal('Appearance','<div class="pad"><div class="opt">JetBrains Mono'+spacer+btn('smaller','Decrease font size','minus')+'<span id="fontSize">'+parseInt(getComputedStyle(code).fontSize)+' px</span>'+btn('bigger','Increase font size','','＋')+'</div>'+btn('keys','Keyboard Shortcuts','keyboard','Keyboard Shortcuts','opt')+'</div>'),
   smaller:()=>resizeFont(-1),bigger:()=>resizeFont(1),
   keys:()=>modal('Keyboard Shortcuts','<div class="pad">'+Object.entries(keys).map(([k,v])=>'<div class="opt">'+k+'<kbd>'+v+'</kbd></div>').join('')+'</div>'),
@@ -390,6 +398,13 @@ Object.assign(actions,{
 Object.assign(handlers,{
   action:a=>actions[a](),
   node:i=>{dialog.close();return openFile(nodes[i])},
+  example:pair=>{
+    const [i,j]=pair.split('-')
+    const sample=status.stats.diagnostics?.[i]?.examples[j]
+    if(!sample||status.stats.target!==status.sha)return
+    dialog.close()
+    return openFile(sample)
+  },
   group:g=>{if(!closed.delete(g))closed.add(g);renderSide()},
   file:i=>openFile({file:status.files[i]}),
   tab:i=>openFile([...visits].reverse().find(v=>v.file===tabs[i])||{file:tabs[i]}),
@@ -413,7 +428,7 @@ Object.assign(handlers,{
 })
 
 async function handle(e){
-  if(!file)return
+  if(!file&&!e.target.closest('[data-action="status"],[data-action="dismiss"],dialog'))return
   const el=e.target.closest('[data-id]')
   popup.hidden=true
   if(e.target===dialog){
@@ -478,49 +493,99 @@ function number(n){return n==null?'—':n.toLocaleString('en-US')}
 function duration(sec){
   return sec<60?sec.toFixed(1)+' s':Math.floor(sec/60)+'m '+Math.floor(sec%60)+'s'
 }
-function statsPanel(){
-  const s=status.stats,p=s.progress
-  const percent=p.total?Math.floor(100*p.done/p.total):0
-  const steps=s.textOnly?['Reading Git']:['Reading Git','Declarations','References']
-  const stages=steps.map((name,i)=>`<span class="${i===p.number?'active':i<p.number?'done':''}">${i<p.number?'✓':i+1} ${name}</span>`).join('')
+function diagnosticsView(s){
+  if(!s.diagnostics?.length)return ''
+  const current=status.sha===s.target&&s.progress.number===3
+  const groups=s.diagnostics.map((g,i)=>{
+    const examples=g.examples.map((eg,j)=>{
+      const label='<span>'+esc(eg.message)+'</span><code>'+esc(eg.file)+':'+eg.line+'</code>'
+      return current?`<button class="example" data-example="${i}-${j}">${label}</button>`:'<div class="example">'+label+'</div>'
+    }).join('')
+    return `<section class="diagGroup"><strong>${esc(g.code)}</strong><span> × ${number(g.count)}</span>${examples}</section>`
+  }).join('')
+  return '<div class="diagnostics"><strong>Roslyn diagnostics</strong><p>Single assembly analysis. Missing DLLs, project references and defines can affect many files. Up to 3 examples per code.</p>'+groups+'</div>'
+}
+function statsPanel(compactView=false){
+  const s=status.stats,p=s.progress,c=s.cache
+  const stages=s.textOnly?['Reading Git']:['Reading Git','Declarations','References']
+  const steps=stages.map((name,i)=>`<span class="${i===p.number?'active':i<p.number?'done':''}">${i<p.number?'✓':i+1} ${name}</span>`).join('')
   const metric=(name,value)=>'<div><span>'+name+'</span><strong>'+value+'</strong></div>'
-  const title=s.error?'Index failed':s.busy?'Indexing…':s.textOnly?'Text index ready':p.errors?'Partial index':'Index ready'
-  return `<div class="telemetry">
-    <div class="teleTitle">${icon('layers')}<strong>${esc(s.name)}</strong><span>${esc(s.branch)} · ${s.target.slice(0,7)}</span></div>
+  const waiting=p.number===-1, loading=c.state==='hit'
+  const title=s.error?'Index failed':waiting?'Opening snapshot…':p.number===4?'Saving snapshot…':s.busy?'Indexing…':s.textOnly?'Text index ready':p.errors||p.skipped?'Partial index':'Index ready'
+  const phase=p.number===3?'Indexed':p.label
+  const ratio=p.total?Math.floor(p.done*1000/p.total)/10:0
+  const detail=p.number===3?number(p.total)+' files':p.number===4?'Saving to disk':p.total?
+    phase+' · '+number(p.done)+' / '+number(p.total)+' files ('+number(ratio)+'%)':'Scanning Git tree'
+  const summary=`<div class="teleTitle">${icon('layers')}<strong>${esc(s.name)}</strong><span>${esc(s.branch)} · ${s.target.slice(0,7)}</span></div>
     <div class="flexStats"><h2>${title}</h2><strong>${duration(s.elapsed)}</strong></div>
-    <div class="stages">${stages}</div>
-    <progress max="100" ${p.total?'value="'+percent+'"':''}></progress>
-    <div class="flexStats"><span>${p.total?number(p.done)+' / '+number(p.total)+' files':'Scanning Git tree'}</span><span>${p.total?percent+'%':''}</span></div>
+    ${waiting||loading?'':`<div class="stages">${steps}</div>
+    <progress aria-label="Overall file passes" max="100" value="${s.overall}"></progress>
+    <div class="flexStats"><span>${detail}</span><strong>Overall · ${number(s.overall)}%</strong></div>`}
+    ${s.error?'<div class="warn">'+esc(s.error)+'</div>':''}
+    ${p.errors||p.skipped?'<div class="warn">'+number(p.errors)+' Roslyn errors · '+number(p.skipped)+' skipped files. Navigation may be incomplete.</div>':''}`
+  if(compactView)return '<div class="telemetry">'+summary+btn('status','Backend statistics','layers','Backend statistics','detailsButton')+'</div>'
+  return `<div class="telemetry">${summary}
     <div class="meters">
       ${metric('Source lines',number(p.lines))}
       ${metric('Symbols',s.textOnly?'Off':number(p.symbols))}
-      ${metric('References',s.textOnly?'Off':s.busy?'…':number(s.references))}
+      ${metric('References',s.textOnly?'Off':number(p.links))}
       ${metric('Process RSS',number(s.memory)+' MiB')}
       ${metric('Peak RSS · sampled',number(s.peak)+' MiB')}
       ${metric('Managed heap',number(s.managed)+' MiB')}
+      ${metric('Disk cache',esc(c.state))}
+      ${metric('Snapshot size',c.bytes?(c.bytes<1048576?number(Math.ceil(c.bytes/1024))+' KiB':(c.bytes/1048576).toFixed(1)+' MiB'):'—')}
+      ${metric('Original build',s.indexedSeconds==null?'—':duration(s.indexedSeconds))}
     </div>
-    ${s.error?'<div class="warn">'+esc(s.error)+'</div>':''}
-    ${p.errors||p.skipped?'<div class="warn">'+number(p.errors)+' Roslyn errors · '+number(p.skipped)+' skipped files. Navigation may be incomplete.</div>':''}
+    ${c.warning?'<div class="warn">'+esc(c.warning)+'</div>':''}
     ${s.lastIndexed?'<div>Serving '+status.sha.slice(0,7)+' · '+number(s.indexedFiles)+' files · '+new Date(s.lastIndexed).toLocaleString()+'</div>':''}
     <div class="flexStats"><span>${s.textOnly?'Text only':'Roslyn · single assembly'} · ${s.watch?'Checks every '+s.watch+'s':'Static snapshot'}</span><span>Uptime ${duration(s.uptime)}</span></div>
+    ${diagnosticsView(s)}
   </div>`
 }
 function showStats(){
-  const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped
+  const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped||s.cache.warning
   $('#branch').textContent=s.branch
   $('#indexed').title='Backend statistics · '+s.memory+' MiB'
   $('#indexed').className=s.busy?'pending':warning?'attention':''
   $('#indexed').innerHTML=icon(s.busy?'refresh-cw':warning?'circle-dot':'circle-check')+
-    (s.error?'Index failed':s.busy?p.label+(p.total?' '+Math.floor(p.done*100/p.total)+'%':'…'):warning?'Partial index':s.textOnly?'Text only':'Indexed')
+    (s.error?'Index failed':s.busy?(file?'Updating…':p.number<0?'Opening…':'Indexing '+number(s.overall)+'%'):s.cache.warning?'Cache issue':warning?'Partial index':s.textOnly?'Text only':'Indexed')
   $('#sha').innerHTML=icon('git-commit-horizontal')+(status.sha||s.target).slice(0,7)
-  $('#health').textContent=number(s.memory)+' MiB · '+number(p.done)+' files'
-  if(!file)$('#initialStats').innerHTML=statsPanel()
+  if(!file)$('#initialStats').innerHTML=statsPanel(true)
   if(dialog.open&&$('#liveStats'))$('#liveStats').innerHTML=statsPanel()
+}
+let lastLog='', offline=false
+async function logProgress(s){
+  const p=s.progress
+  const bucket=p.total?Math.floor(p.done*10/p.total):0
+  const key=[s.target,p.number,bucket,s.cache.state,s.error].join('|')
+  if(key===lastLog)return
+  lastLog=key
+  const tag='[CodeAtlas] '+s.branch+' @ '+s.target.slice(0,7)
+  const counts=p.total?' · '+p.done+'/'+p.total+' files':''
+  console.info(tag+' · '+p.label+counts+' · overall '+s.overall+'% · '+s.elapsed+'s · '+s.memory+' MiB RSS · cache '+s.cache.state,
+    {lines:p.lines,symbols:p.symbols,references:p.links,skipped:p.skipped,roslynErrors:p.errors,
+     peakMiB:s.peak,heapMiB:s.managed,snapshotBytes:s.cache.bytes})
+  if(s.error)console.error(tag+' · Index failed. See Backend statistics.')
+  if(s.cache.warning)console.warn(tag+' · '+s.cache.warning)
+  if(p.number!==3||!p.errors)return
+  try{
+    const details=s.diagnostics?s:(await api('status',{details:true,sha:s.target})).stats
+    if(details.target!==s.target||!details.diagnostics)return
+    const counts=details.diagnostics.slice(0,10).map(g=>g.code+' × '+g.count).join(', ')
+    console.warn(tag+' · '+p.errors+' Roslyn errors · '+counts+'. Open Partial index for examples.')
+    console.table(details.diagnostics.map(({code,count})=>({code,count})))
+  }catch{console.warn(tag+' · Diagnostics unavailable')}
 }
 async function refresh(){
   try {
-    const update=await api('status')
-    if(status?.sha && update.ready && status.sha!==update.sha){location.reload();return}
+    const update=await api('status',{details:dialog.open&&!!$('#liveStats')})
+    if(offline){console.info('[CodeAtlas] Backend reconnected');offline=false;lastLog=''}
+    if(status?.sha && (status.stats.serverId!==update.stats.serverId || update.ready && status.sha!==update.sha)){
+      console.info('[CodeAtlas] New server or snapshot, refreshing')
+      location.reload()
+      return
+    }
+    void logProgress(update.stats)
     if(!status?.files&&update.ready){
       status=update
       await start()
@@ -533,7 +598,8 @@ async function refresh(){
       $('#initialStats').textContent=error.message+' · Retrying…'
       status=null
     }
-    console.error(error)
+    if(!offline)console.error('[CodeAtlas] Refresh failed. Retrying…',error)
+    offline=true
   }finally{
     setTimeout(refresh,!file||status?.stats?.busy?650:dialog.open?1500:4000)
   }

@@ -10,13 +10,19 @@ static class CommitReview
     private const int FileLimit = 500;
     private const int PatchLimit = 128 * 1024;
 
-    public static Revision[] History(GitSource git, string sha, int offset, string? path)
+    public static Revision[] History(GitSource git, string sha, int offset, string? path, string? author, string? query)
     {
         ValidateSnapshot(sha);
         if (offset < 0) throw new ArgumentException("The history offset must be nonnegative.", nameof(offset));
         if (path != null) ValidatePath(path);
 
-        string[] args = ["--literal-pathspecs", "log", "--no-patch", "--no-notes", "--no-show-signature",
+        if (author?.Length>100 || query?.Length>200 ||
+            new[]{author,query}.Any(s=>s?.Any(char.IsControl)==true))
+            throw new ArgumentException("Invalid history filter.");
+        var filters=new List<string>();
+        if (!string.IsNullOrWhiteSpace(author)) filters.Add("--author="+author.Trim());
+        if (!string.IsNullOrWhiteSpace(query)) filters.Add("--grep="+query.Trim());
+        string[] args = ["--literal-pathspecs", "log","--fixed-strings","--regexp-ignore-case",..filters, "--no-patch", "--no-notes", "--no-show-signature",
             "--encoding=UTF-8", "-z", $"-{PageSize}", $"--skip={offset.ToString(CultureInfo.InvariantCulture)}",
             "--format=%h%x00%an%x00%as%x00%s", sha, "--"];
         if (path != null) args = [..args, path];
@@ -25,10 +31,10 @@ static class CommitReview
         while (records.MoveNext())
         {
             string hash = records.Current.Value;
-            string author = Clean(Next(records).Value);
+            string name = Clean(Next(records).Value);
             string date = Next(records).Value;
             string subject = Clean(Next(records).Value);
-            revisions.Add(new(hash, author, date, subject));
+            revisions.Add(new(hash, name, date, subject));
         }
         return revisions.ToArray();
     }

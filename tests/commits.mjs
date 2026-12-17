@@ -91,6 +91,10 @@ try{
     assert.equal(new Set([...first,...second].map(commit=>commit.sha)).size,57)
     assert.deepEqual(await request('history',{offset:57}),[])
     assert.deepEqual((await request('history',{path:unusual})).map(commit=>commit.message),['Second title','Root title'])
+    assert.deepEqual((await request('history',{q:'SECOND BODY',author:'chen'})).map(r=>r.message),['Second title'])
+    assert.deepEqual(await request('history',{q:'.*'}),[])
+    assert.deepEqual(await request('history',{author:'unlisted'}),[])
+    await request('history',{q:'x'.repeat(201)},400)
     await request('history',{offset:-1},400)
     await request('history',{sha:root},409)
 

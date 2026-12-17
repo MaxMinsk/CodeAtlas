@@ -112,8 +112,8 @@ sealed class ReviewHub
             finally { slots.Release(); }
         }
         Task<IResult> Read(Func<object> fn,CancellationToken token) => Execute(()=>Task.Run(fn,token),token);
-        app.MapGet("/api/history",(string sha,int? offset,string? path,CancellationToken token)=>
-            Read(()=>CommitReview.History(git,Snapshot(sha),offset??0,path),token));
+        app.MapGet("/api/history",(string sha,int? offset,string? path,string? author,string? q,CancellationToken token)=>
+            Read(()=>CommitReview.History(git,Snapshot(sha),offset??0,path,author,q),token));
         app.MapGet("/api/commit",(string sha,string id,CancellationToken token)=>
             Read(()=>CommitReview.Details(git,Snapshot(sha),id),token));
         app.MapGet("/api/commit/file",(string sha,string id,string path,CancellationToken token)=>

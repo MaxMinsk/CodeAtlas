@@ -20,9 +20,10 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
     {
         var catalog=await Read(sha,refresh,token);
         var items=catalog.Values.Select(x=>x.Item).OrderByDescending(x=>x.Number).ToArray();
+        int? exact=query?.StartsWith('#')==true && int.TryParse(query.AsSpan(1),out var n) ? n : null;
         var filtered=items.Where(p=>(state=="all" || p.State==state)
             && (string.IsNullOrEmpty(author) || p.Author.Equals(author,StringComparison.OrdinalIgnoreCase))
-            && (string.IsNullOrEmpty(query) || ($"#{p.Number} {p.Title} {p.Author}").Contains(query,StringComparison.OrdinalIgnoreCase)))
+            && (exact!=null ? p.Number==exact : string.IsNullOrEmpty(query) || ($"#{p.Number} {p.Title} {p.Author}").Contains(query,StringComparison.OrdinalIgnoreCase)))
             .ToArray();
         return new PullPage(filtered.Skip((page-1)*30).Take(30).ToArray(),filtered.Length,filtered.Length>page*30,
             items.Select(x=>x.Author).Where(x=>x.Length>0).Distinct().Order().ToArray());

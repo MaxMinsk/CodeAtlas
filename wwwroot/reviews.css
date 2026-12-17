@@ -79,6 +79,7 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .rv-red,.rv-removed{color:#e59292}
 .rv-main{flex:1;display:flex;position:relative;min-width:0;min-height:0;overflow:hidden}
 .rv-files{width:clamp(194px,17vw,300px);flex:none;background:#232428;padding:6px;overflow:auto;border-right:1px solid var(--line)}
+#reviews .rv-files input{position:sticky;top:0;z-index:1;font-size:12px;margin-bottom:6px}
 .rv-files button{width:100%;border-left:2px solid transparent;gap:8px;text-align:left;min-height:37px;padding:7px 8px}
 .rv-files button.rv-current{border-left-color:#75a7ff}
 .rv-mark{font:12px var(--mono);flex:none}

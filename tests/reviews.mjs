@@ -195,6 +195,8 @@ try{
       assert.deepEqual(page.list.authors,['octocat'])
     }
     assert.deepEqual((await request('pulls',{author:'nobody'})).list.items,[])
+    assert.equal((await request('pulls',{q:'#7'})).list.items[0].number,7)
+    assert.equal((await request('pulls',{q:'#7',state:'merged'})).list.items.length,0)
     assert.match(readCalls(),/is:open author:octocat in:title,body "Update Game"/)
     const pull=await request('pull',{number:7,source:'github'})
     assert.equal(pull.headSha,head)

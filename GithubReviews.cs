@@ -63,6 +63,13 @@ internal sealed class GithubReviews
                 author = "app/" + author[..^5].Replace("app/", "", StringComparison.Ordinal);
             search.Append(" author:").Append(author);
         }
+        if (query?.StartsWith('#')==true && int.TryParse(query.AsSpan(1),NumberStyles.None,CultureInfo.InvariantCulture,out int number) && number>0)
+        {
+            var row=ParsePull((await Request(PullPath(number),token)).Body);
+            bool include=page==1 && (state=="all" || state==row.State) &&
+                (string.IsNullOrEmpty(author) || row.Author.Equals(author,StringComparison.OrdinalIgnoreCase));
+            return new PullPage(include?[row]:[],include?1:0,false,[row.Author]);
+        }
         if (!string.IsNullOrWhiteSpace(query))
         {
             if (query.Length > 200)
@@ -113,6 +120,8 @@ internal sealed class GithubReviews
         var files = await filesTask;
         var comments = await commentsTask;
         string head = Text(Child(pull, "head"), "sha");
+        if (!IsSha(head) || await Revision(number,token)!=head)
+            throw new ReviewException(409,"The PR changed while its files were loading. Reload the review.");
         var item = ParsePull(pull);
         return new PullDetails(item, Text(pull, "body"), Text(Child(pull, "base"), "ref"),
             Text(Child(pull, "head"), "ref"), head, files.Items, comments.Items,

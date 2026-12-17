@@ -18,7 +18,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
   const mobile=()=>innerWidth<850
   let config,view,repo='',author='',query='',state='all',path='',preferred='',rows=[],selected,details,focused=-1
   let generation=0,detailId=0,fileId=0,lastHash='',timer,refreshTimer,obsolete=false,loadingList=false
-  const authors=new Set()
+  const authors=new Set(),commitAuthors=new Set()
+  let commitAuthor="",commitQuery="",fileQuery=""
   let viewed=new Set()
   function viewKey(){return 'atlas.review.'+rowKey(selected)}
   function readViewed(){
@@ -134,31 +135,39 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
     const selector='<select aria-label="Repository" id="rv-repo">'+choices.map(s=>
       '<option value="'+esc(s)+'" '+(repo===s?'selected':'')+'>'+esc(s||'All repositories')+'</option>').join('')+'</select>'
     const field=(id,label,val,extras='')=>'<input id="rv-'+id+'" type="search" aria-label="'+label+'" placeholder="'+label+'" value="'+esc(val)+'" '+extras+'>'
+    const inputs=(placeholder,q,a)=>'<div class="rv-fields">'+field('query',placeholder,q,'maxlength="200"')+
+      field('author','Author',a,'list="rv-authors" maxlength="100"')+'</div><datalist id="rv-authors"></datalist>'
     find('.rv-filters').innerHTML=view==='commits'?
       '<div class="rv-toggle">'+control('all-history','All commits')+control('file-history','This file')+'</div>'+
-      '<div class="rv-scope" title="'+esc(path)+'">'+icon(path?'git-commit-horizontal':'git-branch')+esc(path?base(path):getStatus().stats.branch)+'</div>':
+      '<div class="rv-scope" title="'+esc(path)+'">'+icon(path?'git-commit-horizontal':'git-branch')+esc(path?base(path):getStatus().stats.branch)+'</div>'+
+      inputs('Search commits',commitQuery,commitAuthor):
       !sources.length?'':selector+
       '<div class="rv-toggle">'+['all','open','merged','closed'].map(s=>control(s,states[s])).join('')+'</div>'+
-      '<div class="rv-fields">'+field('query','Search PRs',query,'maxlength="200"')+field('author','Author',author,'list="rv-authors" maxlength="100"')+'</div><datalist id="rv-authors"></datalist>'
+      inputs('Search PRs or #',query,author)
     markFilters()
     if(view==='pulls'&&sources.length){
       find('#rv-repo').onchange=e=>{
         if(!proceed()){e.target.value=repo;return}
         repo=e.target.value;authors.clear();author='';filters();load()
       }
-      for(const input of many('.rv-fields input')){
-        input.oninput=()=>{
-          clearTimeout(timer)
-          timer=setTimeout(()=>{if(proceed()){readFilters();load()}},450)
-        }
-        input.onkeydown=e=>{
-          if(e.key==='Enter'&&proceed()){clearTimeout(timer);readFilters();load()}
-        }
+    }
+    for(const input of many('.rv-fields input')){
+      input.oninput=()=>{
+        clearTimeout(timer)
+        timer=setTimeout(()=>{if(proceed()){readFilters();load()}},450)
+      }
+      input.onkeydown=e=>{
+        if(e.key==='Enter'&&proceed()){clearTimeout(timer);readFilters();load()}
       }
     }
   }
   function readFilters(){
     if(!find('#rv-author'))return
+    if(view==='commits'){
+      commitAuthor=find('#rv-author').value.trim()
+      commitQuery=find('#rv-query').value.trim()
+      return
+    }
     author=find('#rv-author').value.trim().replace(/^@/,'')
     query=find('#rv-query').value.trim()
   }
@@ -205,9 +214,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
     let more=false,source='',total=0,warnings=[]
     try{
       if(view==='commits'){
-        const data=await request('history',{offset:rows.length,...(path?{path}:{})})
+        const data=await request('history',{offset:rows.length,q:commitQuery,author:commitAuthor,...(path?{path}:{})})
         if(serial!==generation)return
         rows.push(...data)
+        for(const row of data)commitAuthors.add(row.author)
         more=data.length===50
         source='git-history'
       }else{
@@ -231,16 +241,24 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
           total+=batch.total
         }
         if(quiet&&(!source||dirty()||append))return
+        if(quiet&&selected?.number&&details?.pull){
+          const updated=pageRows.find(r=>rowKey(r)===rowKey(selected))
+          if(updated&&(updated.date!==selected.date||updated.state!==selected.state||updated.title!==selected.title)){
+            notice.hidden=false
+            notice.textContent='This PR has changed. Refresh to load the latest diff and comments.'
+          }
+        }
         if(!append)rows=[]
         const known=new Set(rows.map(rowKey))
         rows.push(...pageRows.filter(r=>!known.has(rowKey(r))).sort((a,b)=>b.date.localeCompare(a.date)))
-        find('#rv-authors').innerHTML=[...authors].sort().map(name=>'<option value="'+esc(name)+'"></option>').join('')
         if(source==='git')warnings.unshift('Git refs · Read-only. Authors and titles come from commits. Sign in with gh auth login and restart for full PR metadata and comments.')
         if(source==='demo')warnings.unshift('Demo reviews from local Starfall commits. No GitHub connection.')
       }
+      const people=view==='commits'?commitAuthors:authors
+      find('#rv-authors').innerHTML=[...people].sort().map(name=>'<option value="'+esc(name)+'"></option>').join('')
       list()
-      if(!rows.length)queue.innerHTML=note(warnings.length&&!source?'Could not load the queue.':view==='commits'?'No commits for this path.':'No matching pull requests.')+
-        (view==='pulls'&&source?control('reset','Clear filters'):'')
+      if(!rows.length)queue.innerHTML=note(warnings.length&&!source?'Could not load the queue.':view==='commits'?'No matching commits.':'No matching pull requests.')+
+        (source?control('reset','Clear filters'):'')
       if(more)queue.insertAdjacentHTML('beforeend',control('more','Load more'))
       footer.dataset.next=String(page+1)
       footer.innerHTML='<strong>'+rows.length+(total>rows.length?' of '+total:'')+(view==='pulls'?' pull request':' commit')+(Math.max(total,rows.length)===1?'':'s')+'</strong>'+
@@ -272,8 +290,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
       const data=row.number?await request('pull',{repo:row.repo,number:row.number,source:row.source}):await request('commit',{id:row.sha})
       if(id!==detailId)return
       details=data
+      fileQuery=''
       readViewed()
       if(!row.number)selected={...row,sha:data.sha}
+      else selected={...row,...data.pull}
       listHighlight()
       const p=data.pull
       const [title,...rest]=p?[p.title]:data.message.split('\n')
@@ -295,11 +315,23 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
         '<span class="rv-green">+'+sum('additions')+'</span><span class="rv-red">−'+sum('deletions')+'</span>'+
         '<div class="spacer"></div>'+(p&&files.length?control('viewed','Viewed')+control('unread','Next unread'):'')+
         '<span class="rv-counter"></span>'+control('prev','','arrow-up')+control('next','','arrow-down')+'</div>'+
-        '<div class="rv-main"><div class="rv-files"></div><div class="rv-diff"></div></div>'
+        '<div class="rv-main"><div class="rv-files">'+
+        (files.length>4?'<input id="rv-findfile" type="search" placeholder="Filter files" aria-label="Filter changed files">':'')+
+        '<div class="rv-filelist"></div></div><div class="rv-diff"></div></div>'
+      const search=find('#rv-findfile')
+      if(search){
+        search.oninput=()=>{fileQuery=search.value.trim().toLowerCase();renderFiles()}
+        search.onkeydown=e=>{
+          if(e.key==='Enter'){
+            const first=find('[data-rvfile]')
+            if(first)void showFile(+first.dataset.rvfile)
+          }
+        }
+      }
       find('[data-rv="prev"]').title='Previous file (K)'
       find('[data-rv="next"]').title='Next file (J)'
       renderFiles()
-      let chosen=files.findIndex(f=>f.path===(preferred||path))
+      let chosen=files.findIndex(f=>f.path===(preferred||path)||f.previousPath&&(f.previousPath===(preferred||path)))
       if(chosen<0)chosen=files.findIndex(f=>f.path.endsWith('.cs')&&!viewed.has(f.path))
       if(chosen<0)chosen=files.findIndex(f=>!viewed.has(f.path))
       preferred=''
@@ -318,12 +350,13 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
   function renderFiles(){
     const counts=new Map()
     for(const c of details.comments||[])counts.set(c.path,(counts.get(c.path)||0)+1)
-    find('.rv-files').innerHTML=details.files.map((f,i)=>{
+    find('.rv-filelist').innerHTML=details.files.map((f,i)=>{
+      if(fileQuery&&!f.path.toLowerCase().includes(fileQuery))return ''
       const label=base(f.path)
       return '<button data-rvfile="'+i+'" title="'+esc(f.path)+'"><span class="rv-mark rv-'+esc(f.status)+'">'+esc(f.status[0].toUpperCase())+
         '</span><div><strong>'+esc(label)+'</strong><small>'+esc(f.path.slice(0,-label.length))+'</small></div>'+
         (counts.has(f.path)?'<b>'+counts.get(f.path)+'</b>':'')+'</button>'
-    }).join('')
+    }).join('')||note('No matching files.')
     markFile()
   }
   function markFile(){
@@ -346,6 +379,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
   }
   async function showFile(i){
     if(!details?.files[i]||!proceed())return
+    if(fileQuery&&!details.files[i].path.toLowerCase().includes(fileQuery)){
+      find('#rv-findfile').value=fileQuery=''
+      renderFiles()
+    }
     const seq=++fileId
     const row=selected, data=details
     const dest=find('.rv-diff')
@@ -394,7 +431,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
     const serial=++generation
     clearTimeout(timer)
     view=next;path=initial.path||'';preferred=initial.preferred||''
-    if(initial.number)state='all'
+    if(initial.number){state='all';author=query=''}
+    if(initial.id)commitAuthor=commitQuery=''
     shell()
     try{
       config??=await request('reviews')
@@ -431,9 +469,14 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
       case 'pulls':case 'commits':return open(action)
       case 'file-history':return open('commits',{path:currentPath(),preferred:currentPath()})
       case 'all-history':return open('commits')
-      case 'reset':state='all';query=author='';filters();return load()
+      case 'reset':
+        if(view==='commits')commitAuthor=commitQuery=''
+        else {state='all';query=author=''}
+        filters()
+        return load()
       case 'more':if(!loadingList)return load({append:true});break
-      case 'refresh':return config?load({refresh:true,initial:selected?.number?{...selected,preferred:details?.files[focused]?.path}:{id:selected?.sha}}):open(view)
+      case 'refresh':
+        return config?load({refresh:true,initial:{...selected,id:selected?.sha,preferred:details?.files[focused]?.path}}):open(view)
       case 'retry':return choose(selected)
       case 'retry-file':return showFile(focused)
       case 'browse':return browse()
@@ -463,7 +506,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
     live.title=''
     if(stats.building)live.textContent='Indexing '+short(stats.target)+' · '+stats.progress+'%'
     else if(stats.error||stats.failed){live.textContent='Monitor issue';live.title=stats.error||stats.failed}
-    else if(stats.interval&&stats.checked)live.textContent='Origin · '+stats.open+' open · '+stats.interval+'s'
+    else if(stats.interval&&stats.checked)live.textContent=(stats.source==='git'?'Git refs · ':'Origin · ')+stats.open+(stats.open>=100?'+':'')+' open · '+stats.interval+'s'
     else if(stats.ready&&stats.target===details?.headSha)live.textContent=short(stats.target)+' indexed'
   }
   return {open,active,outdated,fromLink,monitor}

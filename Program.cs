@@ -1,62 +1,189 @@
-var builder = WebApplication.CreateBuilder(args);
-builder.WebHost.UseUrls("http://127.0.0.1:5187");
-var app = builder.Build();
+using System.Diagnostics;
+using Microsoft.Extensions.Caching.Memory;
 
-var root = app.Environment.ContentRootPath;
-var git = new DemoGit(Path.Combine(root, ".atlas", "Starfall"));
-git.Seed(Path.Combine(root,"Sample"));
-string Head() => git.Run("rev-parse", "refs/heads/develop").Trim();
-var current = CodeIndex.Build(git,Head());
+if (args.Contains("--help") || args.Contains("-h"))
+{
+    Console.WriteLine(Options.Help);
+    return;
+}
+Options options;
+GitSource git;
+string initial;
+try
+{
+    options = Options.Parse(args);
+    git = GitSource.Open(options, Directory.GetCurrentDirectory());
+    initial = git.Resolve(options.Ref!);
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine(ex.Message);
+    Console.Error.WriteLine(Options.Help);
+    Environment.ExitCode = 2;
+    return;
+}
+
+string address = $"http://127.0.0.1:{options.Port}";
+Stage stage = new(0,0,0,0,0,0,0);
 string? failed = null;
+CodeIndex? current = null;
+var uptime = Stopwatch.StartNew();
+var elapsed = new Stopwatch();
+string target = initial;
+long peak = 0;
+long SampleMemory()
+{
+    long mb = Environment.WorkingSet / 1048576;
+    long old = Volatile.Read(ref peak);
+    while (mb > old)
+    {
+        if (Interlocked.CompareExchange(ref peak,mb,old) == old) break;
+        old = Volatile.Read(ref peak);
+    }
+    return mb;
+}
 
+void Progress(Stage next)
+{
+    if (stage.Number != next.Number || (next.Done % 500 == 0 && stage != next))
+        Console.WriteLine($"{next.Label} · {next.Done:N0}/{next.Total:N0} · RSS {SampleMemory()} MiB");
+    else SampleMemory();
+    Volatile.Write(ref stage,next);
+}
+
+void Publish(string sha)
+{
+    Volatile.Write(ref target,sha);
+    Volatile.Write(ref failed,null);
+    elapsed.Restart();
+    Progress(new(0,0,0,0,0,0,0));
+    Console.WriteLine($"{git.Name} · {options.Ref} · {sha[..7]}");
+    var next = CodeIndex.Build(git,sha,options,Progress);
+    elapsed.Stop();
+    Console.WriteLine($"{next.Files.Count:N0} files · {next.LineCount:N0} lines · {next.Symbols.Count:N0} symbols · " +
+        $"{next.References:N0} references · {next.Seconds}s · {next.Skipped} skipped · {next.Errors:N0} Roslyn errors");
+    Progress(new(3,next.Files.Count,next.Files.Count,next.LineCount,next.Symbols.Count,next.Errors,next.Skipped));
+    Console.WriteLine($"Sampled peak RSS {peak} MiB");
+    Volatile.Write(ref failed,null);
+    Volatile.Write(ref current,next);
+    if (!options.Benchmark) Console.WriteLine($"Ready: {address}");
+}
+if (options.Benchmark)
+{
+    try { Publish(initial); }
+    catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode = 1; }
+    return;
+}
+
+var builder = WebApplication.CreateBuilder();
+builder.Logging.SetMinimumLevel(LogLevel.Warning);
+builder.WebHost.UseUrls(address);
+var app = builder.Build();
+app.Use(async (context,next) =>
+{
+    if (context.Request.Host.Host is not ("127.0.0.1" or "localhost"))
+    {
+        context.Response.StatusCode = 400;
+        return;
+    }
+    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'";
+    await next();
+});
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.MapGet("/api/status", () =>
+app.MapGet("/api/status", (string? sha) =>
 {
     var data = Volatile.Read(ref current);
-    return new { data.Sha, data.Indexed, files = data.Files.Keys, data.History,
-        symbols = data.Symbols.Count, error = Volatile.Read(ref failed) };
+    var error = Volatile.Read(ref failed);
+    var progress = Volatile.Read(ref stage);
+    var stats = new {
+        progress, target=Volatile.Read(ref target), busy=elapsed.IsRunning,
+        elapsed=Math.Round(elapsed.Elapsed.TotalSeconds,1), uptime=(int)uptime.Elapsed.TotalSeconds,
+        memory=SampleMemory(), peak=Volatile.Read(ref peak), managed=GC.GetTotalMemory(false)/1048576,
+        name=git.Name, branch=options.Ref, options.Watch, options.TextOnly, options.Demo,
+        lastIndexed=data?.Indexed, indexedFiles=data?.Files.Count, indexedSeconds=data?.Seconds,
+        references=data?.References, error
+    };
+    if (data == null) return Results.Ok(new { ready=false, stats });
+    if (sha == data.Sha) return Results.Ok(new { ready=true, data.Sha, stats });
+    return Results.Ok(new { ready=true, data.Sha, files=data.Files.Keys, data.History, stats });
 });
-app.MapGet("/api/file", (string path, string sha) =>
+
+using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit=80_000 });
+using var slots = new SemaphoreSlim(2);
+async Task<List<Annotation>> Blame(string sha, string path, CancellationToken token)
+{
+    var key = (sha,path);
+    if (cache.TryGetValue(key,out List<Annotation>? cached)) return cached!;
+    await slots.WaitAsync(token);
+    try
+    {
+        if (cache.TryGetValue(key,out cached)) return cached!;
+        var rows = await Task.Run(() => git.Blame(sha,path),token);
+        return cache.Set(key,rows,new MemoryCacheEntryOptions().SetSize(rows.Count+1));
+    }
+    finally { slots.Release(); }
+}
+
+app.MapGet("/api/blame", async (string path, string sha, CancellationToken token) =>
 {
     var data = Volatile.Read(ref current);
-    if (sha != data.Sha) return Results.Conflict();
+    if (data == null || sha != data.Sha) return Results.Conflict();
+    if (!data.Files.ContainsKey(path)) return Results.NotFound();
+    return Results.Ok(await Blame(sha,path,token));
+});
+app.MapGet("/api/file", async (string path, string sha, bool? blame, CancellationToken token) =>
+{
+    var data = Volatile.Read(ref current);
+    if (data == null || sha != data.Sha) return Results.Conflict();
     if (!data.Files.TryGetValue(path, out var file)) return Results.NotFound();
-    return Results.Ok(new { file.Path, file.Lines, file.Tokens, file.Blame,
-        members = data.Symbols.Where(s => s.Declaration.File == path && s.Kind is not ("Parameter" or "Local"))
-            .Select(s => new { s.Declaration, count = s.Usages.Count, implementations = s.Implementations.Count }) });
+    var annotations = (blame ?? options.Demo) ? await Blame(sha,path,token) : [];
+    return Results.Ok(new { file.Path,file.Lines,file.Tokens,blame=annotations,
+        members=file.Members.Select(id=>data.Symbols[id])
+            .Select(s => new { s.Declaration, count=s.Usages.Count, implementations=s.Implementations.Count }) });
 });
 app.MapGet("/api/symbol/{id:int}", (int id, string sha) =>
 {
     var data = Volatile.Read(ref current);
-    if (sha != data.Sha) return Results.Conflict();
+    if (data == null || sha != data.Sha) return Results.Conflict();
     return (uint)id < data.Symbols.Count ? Results.Ok(data.Symbols[id]) : Results.NotFound();
 });
 app.MapGet("/api/search", (string q, string scope, string sha) =>
 {
     var data = Volatile.Read(ref current);
-    if (sha != data.Sha) return Results.Conflict();
+    if (data == null || sha != data.Sha) return Results.Conflict();
     return Results.Ok(data.Search(q,scope).Take(100).ToArray());
 });
 
-async Task Watch(CancellationToken cancellation)
+async Task Watch(CancellationToken token)
 {
-    using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
-    while (await timer.WaitForNextTickAsync(cancellation))
+    do
     {
         try
         {
-            string next = Head();
-            if (next != current.Sha)
-                Volatile.Write(ref current,CodeIndex.Build(git,next));
+            string next = git.Resolve(options.Ref!);
+            if (current?.Sha != next) Publish(next);
             Volatile.Write(ref failed,null);
         }
         catch (Exception ex)
         {
-            Volatile.Write(ref failed,"Update failed");
-            app.Logger.LogError(ex, "Keeping the last successful index");
+            elapsed.Stop();
+            Volatile.Write(ref failed,ex.Message);
+            app.Logger.LogError(ex,"Indexing failed");
         }
-    }
+        if (options.Watch == 0) break;
+        await Task.Delay(TimeSpan.FromSeconds(options.Watch),token);
+    } while (!token.IsCancellationRequested);
 }
-_ = Watch(app.Lifetime.ApplicationStopping);
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    Console.WriteLine($"CodeAtlas: {address} · indexing {git.Name} ({options.Ref})");
+    _ = Task.Run(()=>Watch(app.Lifetime.ApplicationStopping));
+});
 app.Run();
+
+record Stage(int Number, int Done, int Total, int Lines, int Symbols, int Errors, int Skipped)
+{
+    public string Label => Number switch { 0=>"Reading Git", 1=>"Declarations", 2=>"References", _=>"Indexed" };
+}

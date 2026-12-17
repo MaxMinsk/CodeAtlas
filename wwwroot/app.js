@@ -12,7 +12,25 @@ const pathOf = name => status.files.find(p=>base(p)===name)
 const panel = $('#results'), code = $('#code'), dialog = $('#overlay'), popup = $('#popup')
 const compact = () => innerWidth<=759
 const options = JSON.parse(localStorage.atlasOptions||'{}')
-const closed = new Set(['World'])
+const closed = new Set()
+let treeRoot
+function buildTree(){
+  treeRoot={folders:new Map(),files:[]}
+  status.files.forEach((path,i)=>{
+    const parts=path.split('/')
+    parts.pop()
+    let node=treeRoot,key=''
+    for(const name of parts){
+      key+=name+'/'
+      if(!node.folders.has(name)){
+        node.folders.set(name,{folders:new Map(),files:[],key})
+        if(status.files.length>100||status.stats.demo&&name==='World')closed.add(key)
+      }
+      node=node.folders.get(name)
+    }
+    node.files.push(i)
+  })
+}
 const folds = new Set()
 const documents = new Map(), symbols = new Map()
 let status, file, tabs=[], mode='solution', visible=!compact(), line=1, col=1, selected=null
@@ -30,41 +48,59 @@ function toast(msg){
   timer=setTimeout(()=>$('#toast').hidden=true,2400)
 }
 async function api(route, params={}) {
-  if(status) params.sha=status.sha
+  if(status?.sha) params.sha=status.sha
   const response=await fetch('/api/'+route+'?'+new URLSearchParams(params),{cache:'no-store'})
   if(response.status===409){location.reload();throw Error('Snapshot changed')}
   if(!response.ok) throw Error('Cannot load '+route)
   return response.json()
 }
 async function cached(cache,key,fn) {
-  if(!cache.has(key)) cache.set(key,fn())
+  if(!cache.has(key)){
+    if(cache.size>=(cache===symbols?128:16))cache.delete(cache.keys().next().value)
+    cache.set(key,fn())
+  }
   try { return await cache.get(key) } catch(e){cache.delete(key);throw e}
 }
 const symbol = id => cached(symbols,id,()=>api('symbol/'+id))
-const documentFor = path => cached(documents,path,()=>api('file',{path}))
+const documentFor = path => cached(documents,path,()=>api('file',{path,blame:false}))
+async function loadBlame(){
+  const doc=file
+  if(!blame||doc.blameReady||doc.loading)return
+  doc.loading=true
+  renderPath()
+  try{
+    doc.blame=await api('blame',{path:doc.path})
+    doc.blameReady=true
+  }catch{
+    toast('Git blame unavailable for '+base(doc.path))
+  }finally{
+    doc.loading=false
+    if(file===doc&&blame)renderCode()
+  }
+}
 
 function renderSide(){
   $('aside').hidden=!visible
   $$('nav button').forEach(b=>b.classList.toggle('active',b.dataset.action==='find'?!panel.hidden:visible&&mode===b.dataset.action))
   if(!visible) return
-  const heading={solution:'Solution',structure:'Structure',history:'Git · develop'}[mode]
+  const heading={solution:'Solution',structure:'Structure',history:'Git · '+esc(status.stats.branch)}[mode]
   $('#sideTitle').innerHTML='<strong>'+heading+'</strong>'+spacer+(mode==='solution'?
     btn('locate','Select Opened File','locate-fixed')+btn('collapse','Collapse / Expand All','chevrons-down-up'):'')+btn('hideSide','Hide','minus')
   let html=''
   if(mode==='solution'){
-    function group(name,level,img,cls){
-      html+=`<button class="row" data-group="${esc(name)}" style="--indent:${level};padding-left:${level*17+4}px">${icon(closed.has(name)?'chevron-right':'chevron-down','small')}${icon(img,cls)}<span>${esc(name)}</span></button>`
-      return !closed.has(name)
-    }
-    if(group('Starfall',0,'boxes','root')&&group('Starfall.Core',1,'box','project')){
-      for(const folder of new Set(status.files.map(p=>p.split('/')[1]))){
-        if(!group(folder,2,'folder','folder')) continue
-        status.files.forEach((p,i)=>{
-          if(p.split('/')[1]===folder)
-            html+=`<button class="row ${file.path===p?'sel':''}" style="padding-left:74px" data-file="${i}">${cs}<span>${esc(base(p))}</span></button>`
-        })
+    function walk(node,name,level){
+      const key=node.key||'/'
+      const indent=level*14+4
+      const glyph=level===0?icon('boxes','root'):level===1&&status.stats.demo?icon('box','project'):icon('folder','folder')
+      html+=`<button class="row" data-group="${esc(key)}" title="${esc(key)}" style="--indent:${level};padding-left:${indent}px">${icon(closed.has(key)?'chevron-right':'chevron-down','small')}${glyph}<span>${esc(name)}</span></button>`
+      if(closed.has(key))return
+      for(const [sub,folder] of node.folders)walk(folder,sub,level+1)
+      for(const i of node.files){
+        const p=status.files[i]
+        html+=`<button class="row ${file.path===p?'sel':''}" style="padding-left:${indent+33}px" title="${esc(p)}" data-file="${i}">${cs}<span>${esc(base(p))}</span></button>`
       }
     }
+    walk(treeRoot,status.stats.name,0)
   } else if(mode==='structure'){
     file.members.forEach(({declaration:d},i)=>{
       html+=`<button class="row" title="${esc(d.label)}" data-member="${i}">${badge(d.kind)}<span>${esc(d.label)}</span></button>`
@@ -78,7 +114,7 @@ function renderSide(){
 function renderTabs(){
   $('#tabs').innerHTML=tabs.map((p,i)=>`<button class="tab ${file.path===p?'active':''}" data-tab="${i}" title="${esc(p)}">${cs}${esc(base(p))}<span class="close" data-close="${i}">${icon('x','small')}</span></button>`).join('')
   $('#tabs .active')?.scrollIntoView({block:'nearest',inline:'nearest'})
-  document.title=base(file.path)+' — Starfall · CodeAtlas'
+  document.title=base(file.path)+' — '+status.stats.name+' · CodeAtlas'
 }
 function activeMember(){
   return file.members.filter(m=>m.declaration.line<=line).at(-1)?.declaration
@@ -89,8 +125,8 @@ function renderPath(){
   const end=badge(file.members[0]?.declaration.kind||'Class')+esc(shortName(file.path))
   const method=d && ['Method','Constructor'].includes(d.kind) ? icon('chevron-right','small')+badge(d.kind)+esc(d.text.slice(d.column-1,d.column-1+d.length)):''
   $('#path').innerHTML='<div id="crumbs">'+crumb+icon('chevron-right','small')+end+method+'</div>'+spacer+
-    btn('blame','Toggle Git Blame (Alt+B)','git-commit-horizontal','Blame',blame?'on':'')+'<i></i>'+btn('share','Copy link to line (Ctrl+Shift+L)','link')
-  $('#location').innerHTML=icon('boxes')+'Starfall'+icon('chevron-right','small')+crumb+icon('chevron-right','small')+cs+esc(base(file.path))
+    btn('blame','Toggle Git Blame (Alt+B)','git-commit-horizontal',blame&&file.loading?'Blame…':'Blame',blame?'on':'')+'<i></i>'+btn('share','Copy link to line (Ctrl+Shift+L)','link')
+  $('#location').innerHTML=icon('boxes')+esc(status.stats.name)+icon('chevron-right','small')+crumb+icon('chevron-right','small')+cs+esc(base(file.path))
   $('#cursor').textContent=line+':'+col
   $('[data-action=back]').disabled=pos<=0
   $('[data-action=next]').disabled=pos>=visits.length-1
@@ -119,12 +155,13 @@ function foldBlocks(lines){
 function renderCode(){
   let html='', hiddenTo=-1
   const blocks=foldBlocks(file.lines)
+  const members=new Map(file.members.map(m=>[m.declaration.line,m]))
   const authors=[...new Set(file.blame.map(b=>b.author))]
   const colors=['#6582b1','#8b70a9','#599a8b','#bc9255']
   file.lines.forEach((s,i)=>{
     if(i<=hiddenTo) return
     const a=file.blame[i], start=a&&file.blame[i-1]?.sha!==a.sha
-    const m=file.members.find(m=>m.declaration.line===i+1)
+    const m=members.get(i+1)
     const indent=s.length-s.trimStart().length
     if(m && !['Field','Property','Event'].includes(m.declaration.kind)){
       const usages=m.count+' usage'+(m.count===1?'':'s')
@@ -135,7 +172,7 @@ function renderCode(){
     html+=`<div class="line" data-line="${i+1}">`
     if(blame)html+=a?`<span class="blame" data-commit="${a.sha}" title="${esc(a.author+' · '+a.sha+' · '+a.message)}" style="--author:${colors[authors.indexOf(a.author)%4]}">${start?esc(a.author)+'<small>'+a.date+'</small>':''}</span>`:'<span class="blame"></span>'
     html+=`<span class="lineno" data-number="${i+1}" title="Select line">${i+1}</span><span class="fold" ${blocks[i]?'data-fold="'+i+'"':''}>${blocks[i]?icon(folded?'chevron-right':'chevron-down'):''}</span>`
-    html+='<pre>'+highlighted(s,file.tokens[i])+(folded?' <span class="comment">… }</span>':'')+'</pre></div>'
+    html+='<pre>'+highlighted(s,file.tokens[i]||[])+(folded?' <span class="comment">… }</span>':'')+'</pre></div>'
   })
   code.innerHTML=html
   highlight()
@@ -168,17 +205,20 @@ function remember(){
 function setPosition(n,c=1){
   line=Math.max(1,Math.min(n,file.lines.length))
   col=c
-  selected=file.tokens[line-1].find(t=>t.start+1<=c&&c<=t.start+t.length)?.id??null
+  selected=(file.tokens[line-1]||[]).find(t=>t.start+1<=c&&c<=t.start+t.length)?.id??null
   if(selected===null && c===1){
-    const first=file.tokens[line-1].find(t=>t.id!=null)
+    const first=(file.tokens[line-1]||[]).find(t=>t.id!=null)
     if(first){selected=first.id;col=first.start+1}
   }
   history.replaceState(null,'','#'+new URLSearchParams({file:file.path,line,col}))
 }
 function expandPath(){
-  closed.delete('Starfall')
-  closed.delete('Starfall.Core')
-  closed.delete(file.path.split('/')[1])
+  closed.delete('/')
+  let key=''
+  for(const part of file.path.split('/').slice(0,-1)){
+    key+=part+'/'
+    closed.delete(key)
+  }
 }
 async function openFile(hit,record=true,first=false){
   const seq=++request
@@ -195,6 +235,8 @@ async function openFile(hit,record=true,first=false){
   renderSide()
   renderTabs()
   renderCode()
+  loadBlame()
+  $('#tree .sel')?.scrollIntoView({block:'nearest'})
   code.scrollLeft=0
   if(hit.scroll!=null)code.scrollTop=hit.scroll
   else if(first&&code.scrollHeight-code.clientHeight<160)code.scrollTop=0
@@ -221,7 +263,7 @@ function renderResults(){
   $('#resultTitle').innerHTML=`<strong>${labels[kind]}</strong><i></i>${badge(result.kind)}<button data-action="origin" class="clip" title="${esc(result.signature)}">${esc(result.name)}</button><span class="muted">${description}</span>${spacer}`+
     btn('up','Previous result','arrow-up')+btn('down','Next result','arrow-down')+'<i></i>'+btn('maximize','Expand / Restore','maximize-2')+btn('hideResults','Hide results','minus')
   $('#hits').innerHTML=list.map((h,i)=>`<button class="item ${i===resultIndex?'sel':''}" data-hit="${i}" title="${esc(h.file+':'+h.line+' · '+h.label)}"><span class="file">${cs}<span class="clip">${esc(base(h.file))}</span><small>:${h.line}</small></span><code>${snippet(h)}</code><span class="caller">${badge(kind==='implementations'?h.kind:'Method')}<span class="clip">${esc(h.label.split('(')[0].split(' ').at(-1))}</span></span></button>`).join('')||
-    '<div class="muted empty">No '+labels[kind].toLowerCase().replace('find ','')+' in Starfall.Core</div>'
+    '<div class="muted empty">No '+labels[kind].toLowerCase().replace('find ','')+' in '+esc(status.stats.name)+'</div>'
   if(resultIndex>=0)$('#hits .sel')?.scrollIntoView({block:'nearest'})
 }
 async function showResults(id,view='usages'){
@@ -259,7 +301,8 @@ function search(mode='all'){
     '<div class="query">'+icon('search')+'<input type="text" autocomplete="off" placeholder="Search Everywhere" aria-label="Search Everywhere"><kbd>Esc</kbd></div><div id="suggest"></div>'
   dialog.showModal()
   $('input').focus()
-  $('input').oninput=updateSearch
+  let debounce
+  $('input').oninput=()=>{searchSerial++;suggestions=[];clearTimeout(debounce);debounce=setTimeout(()=>{if($('#suggest'))updateSearch()},110)}
   updateSearch()
 }
 async function updateSearch(){
@@ -318,13 +361,20 @@ Object.assign(actions,{
   solution:()=>side('solution'),history:()=>side('history'),structure:()=>side('structure'),
   hideSide:()=>{visible=false;renderSide()},
   locate:()=>{expandPath();renderSide();$('#tree .sel')?.scrollIntoView({block:'nearest'})},
-  collapse:()=>{if(closed.size>=5)closed.clear();else status.files.forEach(p=>closed.add(p.split('/')[1]));renderSide()},
+  collapse:()=>{
+    if(closed.has('/'))expandPath()
+    else {
+      closed.add('/')
+      for(const node of treeRoot.folders.values())closed.add(node.key)
+    }
+    renderSide()
+  },
   back:()=>jump(-1),next:()=>jump(1),
-  blame:()=>{blame=!blame;options.blame=blame;localStorage.atlasOptions=JSON.stringify(options);if(innerWidth<970){visible=!blame&&!compact();renderSide()}renderCode();reveal()},
+  blame:()=>{blame=!blame;options.blame=blame;localStorage.atlasOptions=JSON.stringify(options);if(innerWidth<970){visible=!blame&&!compact();renderSide()}renderCode();loadBlame();reveal()},
   share:async()=>{await navigator.clipboard.writeText(location.href);toast('Link to line '+line+' copied')},
   search:()=>search(),text:()=>search('text'),
   dismiss:()=>dialog.close(),
-  status:()=>modal('Index status',`<div class="pad"><div class="opt">Starfall / develop<kbd>${status.sha.slice(0,7)}</kbd></div><div class="opt">${status.files.length} C# files · ${status.symbols} symbols</div><div class="opt">Indexed ${new Date(status.indexed).toLocaleString()}</div><div class="opt">Local demo · Checks develop every 15 seconds</div></div>`),
+  status:()=>modal('Backend · Index status','<div id="liveStats">'+statsPanel()+'</div>'),
   settings:()=>modal('Appearance','<div class="pad"><div class="opt">JetBrains Mono'+spacer+btn('smaller','Decrease font size','minus')+'<span id="fontSize">'+parseInt(getComputedStyle(code).fontSize)+' px</span>'+btn('bigger','Increase font size','','＋')+'</div>'+btn('keys','Keyboard Shortcuts','keyboard','Keyboard Shortcuts','opt')+'</div>'),
   smaller:()=>resizeFont(-1),bigger:()=>resizeFont(1),
   keys:()=>modal('Keyboard Shortcuts','<div class="pad">'+Object.entries(keys).map(([k,v])=>'<div class="opt">'+k+'<kbd>'+v+'</kbd></div>').join('')+'</div>'),
@@ -363,6 +413,7 @@ Object.assign(handlers,{
 })
 
 async function handle(e){
+  if(!file)return
   const el=e.target.closest('[data-id]')
   popup.hidden=true
   if(e.target===dialog){
@@ -423,28 +474,89 @@ for(const [selector,name] of [['#widthGrip','--panel'],['#heightGrip','--bottom'
     grip.onlostpointercapture=()=>grip.onpointermove=null
   }
 }
-async function refresh(){
-  const update=await api('status')
-  if(status&&status.sha!==update.sha){location.reload();return}
-  status=update
-  $('#indexed').innerHTML=icon('circle-check')+(status.error||'Indexed')
-  $('#sha').innerHTML=icon('git-commit-horizontal')+status.sha.slice(0,7)
+function number(n){return n==null?'—':n.toLocaleString('en-US')}
+function duration(sec){
+  return sec<60?sec.toFixed(1)+' s':Math.floor(sec/60)+'m '+Math.floor(sec%60)+'s'
 }
-async function init(){
-  await Promise.all([refresh(),document.fonts.load('14px JetBrains').catch(()=>{})])
-  setInterval(()=>refresh().catch(()=>$('#indexed').textContent='Offline'),15000)
+function statsPanel(){
+  const s=status.stats,p=s.progress
+  const percent=p.total?Math.floor(100*p.done/p.total):0
+  const steps=s.textOnly?['Reading Git']:['Reading Git','Declarations','References']
+  const stages=steps.map((name,i)=>`<span class="${i===p.number?'active':i<p.number?'done':''}">${i<p.number?'✓':i+1} ${name}</span>`).join('')
+  const metric=(name,value)=>'<div><span>'+name+'</span><strong>'+value+'</strong></div>'
+  const title=s.error?'Index failed':s.busy?'Indexing…':s.textOnly?'Text index ready':p.errors?'Partial index':'Index ready'
+  return `<div class="telemetry">
+    <div class="teleTitle">${icon('layers')}<strong>${esc(s.name)}</strong><span>${esc(s.branch)} · ${s.target.slice(0,7)}</span></div>
+    <div class="flexStats"><h2>${title}</h2><strong>${duration(s.elapsed)}</strong></div>
+    <div class="stages">${stages}</div>
+    <progress max="100" ${p.total?'value="'+percent+'"':''}></progress>
+    <div class="flexStats"><span>${p.total?number(p.done)+' / '+number(p.total)+' files':'Scanning Git tree'}</span><span>${p.total?percent+'%':''}</span></div>
+    <div class="meters">
+      ${metric('Source lines',number(p.lines))}
+      ${metric('Symbols',s.textOnly?'Off':number(p.symbols))}
+      ${metric('References',s.textOnly?'Off':s.busy?'…':number(s.references))}
+      ${metric('Process RSS',number(s.memory)+' MiB')}
+      ${metric('Peak RSS · sampled',number(s.peak)+' MiB')}
+      ${metric('Managed heap',number(s.managed)+' MiB')}
+    </div>
+    ${s.error?'<div class="warn">'+esc(s.error)+'</div>':''}
+    ${p.errors||p.skipped?'<div class="warn">'+number(p.errors)+' Roslyn errors · '+number(p.skipped)+' skipped files. Navigation may be incomplete.</div>':''}
+    ${s.lastIndexed?'<div>Serving '+status.sha.slice(0,7)+' · '+number(s.indexedFiles)+' files · '+new Date(s.lastIndexed).toLocaleString()+'</div>':''}
+    <div class="flexStats"><span>${s.textOnly?'Text only':'Roslyn · single assembly'} · ${s.watch?'Checks every '+s.watch+'s':'Static snapshot'}</span><span>Uptime ${duration(s.uptime)}</span></div>
+  </div>`
+}
+function showStats(){
+  const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped
+  $('#branch').textContent=s.branch
+  $('#indexed').title='Backend statistics · '+s.memory+' MiB'
+  $('#indexed').className=s.busy?'pending':warning?'attention':''
+  $('#indexed').innerHTML=icon(s.busy?'refresh-cw':warning?'circle-dot':'circle-check')+
+    (s.error?'Index failed':s.busy?p.label+(p.total?' '+Math.floor(p.done*100/p.total)+'%':'…'):warning?'Partial index':s.textOnly?'Text only':'Indexed')
+  $('#sha').innerHTML=icon('git-commit-horizontal')+(status.sha||s.target).slice(0,7)
+  $('#health').textContent=number(s.memory)+' MiB · '+number(p.done)+' files'
+  if(!file)$('#initialStats').innerHTML=statsPanel()
+  if(dialog.open&&$('#liveStats'))$('#liveStats').innerHTML=statsPanel()
+}
+async function refresh(){
+  try {
+    const update=await api('status')
+    if(status?.sha && update.ready && status.sha!==update.sha){location.reload();return}
+    if(!status?.files&&update.ready){
+      status=update
+      await start()
+    }else if(!status?.files)status=update
+    else status.stats=update.stats
+    showStats()
+  }catch(error){
+    $('#indexed').textContent='Offline'
+    if(!file){
+      $('#initialStats').textContent=error.message+' · Retrying…'
+      status=null
+    }
+    console.error(error)
+  }finally{
+    setTimeout(refresh,!file||status?.stats?.busy?650:dialog.open?1500:4000)
+  }
+}
+async function start(){
+  buildTree()
+  if(!status.stats.demo&&options.blame===undefined)blame=false
+  $('#startup').hidden=true
+  $('#workspace').hidden=false
+  document.body.classList.remove('loading')
   if(options.size)resizeFont(0)
-  tabs=['DamageService.cs','Character.cs','CombatSystem.cs'].map(pathOf).filter(Boolean)
+  tabs=status.stats.demo?['DamageService.cs','Character.cs','CombatSystem.cs'].map(pathOf).filter(Boolean):[]
   const hash=new URLSearchParams(location.hash.slice(1))
   const initial=tabs[0]||status.files[0]
   const direct=status.files.includes(hash.get('file'))
   const doc=await documentFor(initial)
   const method=doc.members.find(m=>m.declaration.kind==='Method')
-  const hit=direct?{file:hash.get('file'),line:+hash.get('line'),column:+hash.get('col')}:method?.declaration||{file:initial}
-  const initialResults=method&&(!direct||(hit.file===initial&&hit.line===method.declaration.line))
+  const hit=direct?{file:hash.get('file'),line:+hash.get('line'),column:+hash.get('col')}:(status.stats.demo&&method?.declaration)||{file:initial}
+  const initialResults=status.stats.demo&&method&&(!direct||(hit.file===initial&&hit.line===method.declaration.line))
   if(initialResults)panel.hidden=false
   await openFile(hit,true,true)
   if(initialResults)await showResults(method.declaration.id)
 }
 window.addEventListener('unhandledrejection',e=>toast(e.reason.message))
-init()
+document.body.classList.add('loading')
+document.fonts.load('14px JetBrains').catch(()=>{}).then(refresh)

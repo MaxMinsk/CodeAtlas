@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if ! command -v dotnet >/dev/null; then
+  export PATH="$HOME/.dotnet:/usr/local/share/dotnet:$PATH"
+fi
+command -v git >/dev/null || { echo "Git required" >&2; exit 1; }
+command -v dotnet >/dev/null || { echo "Install the .NET 10 SDK: https://dotnet.microsoft.com/download/dotnet/10.0" >&2; exit 1; }
+if [[ $# -gt 0 && "$1" != -* ]]; then
+  repo=$(cd "$1" && pwd -P)
+  shift
+  set -- --repo "$repo" "$@"
+fi
+export ATLAS_START_DIR="$PWD"
+cd "$(dirname "$0")"
+if ! dotnet --version | grep -q '^10\.'; then
+  echo "The .NET 10 SDK is required." >&2
+  exit 1
+fi
+exec dotnet run --configuration Release --no-launch-profile -- "$@"

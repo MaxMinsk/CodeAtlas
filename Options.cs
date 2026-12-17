@@ -1,0 +1,90 @@
+using Microsoft.CodeAnalysis.CSharp;
+
+sealed class Options
+{
+    public string? Repository { get; private set; }
+    public string? Ref { get; set; }
+    public bool Demo => Repository == null;
+    public bool TextOnly { get; private set; }
+    public bool Benchmark { get; private set; }
+    public int Port { get; private set; } = 5187;
+    public int Watch { get; private set; }
+    public int MaxKiB { get; private set; } = 1024;
+    public List<string> Includes { get; } = [];
+    public List<string> Excludes { get; } = [];
+    public List<string> Defines { get; } = [];
+    public List<string> Libraries { get; } = [];
+    public const string Help = """
+        CodeAtlas (no arguments = Starfall demo)
+        ./atlas /path/to/git/repo [options]
+        dotnet run -c Release -- --repo /path/to/git/repo [options]
+          --ref develop        local ref, tag, SHA, origin/develop or HEAD
+                               default: origin/develop, develop, HEAD (first available)
+          --include Assets     repository-relative directory or file (repeatable)
+          --exclude Packages   exclude path (repeatable)
+          --define A,B         additional C# preprocessor symbols
+          --dll /path/to.dll   read assembly metadata for Roslyn (repeatable)
+          --max-kib 1024       skip larger blobs
+          --text-only          only file and text search, no semantic graph
+          --watch 60           poll local ref in seconds (default: off outside demo)
+          --benchmark          print index metrics and exit
+          --port 5187          localhost port
+        """;
+
+    public static Options Parse(string[] args)
+    {
+        var o = new Options();
+        string root = Environment.GetEnvironmentVariable("ATLAS_START_DIR") ?? Environment.CurrentDirectory;
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            string Value() => ++i < args.Length && !string.IsNullOrWhiteSpace(args[i])
+                ? args[i] : throw new ArgumentException($"Missing value for {arg}");
+            int Number(int min, int max) => int.TryParse(Value(), out var n) && n >= min && n <= max
+                ? n : throw new ArgumentException($"{arg} expects an integer from {min} to {max}");
+            string Prefix()
+            {
+                string p = Value().Replace('\\','/').TrimEnd('/');
+                if (p.StartsWith("./")) p = p[2..];
+                if (p.Length == 0 || p.StartsWith('/') || p.Split('/').Contains(".."))
+                    throw new ArgumentException($"{arg} expects a path relative to the Git root");
+                return p;
+            }
+            switch (arg)
+            {
+                case "--repo": o.Repository = Path.GetFullPath(Value(),root); break;
+                case "--ref": o.Ref = Value(); break;
+                case "--include": o.Includes.Add(Prefix()); break;
+                case "--exclude": o.Excludes.Add(Prefix()); break;
+                case "--define":
+                    foreach (string name in Value().Split(',',StringSplitOptions.TrimEntries))
+                    {
+                        if (!SyntaxFacts.IsValidIdentifier(name)) throw new ArgumentException("Invalid define: "+name);
+                        o.Defines.Add(name);
+                    }
+                    break;
+                case "--dll":
+                    string dll = Path.GetFullPath(Value(),root);
+                    if (!File.Exists(dll)) throw new ArgumentException("Missing assembly: "+dll);
+                    o.Libraries.Add(dll);
+                    break;
+                case "--watch": o.Watch = Number(0,86400); break;
+                case "--max-kib": o.MaxKiB = Number(1,65536); break;
+                case "--port": o.Port = Number(1024,65535); break;
+                case "--text-only": o.TextOnly = true; break;
+                case "--benchmark": o.Benchmark = true; break;
+                default: throw new ArgumentException("Unknown option: "+arg);
+            }
+        }
+        if (o.Demo && o.Ref != null) throw new ArgumentException("--ref requires --repo");
+        if (o.Demo && !args.Contains("--watch")) o.Watch = 15;
+        return o;
+    }
+
+    public bool Accepts(string path)
+    {
+        bool Matches(string p) => path == p || path.StartsWith(p+"/",StringComparison.Ordinal);
+        return path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase)
+            && (Includes.Count == 0 || Includes.Any(Matches)) && !Excludes.Any(Matches);
+    }
+}

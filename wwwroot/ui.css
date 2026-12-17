@@ -168,3 +168,29 @@ footer svg{width:13px;height:13px}
 .graph .primary{background:var(--select);border-color:var(--blue)}
 .graph svg{margin:auto}
 @media(max-width:700px){.graph{display:flex;flex-direction:column}.graph svg{transform:rotate(90deg)}.graph div{width:100%}}
+#startup{display:grid;place-items:center;overflow:auto;flex:1;padding:15px}
+#initialStats{border:1px solid var(--border);background:var(--side);border-radius:10px;width:min(565px,100%);min-width:0}
+.loading header button,.loading footer{pointer-events:none}
+.telemetry{padding:22px;color:#adb2be;font-size:13px;line-height:1.7;overflow-wrap:anywhere}
+.teleTitle,.flexStats,.stages{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.teleTitle strong,.meters strong,.flexStats strong{color:var(--text);font-weight:500}
+.teleTitle svg{color:#ad9bf0}
+.teleTitle strong{font-size:15px}
+.flexStats{justify-content:space-between;font-variant-numeric:tabular-nums}
+.telemetry h2{font-size:21px;font-weight:550;color:#f0f2fa;margin:15px 0}
+.stages{gap:18px;font-size:12px}
+.stages .active,#indexed.pending svg{color:#7facff}
+.stages .done{color:#80d7a4}
+.telemetry progress{appearance:none;height:5px;border:0;width:100%;margin:10px 0;display:block;background:#474950;accent-color:var(--accent)}
+.telemetry progress::-webkit-progress-bar{background:#474950}
+.telemetry progress::-webkit-progress-value{background:var(--accent)}
+.meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin:17px 0;padding:16px 0;border-block:1px solid #40434a}
+.meters strong{display:block;font:16px var(--mono)}
+.meters span{font-size:12px}
+.warn,#indexed.attention svg{color:#ebad71}
+.warn{margin-bottom:12px}
+#branch{overflow:hidden;text-overflow:ellipsis;max-width:15vw}
+#tree .row{min-width:max-content}
+#health{padding:2px 4px}
+@media(max-width:759px){#indexed{display:flex!important;font-size:11px}#health{display:none}}
+@media(max-width:570px){#indexed{max-width:30vw;overflow:hidden}#indexed svg{display:none}.telemetry{padding:14px}}

@@ -4,8 +4,14 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
 record Hit(string File, int Line, int Column, string Text, string Label, string Kind, int? Id, int Length);
-record Piece(int Start, int Length, string Style, int? Id, bool Declaration);
-record SourceFile(string Path, string[] Lines, List<Piece>[] Tokens, List<Annotation> Blame);
+readonly record struct Piece(int Start, int Length, string Style, int? Id, bool Declaration);
+sealed class SourceFile(string path, string[] lines)
+{
+    public string Path => path;
+    public string[] Lines => lines;
+    public Piece[][] Tokens { get; } = new Piece[lines.Length][];
+    public List<int> Members { get; } = [];
+}
 record SymbolEntry(int Id, string Name, string Kind, string Signature, Hit Declaration)
 {
     public List<Hit> Usages { get; } = [];
@@ -20,44 +26,63 @@ sealed class CodeIndex(string sha)
     public List<SymbolEntry> Symbols { get; } = [];
     public Revision[] History { get; private set; } = [];
     public DateTimeOffset Indexed { get; private set; }
-    private readonly List<Hit> lines = [];
-    private readonly Dictionary<string,List<int>> grams = [];
+    public int LineCount { get; private set; }
+    public int Skipped { get; private set; }
+    public int Errors { get; private set; }
+    public double Seconds { get; private set; }
+    public long References { get; private set; }
+    private readonly List<SourceFile> files = [];
+    // Trigram postings point to files, not individual lines. Recheck candidates for exact matches.
+    private readonly Dictionary<long,List<int>> grams = [];
+    private static long Key(string s, int i) => ((long)char.ToUpperInvariant(s[i]) << 32)
+        | ((long)char.ToUpperInvariant(s[i+1]) << 16) | char.ToUpperInvariant(s[i+2]);
 
-    public static CodeIndex Build(DemoGit git, string sha)
+    private void AddFile(SourceFile file)
     {
+        int id = files.Count;
+        files.Add(file);
+        Files.Add(file.Path, file);
+        LineCount += file.Lines.Length;
+        foreach (var row in file.Lines)
+        for (int j=0; j+2<row.Length; j++)
+        {
+            long key = Key(row,j);
+            if (!grams.TryGetValue(key,out var ids)) grams[key] = ids = [];
+            if (ids.Count == 0 || ids[^1] != id) ids.Add(id);
+        }
+    }
+
+    public static CodeIndex Build(GitSource git, string sha, Options options, Action<Stage> progress)
+    {
+        var time = System.Diagnostics.Stopwatch.StartNew();
         var index = new CodeIndex(sha) { History = git.History(sha) };
         var trees = new List<SyntaxTree>();
-        foreach (string file in git.Run("ls-tree", "-r", "--name-only", sha, "--", "Starfall.Core").Split('\n'))
+        var parse = new CSharpParseOptions(preprocessorSymbols:options.Defines);
+        int total = 0, read = 0;
+        foreach (var (file,code) in git.Sources(sha, options, n=>total=n))
         {
-            if (!file.EndsWith(".cs")) continue;
-            string code = git.Run("show", $"{sha}:{file}");
-            var tree = CSharpSyntaxTree.ParseText(code, path:file);
-            trees.Add(tree);
-            string[] rows = code.Split('\n');
-            index.Files[file] = new(file, rows, rows.Select(_ => new List<Piece>()).ToArray(), git.Blame(sha,file));
-            for (int i = 0; i < rows.Length; i++)
-            {
-                string text = rows[i].ToLowerInvariant();
-                for (int j = 0; j <= text.Length - 3; j++)
-                {
-                    string gram = text.Substring(j,3);
-                    if (!index.grams.TryGetValue(gram, out var ids)) index.grams[gram] = ids = [];
-                    if (ids.Count == 0 || ids[^1] != index.lines.Count) ids.Add(index.lines.Count);
-                }
-                index.lines.Add(new(file,i+1,1,rows[i],"", "Text",null,0));
-            }
+            if (read % 25 == 0) progress(new(0,read,total,index.LineCount,0,0,index.Skipped));
+            read++;
+            if (code == null) { index.Skipped++; continue; }
+            index.AddFile(new SourceFile(file,code.Split('\n')));
+            if (!options.TextOnly) trees.Add(CSharpSyntaxTree.ParseText(code, parse, path:file));
         }
-        // The demo has a single assembly with framework references only.
-        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
-            .Split(Path.PathSeparator).Where(p => Path.GetDirectoryName(p) == Path.GetDirectoryName(typeof(object).Assembly.Location))
-            .Select(p => MetadataReference.CreateFromFile(p));
-        var compilation = CSharpCompilation.Create("Starfall.Core", trees, references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions:NullableContextOptions.Enable));
-        var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).Take(5).ToArray();
-        if (errors.Length > 0 || trees.Count == 0)
-            throw new InvalidOperationException("Cannot index Starfall: " + string.Join("\n", errors.Select(e => e.ToString())));
-        index.Bind(compilation);
+        if (index.Files.Count == 0)
+            throw new InvalidOperationException($"No C# files in {sha[..7]} for the selected paths ({index.Skipped} skipped). Check --ref and --include.");
+        if (!options.TextOnly)
+        {
+            progress(new(1,0,trees.Count,index.LineCount,0,0,index.Skipped));
+            var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+                .Split(Path.PathSeparator).Where(p => Path.GetDirectoryName(p) == Path.GetDirectoryName(typeof(object).Assembly.Location))
+                .Concat(options.Libraries).Distinct().Select(p => MetadataReference.CreateFromFile(p));
+            var compilation = CSharpCompilation.Create("CodeAtlasSnapshot",trees,references,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions:NullableContextOptions.Enable,
+                    allowUnsafe:true, concurrentBuild:false));
+            index.Bind(compilation,progress);
+        }
         index.Indexed = DateTimeOffset.UtcNow;
+        index.Seconds = Math.Round(time.Elapsed.TotalSeconds,2);
+        index.References = index.Symbols.Sum(s => (long)s.Usages.Count);
         return index;
     }
 
@@ -68,7 +93,7 @@ sealed class CodeIndex(string sha)
         _ => s?.Kind.ToString() ?? ""
     };
 
-    private void Bind(CSharpCompilation compilation)
+    private void Bind(CSharpCompilation compilation, Action<Stage> progress)
     {
         var bySymbol = new Dictionary<ISymbol,SymbolEntry>(SymbolEqualityComparer.Default);
         var declarations = new Dictionary<(SyntaxTree,int),ISymbol>();
@@ -80,48 +105,66 @@ sealed class CodeIndex(string sha)
                 label, kind, id, location.SourceSpan.Length);
         }
         // Bind declarations across the entire project before recording any edges.
-        var models = compilation.SyntaxTrees.Select(t => compilation.GetSemanticModel(t)).ToArray();
-        foreach (var model in models)
-        foreach (var node in model.SyntaxTree.GetRoot().DescendantNodes())
+        int done = 0;
+        foreach (var tree in compilation.SyntaxTrees)
         {
-            if (node is not (BaseTypeDeclarationSyntax or BaseMethodDeclarationSyntax or PropertyDeclarationSyntax
+            var model = compilation.GetSemanticModel(tree);
+            if (done++ % 25 == 0) progress(new(1,done-1,Files.Count,LineCount,Symbols.Count,Errors,Skipped));
+            foreach (var node in tree.GetRoot().DescendantNodes())
+            {
+                if (node is not (BaseTypeDeclarationSyntax or BaseMethodDeclarationSyntax or PropertyDeclarationSyntax
                 or VariableDeclaratorSyntax or ParameterSyntax or LocalFunctionStatementSyntax)) continue;
-            var s = model.GetDeclaredSymbol(node);
-            if (s?.Locations.FirstOrDefault() is not { IsInSource:true } loc) continue;
-            int id = Symbols.Count;
-            string name = Kind(s) == "Constructor" ? s.ContainingType.Name : s.Name;
-            string signature = s.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
-            var entry = new SymbolEntry(id, name, Kind(s), signature, At(loc,signature,Kind(s),id));
-            Symbols.Add(entry);
-            bySymbol[s] = entry;
-            declarations[(model.SyntaxTree,loc.SourceSpan.Start)] = s;
+                var s = model.GetDeclaredSymbol(node);
+                if (s?.Locations.FirstOrDefault(l => l.SourceTree == tree && node.Span.Contains(l.SourceSpan)) is not {} loc) continue;
+                declarations[(tree,loc.SourceSpan.Start)] = s;
+                if (bySymbol.ContainsKey(s)) continue;
+                int id = Symbols.Count;
+                string name = Kind(s) == "Constructor" ? s.ContainingType.Name : s.Name;
+                string signature = s.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                var entry = new SymbolEntry(id,name,Kind(s),signature,At(loc,signature,Kind(s),id));
+                Symbols.Add(entry);
+                if (entry.Kind is not ("Parameter" or "Local")) Files[tree.FilePath].Members.Add(id);
+                bySymbol[s] = entry;
+            }
         }
         foreach (var pair in bySymbol)
         {
             if (pair.Key is not INamedTypeSymbol type) continue;
-            if (type.BaseType != null && bySymbol.TryGetValue(type.BaseType, out var parent))
+            if (type.BaseType != null && bySymbol.TryGetValue(type.BaseType.OriginalDefinition, out var parent))
                 parent.Implementations.Add(pair.Value.Declaration);
             foreach (var contract in type.AllInterfaces)
             {
-                if (bySymbol.TryGetValue(contract, out var definition))
+                if (bySymbol.TryGetValue(contract.OriginalDefinition, out var definition))
                     definition.Implementations.Add(pair.Value.Declaration);
                 foreach (var member in contract.GetMembers())
-                    if (bySymbol.TryGetValue(member, out var m) && type.FindImplementationForInterfaceMember(member) is {} impl
+                    if (bySymbol.TryGetValue(member.OriginalDefinition, out var m) && type.FindImplementationForInterfaceMember(member) is {} impl
                         && bySymbol.TryGetValue(impl, out var target))
                         m.Implementations.Add(target.Declaration);
             }
         }
 
-        SymbolEntry? Lookup(ISymbol? s) => s == null ? null : bySymbol.GetValueOrDefault(s.OriginalDefinition);
-        foreach (var model in models)
+        SymbolEntry? Lookup(ISymbol? s)
         {
-            var tree = model.SyntaxTree;
+            if (s is IMethodSymbol { ReducedFrom: {} method }) s = method;
+            return s == null ? null : bySymbol.GetValueOrDefault(s.OriginalDefinition);
+        }
+        done = 0;
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            if (done++ % 10 == 0) progress(new(2,done-1,Files.Count,LineCount,Symbols.Count,Errors,Skipped));
+            var model = compilation.GetSemanticModel(tree);
+            foreach (var diagnostic in model.GetDiagnostics())
+            {
+                if (diagnostic.Severity != DiagnosticSeverity.Error) continue;
+                if (++Errors <= 3) Console.WriteLine($"Roslyn: {diagnostic.Id} at {tree.FilePath}:{diagnostic.Location.GetLineSpan().StartLinePosition.Line+1}");
+            }
             var file = Files[tree.FilePath];
+            var tokens = file.Lines.Select(_ => new List<Piece>()).ToArray();
             var root = tree.GetRoot();
             void Paint(TextSpan span, string style, int? id = null, bool decl = false)
             {
                 var start = tree.GetLineSpan(span).StartLinePosition;
-                file.Tokens[start.Line].Add(new(start.Character, span.Length, style, id, decl));
+                tokens[start.Line].Add(new(start.Character, Math.Min(span.Length,file.Lines[start.Line].Length-start.Character), style, id, decl));
             }
             foreach (var token in root.DescendantTokens())
             {
@@ -163,34 +206,57 @@ sealed class CodeIndex(string sha)
                 owner?.Calls.Add(hit with { Label = ctor.Signature });
                 // Keep T clickable as a type. The "new" keyword links to the constructor.
                 var pos = creation.NewKeyword.GetLocation().GetLineSpan().StartLinePosition;
-                var pieces = file.Tokens[pos.Line];
+                var pieces = tokens[pos.Line];
                 int at = pieces.FindIndex(t => t.Start == pos.Character);
                 if (at >= 0) pieces[at] = pieces[at] with { Id = ctor.Id };
             }
             foreach (var trivia in root.DescendantTrivia().Where(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia)))
                 Paint(trivia.Span,"comment");
-            foreach (var row in file.Tokens) row.Sort((a,b) => a.Start.CompareTo(b.Start));
+            for (int i=0; i<tokens.Length; i++)
+            {
+                tokens[i].Sort((a,b) => a.Start.CompareTo(b.Start));
+                file.Tokens[i] = tokens[i].ToArray();
+            }
         }
     }
 
     public IEnumerable<Hit> Search(string q, string scope)
     {
-        q = q.Trim().ToLowerInvariant();
+        q = q.Trim();
         if (scope is "all" or "symbols")
-            foreach (var s in Symbols.Where(s => s.Kind is not ("Parameter" or "Local"))
-                .Where(s => s.Name.Contains(q,StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(s => s.Name.StartsWith(q,StringComparison.OrdinalIgnoreCase)))
-                yield return s.Declaration;
+        {
+            foreach (bool prefix in new[]{true,false})
+            foreach (var s in Symbols)
+            {
+                if (s.Kind is "Parameter" or "Local") continue;
+                int offset = s.Name.IndexOf(q,StringComparison.OrdinalIgnoreCase);
+                if (prefix ? offset == 0 : offset > 0) yield return s.Declaration;
+            }
+        }
         if (scope is "all" or "files")
             foreach (string path in Files.Keys.Where(f => f.Contains(q,StringComparison.OrdinalIgnoreCase)))
                 yield return new(path,1,1,"",Path.GetFileName(path),"File",null,0);
         if (scope is not ("text" or "all") || q.Length == 0) yield break;
-        IEnumerable<int> candidates = q.Length < 3 ? Enumerable.Range(0,lines.Count) : grams.GetValueOrDefault(q[..3]) ?? [];
+        IEnumerable<int> candidates = Enumerable.Range(0,files.Count);
+        if (q.Length >= 3 && !q.Any(char.IsSurrogate))
+        {
+            List<int>? shortest = null;
+            for (int j=0; j+2<q.Length; j++)
+            {
+                if (!grams.TryGetValue(Key(q,j),out var ids)) yield break;
+                if (shortest == null || ids.Count < shortest.Count) shortest = ids;
+            }
+            candidates = shortest!;
+        }
         foreach (int i in candidates)
         {
-            var hit = lines[i];
-            int offset = hit.Text.IndexOf(q,StringComparison.OrdinalIgnoreCase);
-            if (offset >= 0) yield return hit with { Column = offset+1, Length = q.Length };
+            var file = files[i];
+            for (int j=0; j<file.Lines.Length; j++)
+            {
+                var row = file.Lines[j];
+                int offset = row.IndexOf(q,StringComparison.OrdinalIgnoreCase);
+                if (offset >= 0) yield return new Hit(file.Path,j+1,offset+1,row,"","Text",null,q.Length);
+            }
         }
     }
 }

@@ -15,8 +15,9 @@ const calls=join(temp,'calls.log')
 const cache=join(temp,'cache')
 const gitTrace=join(temp,'git-trace.log')
 const repository='Fixture/Game'
-const atlas=process.argv[2]??'bin/Release/net10.0/CodeAtlas.dll'
-let primary,head,onDemandHead
+const atlas=process.argv.slice(2).find(arg=>arg!=='--follow')??'bin/Release/net10.0/CodeAtlas.dll'
+let primary,head,onDemandHead,updatedHead
+const follow=process.argv.includes('--follow')
 const env=Object.fromEntries(Object.keys(process.env)
   .filter(key=>!/^(GH_|GITHUB_|GIT_CONFIG|GIT_DIR$|GIT_WORK_TREE$|HTTP_PROXY$|HTTPS_PROXY$|ALL_PROXY$|NO_PROXY$)/i.test(key))
   .map(key=>[key,process.env[key]]))
@@ -45,11 +46,14 @@ function prepareFixture(){
   git('switch','-c','fixture-pr')
   writeFileSync(join(repo,'Game.cs'),'public class Game { int Score; }\n')
   head=commit('Monitored PR')
+  writeFileSync(join(repo,'Game.cs'),'public class Game { int HighScore; }\n')
+  updatedHead=commit('Push another commit to the monitored PR')
   git('switch','-c','fixture-on-demand','develop')
   writeFileSync(join(repo,'Game.cs'),'public class Game { int Bonus; }\n')
   onDemandHead=commit('On-demand PR')
   git('switch','develop')
   env.REVIEW_FIXTURE_HEAD=head
+  env.REVIEW_FIXTURE_UPDATE=join(temp,'pushed.sha')
   env.REVIEW_FIXTURE_ON_DEMAND_HEAD=onDemandHead
   writeFileSync(join(temp,'NuGet.Config'),'<configuration><packageSources><clear /></packageSources></configuration>')
   writeFileSync(join(temp,'gh.csproj'),'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>')
@@ -74,6 +78,8 @@ const string repo = "repos/Fixture/Game";
 const string url = "https://github.com/Fixture/Game/pull/7";
 string sha = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_HEAD")!;
 string onDemandSha = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_ON_DEMAND_HEAD")!;
+string update = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_UPDATE")!;
+if (File.Exists(update)) sha = File.ReadAllText(update);
 string endpoint = Uri.UnescapeDataString(args[1]);
 string method = args[6];
 if (!endpoint.Contains("/comments?")) Log(method + " " + endpoint);
@@ -148,7 +154,8 @@ async function withServer(options, task){
   async function request(route,params={},expected=200,options={}){
     const response=await fetch(address+'/api/'+route+'?'+new URLSearchParams(params),
       {signal:AbortSignal.timeout(10000),...options})
-    const body=await response.json()
+    const content=await response.text()
+    const body=content?JSON.parse(content):null
     assert.equal(response.status,expected,route+' '+JSON.stringify(body))
     return body
   }
@@ -274,6 +281,28 @@ try{
     assert.equal((await request('status')).sha,primary)
     assert.equal((await request('file',{path:'Game.cs'})).lines[0],'public class Game { }')
     assert.equal(readCalls().split('\n').filter(line=>line==='GET repos/Fixture/Game/pulls/8').length,2)
+    if(follow){
+      const firstCheck=status.stats.monitor.checked
+      writeFileSync(env.REVIEW_FIXTURE_UPDATE,updatedHead)
+      const deadline=Date.now()+115000
+      let protectedActiveReview=false
+      while(Date.now()<deadline){
+        await pause(1000)
+        const branch=await request('status')
+        assert.equal(branch.sha,primary)
+        const m=branch.stats.monitor
+        assert.equal(m.error,null)
+        if(m.checked!==firstCheck&&m.target===onDemandHead)protectedActiveReview=true
+        if(m.ready&&!m.building&&m.target===updatedHead)break
+      }
+      assert(protectedActiveReview,'An actively viewed review must survive the next monitor tick')
+      const updated=await request('status',{revision:updatedHead})
+      assert.equal(updated.ready,true)
+      assert.match((await request('file',{sha:updatedHead,path:'Game.cs'})).lines[0],/int HighScore/)
+      await request('status',{revision:onDemandHead},410)
+      assert.equal((await request('file',{path:'Game.cs'})).lines[0],'public class Game { }')
+      console.log('PASS: changed PR head warmed after an active review expired, primary stayed available')
+    }
   })
   assert.equal(existsSync(join(cache,'review-objects')),false,'Local PR heads should not use the fetch object cache.')
   assert.doesNotMatch(readFileSync(gitTrace,'utf8'),/\bgit (?:fetch|ls-remote)\b/)

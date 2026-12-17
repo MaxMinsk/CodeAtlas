@@ -23,12 +23,24 @@ catch (Exception ex)
     return;
 }
 
+if (options.ExportUnityRefs is {} export)
+{
+    try
+    {
+        new UnityGraph(git,initial,options).ExportReferences(export);
+        Console.WriteLine($"Unity reference pack saved to {export}");
+    }
+    catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode = 1; }
+    return;
+}
+
 string address = $"http://127.0.0.1:{options.Port}";
 Stage stage = new(-1,0,0,0,0,0,0);
 CacheStatus disk = new(options.NoCache?"disabled":"checking");
 ErrorSummary diagnostics = new();
 string? failed = null;
 CodeIndex? current = null;
+IndexPreview? browsing = null;
 var uptime = Stopwatch.StartNew();
 string serverId = Guid.NewGuid().ToString("N");
 var elapsed = new Stopwatch();
@@ -63,13 +75,20 @@ void Publish(string sha)
     Volatile.Write(ref disk,new CacheStatus(options.NoCache?"disabled":"checking"));
     Progress(new(-1,0,0,0,0,0,0));
     Console.WriteLine($"{git.Name} · {options.Ref} · {sha[..7]}");
+    var unity = options.Unity ? new UnityGraph(git,sha,options) : null;
+    IndexPreview? preview = null;
+    if (!options.Benchmark && !options.Demo && Volatile.Read(ref current)==null)
+    {
+        preview=new IndexPreview(git,options,sha,unity);
+        if (preview.Blobs.Count>0) Volatile.Write(ref browsing,preview);
+    }
     SnapshotStore? store = null;
     CodeIndex? next = null;
     if (!options.NoCache)
     {
         try
         {
-            store = new SnapshotStore(git,options,sha);
+            store = new SnapshotStore(git,options,sha,unity);
             next = store.Load(out long bytes);
             Volatile.Write(ref disk,next == null ? new CacheStatus("miss") : new CacheStatus("hit",bytes));
         }
@@ -81,8 +100,31 @@ void Publish(string sha)
     }
     if (next == null)
     {
-        next = CodeIndex.Build(git,sha,options,Progress,diagnostics);
-        if (store != null)
+        if (unity != null)
+        {
+            try
+            {
+                // Reuse only an identical analysis profile. With disk caching disabled,
+                // explicitly supplied DLLs can change between watch ticks.
+                var previous = Volatile.Read(ref current);
+                if (previous == null || previous.Profile != store?.Profile ||
+                    previous.Unity?.ProfileKey != unity.ProfileKey || (store==null && options.Libraries.Count>0))
+                    previous = store?.Previous();
+                if (previous != null)
+                    next = CodeIndex.Update(git,sha,options,unity,previous,Progress,diagnostics,preview);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Console.Error.WriteLine("Incremental update failed, retrying full index: "+ex.Message);
+                Volatile.Write(ref diagnostics,new ErrorSummary());
+            }
+            if (next==null && unity.ActiveNames.Length>0) unity=new UnityGraph(git,sha,options);
+        }
+        next ??= CodeIndex.Build(git,sha,options,unity,Progress,diagnostics,preview);
+        if (unity!=null) next.Incremental ??= new("full",unity.ActiveNames.Length,0);
+        if (store!=null && next.Incremental?.Mode=="unchanged")
+            Volatile.Write(ref disk,new CacheStatus("reused"));
+        else if (store != null)
         {
             Progress(new(4,next.Files.Count,next.Files.Count,next.LineCount,next.Symbols.Count,next.Errors,next.Skipped,next.References));
             try
@@ -96,6 +138,16 @@ void Publish(string sha)
             }
         }
     }
+    else if (unity != null)
+    {
+        unity.CountFiles(next.Files.Keys);
+        next.Incremental=new("hit",0,unity.ActiveNames.Length);
+    }
+    next.Preview = null;
+    next.Profile = store?.Profile;
+    next.Unity = unity;
+    if (next.Incremental!=null) Console.WriteLine(next.Incremental);
+    if (unity != null) Console.WriteLine($"Unity · {unity.Summary}");
     elapsed.Stop();
     Console.WriteLine($"Disk cache: {disk.State} · {disk.Bytes} bytes · total {elapsed.Elapsed.TotalSeconds:F2}s");
     Console.WriteLine($"{next.Files.Count:N0} files · {next.LineCount:N0} lines · {next.Symbols.Count:N0} symbols · " +
@@ -106,6 +158,7 @@ void Publish(string sha)
         Console.WriteLine($"{group.Code}: {group.Count:N0} errors");
     Volatile.Write(ref failed,null);
     Volatile.Write(ref current,next);
+    Volatile.Write(ref browsing,null);
     if (!options.Benchmark) Console.WriteLine($"Ready: {address}");
 }
 if (options.Benchmark)
@@ -132,8 +185,9 @@ app.Use(async (context,next) =>
 });
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.MapGet("/api/status", (string? sha, bool? details) =>
+app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? preview) =>
 {
+    var pending=Volatile.Read(ref browsing);
     var data = Volatile.Read(ref current);
     var error = Volatile.Read(ref failed);
     var progress = Volatile.Read(ref stage);
@@ -141,13 +195,19 @@ app.MapGet("/api/status", (string? sha, bool? details) =>
         progress, overall=progress.Overall(options.TextOnly), target=Volatile.Read(ref target), busy=elapsed.IsRunning,
         elapsed=Math.Round(elapsed.Elapsed.TotalSeconds,1), uptime=(int)uptime.Elapsed.TotalSeconds,
         memory=SampleMemory(), peak=Volatile.Read(ref peak), managed=GC.GetTotalMemory(false)/1048576,
-        serverId, name=git.Name, branch=options.Ref, options.Watch, options.TextOnly, options.Demo,
+        serverId, incremental=data?.Incremental, unityMode=options.Unity, unityPack=data?.Unity?.UsesPack, unity=data?.Unity?.Summary,
+        fileScanned=path!=null && pending?.Scanned(path)==true, name=git.Name, branch=options.Ref, options.Watch, options.TextOnly, options.Demo,
         lastIndexed=data?.Indexed, indexedFiles=data?.Files.Count, indexedSeconds=data?.Seconds,
         references=data?.References, error, cache=Volatile.Read(ref disk),
         diagnostics=details==true ? (progress.Number==3 ? data?.Diagnostics : Volatile.Read(ref diagnostics).Snapshot()) : null
     };
+    if (data == null && pending != null)
+    {
+        if (sha==pending.Sha) return Results.Ok(new { ready=false, preview=true, pending.Sha, stats });
+        return Results.Ok(new { ready=false, preview=true, pending.Sha, files=pending.Blobs.Keys, pending.History, stats });
+    }
     if (data == null) return Results.Ok(new { ready=false, stats });
-    if (sha == data.Sha) return Results.Ok(new { ready=true, data.Sha, stats });
+    if (sha == data.Sha && preview!=true) return Results.Ok(new { ready=true, data.Sha, stats });
     return Results.Ok(new { ready=true, data.Sha, files=data.Files.Keys, data.History, stats });
 });
 
@@ -169,18 +229,34 @@ async Task<List<Annotation>> Blame(string sha, string path, CancellationToken to
 
 app.MapGet("/api/blame", async (string path, string sha, CancellationToken token) =>
 {
+    var pending=Volatile.Read(ref browsing);
     var data = Volatile.Read(ref current);
-    if (data == null || sha != data.Sha) return Results.Conflict();
-    if (!data.Files.ContainsKey(path)) return Results.NotFound();
+    if (sha != (data?.Sha ?? pending?.Sha)) return Results.Conflict();
+    if (!(data?.Files.ContainsKey(path) ?? pending!.Blobs.ContainsKey(path))) return Results.NotFound();
     return Results.Ok(await Blame(sha,path,token));
 });
-app.MapGet("/api/file", async (string path, string sha, bool? blame, CancellationToken token) =>
+app.MapGet("/api/assemblies", (string sha) =>
 {
     var data = Volatile.Read(ref current);
     if (data == null || sha != data.Sha) return Results.Conflict();
+    return data.Unity == null ? Results.NotFound() : Results.Ok(data.Unity.Details);
+});
+app.MapGet("/api/file", async (string path, string sha, bool? blame, CancellationToken token) =>
+{
+    var pending=Volatile.Read(ref browsing);
+    var data = Volatile.Read(ref current);
+    if (data == null && sha==pending?.Sha)
+    {
+        if (!pending.Blobs.ContainsKey(path)) return Results.NotFound();
+        var rows = blame==true ? await Blame(sha,path,token) : [];
+        await slots.WaitAsync(token);
+        try { return Results.Ok(await Task.Run(()=>pending.Read(path,rows),token)); }
+        finally { slots.Release(); }
+    }
+    if (data == null || sha != data.Sha) return Results.Conflict();
     if (!data.Files.TryGetValue(path, out var file)) return Results.NotFound();
     var annotations = (blame ?? options.Demo) ? await Blame(sha,path,token) : [];
-    return Results.Ok(new { file.Path,file.Lines,file.Tokens,blame=annotations,
+    return Results.Ok(new { file.Path,assembly=data.Unity?.Owner(path),file.Lines,file.Tokens,blame=annotations,
         members=file.Members.Select(id=>data.Symbols[id])
             .Select(s => new { s.Declaration, count=s.Usages.Count, implementations=s.Implementations.Count }) });
 });
@@ -192,7 +268,9 @@ app.MapGet("/api/symbol/{id:int}", (int id, string sha) =>
 });
 app.MapGet("/api/search", (string q, string scope, string sha) =>
 {
+    var pending=Volatile.Read(ref browsing);
     var data = Volatile.Read(ref current);
+    if (data==null && sha==pending?.Sha) return Results.Ok(pending.Search(q,scope));
     if (data == null || sha != data.Sha) return Results.Conflict();
     return Results.Ok(data.Search(q,scope).Take(100).ToArray());
 });

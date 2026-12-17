@@ -7,7 +7,7 @@ record CacheStatus(string State, long Bytes=0, string? Warning=null);
 // One directory per clone and analysis profile. Branches can share identical commits.
 sealed class SnapshotStore
 {
-    private const int Schema = 2;
+    private const int Schema = 3;
     private const int Keep = 3;
     private readonly string folder;
     private readonly string key;
@@ -21,7 +21,7 @@ sealed class SnapshotStore
         return Convert.ToHexStringLower(SHA256.HashData(input));
     }
 
-    public SnapshotStore(GitSource git, Options options, string sha)
+    public SnapshotStore(GitSource git, Options options, string sha, UnityGraph? unity)
     {
         this.git=git;
         this.sha=sha;
@@ -31,7 +31,7 @@ sealed class SnapshotStore
             : Environment.GetEnvironmentVariable("XDG_CACHE_HOME") ?? Path.Combine(home,".cache");
         string root=options.CacheDir ?? Path.Combine(cache,"CodeAtlas");
         key=Digest(JsonSerializer.SerializeToUtf8Bytes(new {
-            Schema, git.Root, options.TextOnly, options.MaxKiB,
+            Schema, git.Root, options.Unity, editorProfile=unity?.ProfileKey, options.TextOnly, options.MaxKiB,
             includes=options.Includes.Order(StringComparer.Ordinal),
             excludes=options.Excludes.Order(StringComparer.Ordinal),
             defines=options.Defines.Order(StringComparer.Ordinal),
@@ -44,7 +44,26 @@ sealed class SnapshotStore
         Console.WriteLine($"Snapshot: {path}");
     }
 
-    public CodeIndex? Load(out long bytes)
+    public string Profile => key;
+    public CodeIndex? Load(out long bytes) => Load(path,sha,out bytes);
+
+    public CodeIndex? Previous()
+    {
+        if (!Directory.Exists(folder)) return null;
+        foreach (var f in new DirectoryInfo(folder).EnumerateFiles("*.atlas").OrderByDescending(f=>f.LastWriteTimeUtc))
+        {
+            string id=Path.GetFileNameWithoutExtension(f.Name);
+            if (id==sha || id.Length!=sha.Length || !id.All(Uri.IsHexDigit)) continue;
+            try { return Load(f.FullName,id,out _); }
+            catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine("Previous snapshot unavailable: "+e.Message);
+            }
+        }
+        return null;
+    }
+
+    private CodeIndex? Load(string path,string sha,out long bytes)
     {
         bytes=0;
         if (!File.Exists(path)) return null;

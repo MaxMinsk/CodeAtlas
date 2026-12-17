@@ -20,6 +20,14 @@ sealed partial class CodeIndex
         w.Write(Errors);
         w.Write(References);
         w.Write(JsonSerializer.Serialize(Diagnostics));
+        w.Write(JsonSerializer.Serialize(assemblyErrors));
+        w.Write(implementationOrigins.Count);
+        foreach (var (keyPair,origin) in implementationOrigins)
+        {
+            w.Write(keyPair.Symbol);
+            w.Write(keyPair.Edge);
+            w.Write(origin);
+        }
 
         var fileIds = new Dictionary<string,int>(files.Count);
         w.Write(files.Count);
@@ -98,6 +106,11 @@ sealed partial class CodeIndex
             References=r.ReadInt64(), Diagnostics=JsonSerializer.Deserialize<ErrorGroup[]>(r.ReadString())!,
             History=git.History(sha)
         };
+        foreach (var (name,groups) in JsonSerializer.Deserialize<Dictionary<string,ErrorGroup[]>>(r.ReadString())!)
+            index.assemblyErrors.Add(name,groups);
+        int origins=r.ReadInt32();
+        for (int i=0;i<origins;i++)
+            index.implementationOrigins.Add((r.ReadInt32(),r.ReadInt32()),r.ReadString());
         int fileCount=r.ReadInt32();
         for (int n=0; n<fileCount; n++)
         {

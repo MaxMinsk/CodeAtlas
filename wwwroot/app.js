@@ -14,7 +14,7 @@ const compact = () => innerWidth<=759
 const options = JSON.parse(localStorage.atlasOptions||'{}')
 const closed = new Set()
 let treeRoot
-function buildTree(){
+function buildTree(resetFolds=false){
   treeRoot={folders:new Map(),files:[]}
   status.files.forEach((path,i)=>{
     const parts=path.split('/')
@@ -24,7 +24,7 @@ function buildTree(){
       key+=name+'/'
       if(!node.folders.has(name)){
         node.folders.set(name,{folders:new Map(),files:[],key})
-        if(status.files.length>100||status.stats.demo&&name==='World')closed.add(key)
+        if(resetFolds&&(status.files.length>100||status.stats.demo&&name==='World'))closed.add(key)
       }
       node=node.folders.get(name)
     }
@@ -48,7 +48,7 @@ function toast(msg){
   timer=setTimeout(()=>$('#toast').hidden=true,2400)
 }
 async function api(route, params={}) {
-  if(status?.sha) params.sha=status.sha
+  if(status?.sha && !Object.hasOwn(params,'sha')) params.sha=status.sha
   const response=await fetch('/api/'+route+'?'+new URLSearchParams(params),{cache:'no-store'})
   if(response.status===409){location.reload();throw Error('Snapshot changed')}
   if(!response.ok) throw Error('Cannot load '+route)
@@ -59,13 +59,19 @@ async function cached(cache,key,fn) {
     if(cache.size>=(cache===symbols?128:16))cache.delete(cache.keys().next().value)
     cache.set(key,fn())
   }
-  try { return await cache.get(key) } catch(e){cache.delete(key);throw e}
+  const task=cache.get(key)
+  try { return await task } catch(e){if(cache.get(key)===task)cache.delete(key);throw e}
 }
 const symbol = id => cached(symbols,id,()=>api('symbol/'+id))
-const documentFor = path => cached(documents,path,()=>api('file',{path,blame:false}))
+async function documentFor(path){
+  if(status.preview) return api('file',{path,blame:false})
+  return cached(documents,path,()=>api('file',{path,blame:false}))
+}
+const semanticReady = () => !!file && status?.ready && !file.pending
+const fileState = () => status.stats.error?'Index failed':file.scanned?'Scanned · links pending':'Scan pending'
 async function loadBlame(){
   const doc=file
-  if(!blame||doc.blameReady||doc.loading)return
+  if(!doc||!blame||doc.blameReady||doc.loading)return
   doc.loading=true
   renderPath()
   try{
@@ -75,7 +81,7 @@ async function loadBlame(){
     toast('Git blame unavailable for '+base(doc.path))
   }finally{
     doc.loading=false
-    if(file===doc&&blame)renderCode()
+    if(file===doc&&blame)preserveScroll(renderCode)
   }
 }
 
@@ -97,12 +103,13 @@ function renderSide(){
       for(const [sub,folder] of node.folders)walk(folder,sub,level+1)
       for(const i of node.files){
         const p=status.files[i]
-        html+=`<button class="row ${file.path===p?'sel':''}" style="padding-left:${indent+33}px" title="${esc(p)}" data-file="${i}">${cs}<span>${esc(base(p))}</span></button>`
+        html+=`<button class="row ${file?.path===p?'sel':''}" style="padding-left:${indent+33}px" title="${esc(p)}" data-file="${i}">${cs}<span>${esc(base(p))}</span></button>`
       }
     }
     walk(treeRoot,status.stats.name,0)
   } else if(mode==='structure'){
-    file.members.forEach(({declaration:d},i)=>{
+    if(file?.pending)html='<div class="pad muted">'+fileState()+'. Structure is available after indexing.</div>'
+    file?.members.forEach(({declaration:d},i)=>{
       html+=`<button class="row" title="${esc(d.label)}" data-member="${i}">${badge(d.kind)}<span>${esc(d.label)}</span></button>`
     })
   } else {
@@ -117,14 +124,17 @@ function renderTabs(){
   document.title=base(file.path)+' — '+status.stats.name+' · CodeAtlas'
 }
 function activeMember(){
-  return file.members.filter(m=>m.declaration.line<=line).at(-1)?.declaration
+  return file?.members.filter(m=>m.declaration.line<=line).at(-1)?.declaration
 }
 function renderPath(){
+  if(!file)return
   const d=activeMember()
   const crumb=file.path.split('/').slice(0,-1).map(esc).join(icon('chevron-right','small'))
-  const end=badge(file.members[0]?.declaration.kind||'Class')+esc(shortName(file.path))
+  const end=(file.members.length?badge(file.members[0].declaration.kind):cs)+esc(shortName(file.path))
   const method=d && ['Method','Constructor'].includes(d.kind) ? icon('chevron-right','small')+badge(d.kind)+esc(d.text.slice(d.column-1,d.column-1+d.length)):''
   $('#path').innerHTML='<div id="crumbs">'+crumb+icon('chevron-right','small')+end+method+'</div>'+spacer+
+    (file.pending?'<span class="fileProgress" role="status" title="'+(file.scanned?'This file has been scanned. Symbol navigation and usage counts become available when indexing finishes.':'Syntax highlighting is shown while this file waits to be scanned.')+'">'+fileState()+'</span>':'')+
+    (file.assembly&&semanticReady()?btn('assemblies','Explore assembly dependencies · '+file.assembly,'layers','<span class="clip">'+esc(file.assembly)+'</span>','assemblyBtn')+'<i></i>':'')+
     btn('blame','Toggle Git Blame (Alt+B)','git-commit-horizontal',blame&&file.loading?'Blame…':'Blame',blame?'on':'')+'<i></i>'+btn('share','Copy link to line (Ctrl+Shift+L)','link')
   $('#location').innerHTML=icon('boxes')+esc(status.stats.name)+icon('chevron-right','small')+crumb+icon('chevron-right','small')+cs+esc(base(file.path))
   $('#cursor').textContent=line+':'+col
@@ -138,7 +148,7 @@ function highlighted(text,tokens){
     cursor+=4
   }
   for(const t of tokens){
-    const attrs=t.id==null?'':`data-id="${t.id}" data-col="${t.start+1}" title="Click for actions · Ctrl+Click to navigate"`
+    const attrs=file.pending||t.id==null?'':`data-id="${t.id}" data-col="${t.start+1}" title="Click for actions · Ctrl+Click to navigate"`
     html+=esc(text.slice(cursor,t.start))+`<span class="${t.style}" ${attrs}>${esc(text.slice(t.start,t.start+t.length))}</span>`
     cursor=t.start+t.length
   }
@@ -163,7 +173,7 @@ function renderCode(){
     const a=file.blame[i], start=a&&file.blame[i-1]?.sha!==a.sha
     const m=members.get(i+1)
     const indent=s.length-s.trimStart().length
-    if(m && !['Field','Property','Event'].includes(m.declaration.kind)){
+    if(!file.pending && m && !['Field','Property','Event'].includes(m.declaration.kind)){
       const usages=m.count+' usage'+(m.count===1?'':'s')
       html+=`<div class="lens"><span style="width:calc(${indent}ch + ${blame?'var(--blame)':'0px'});margin-right:-10px"></span><button data-lens="${m.declaration.id}">${usages}</button>${m.implementations?`<button data-impl="${m.declaration.id}">${m.implementations} implementation${m.implementations>1?'s':''}</button>`:''}</div>`
     }
@@ -174,8 +184,26 @@ function renderCode(){
     html+=`<span class="lineno" data-number="${i+1}" title="Select line">${i+1}</span><span class="fold" ${blocks[i]?'data-fold="'+i+'"':''}>${blocks[i]?icon(folded?'chevron-right':'chevron-down'):''}</span>`
     html+='<pre>'+highlighted(s,file.tokens[i]||[])+(folded?' <span class="comment">… }</span>':'')+'</pre></div>'
   })
-  code.innerHTML=html
+  code.classList.toggle('lexical',!!file.pending&&!file.scanned)
+  code.innerHTML=html||'<div class="pad muted">Empty file</div>'
   highlight()
+}
+function preserveScroll(render){
+  const left=code.scrollLeft, top=code.scrollTop
+  const topEdge=code.getBoundingClientRect().top
+  let start=0,end=code.children.length
+  while(start<end){
+    const mid=(start+end)>>1
+    if(code.children[mid].getBoundingClientRect().bottom<=topEdge)start=mid+1
+    else end=mid
+  }
+  const row=code.children[start]
+  const anchor=row?.dataset.line?row:row?.nextElementSibling
+  const previous=anchor?.getBoundingClientRect().top
+  render()
+  const updated=anchor?.dataset.line&&code.querySelector('[data-line="'+anchor.dataset.line+'"]')
+  code.scrollTop=updated?code.scrollTop+updated.getBoundingClientRect().top-previous:top
+  code.scrollLeft=left
 }
 function highlight(){
   $$('#code .focus,#code .related,#code .current').forEach(el=>el.classList.remove('focus','related','current'))
@@ -183,7 +211,7 @@ function highlight(){
   current?.classList.add('current')
   const matches=selected==null?[]:$$('#code [data-id="'+selected+'"]')
   for(const node of matches)node.classList.add(current?.contains(node)&&+node.dataset.col===col?'focus':'related')
-  $('#marks').innerHTML=[...new Set([line,...matches.map(n=>+n.closest('.line').dataset.line)])].map(n=>`<span style="top:${(n-1)/file.lines.length*100}%" class="${n===line?'here':''}" data-number="${n}"></span>`).join('')
+  $('#marks').innerHTML=file.lines.length?[...new Set([line,...matches.map(n=>+n.closest('.line').dataset.line)])].map(n=>`<span style="top:${(n-1)/file.lines.length*100}%" class="${n===line?'here':''}" data-number="${n}"></span>`).join(''):''
   renderPath()
 }
 function reveal(center=false){
@@ -202,12 +230,13 @@ function reveal(center=false){
 function remember(){
   if(pos>=0)visits[pos]={file:file.path,line,column:col,scroll:code.scrollTop}
 }
-function setPosition(n,c=1){
+function setPosition(n,c=1,autoSelect=true){
   line=Math.max(1,Math.min(n,file.lines.length))
   col=c
-  selected=(file.tokens[line-1]||[]).find(t=>t.start+1<=c&&c<=t.start+t.length)?.id??null
-  if(selected===null && c===1){
-    const first=(file.tokens[line-1]||[]).find(t=>t.id!=null)
+  const tokens=file.pending?[]:file.tokens[line-1]||[]
+  selected=tokens.find(t=>t.start+1<=c&&c<=t.start+t.length)?.id??null
+  if(autoSelect&&selected===null && c===1){
+    const first=tokens.find(t=>t.id!=null)
     if(first){selected=first.id;col=first.start+1}
   }
   history.replaceState(null,'','#'+new URLSearchParams({file:file.path,line,col}))
@@ -221,8 +250,10 @@ function expandPath(){
   }
 }
 async function openFile(hit,record=true,first=false){
+  if(!hit.file)return
   const seq=++request
-  const data=await documentFor(hit.file)
+  let data=await documentFor(hit.file)
+  if(seq===request&&data.pending&&status.ready)data=await documentFor(hit.file)
   if(seq!==request)return
   if(file&&record)remember()
   if(record){visits.splice(++pos);visits.push(hit)}
@@ -242,10 +273,26 @@ async function openFile(hit,record=true,first=false){
   else if(first&&code.scrollHeight-code.clientHeight<160)code.scrollTop=0
   else reveal(true)
 }
+async function updateOpenFile(){
+  const previous=file, seq=request
+  const next=await documentFor(previous.path)
+  if(file!==previous||request!==seq)return
+  if(previous.blameReady){
+    next.blame=previous.blame
+    next.blameReady=true
+  }
+  file=next
+  setPosition(line,col,false)
+  preserveScroll(renderCode)
+  renderSide()
+  loadBlame()
+}
 function jump(step){
-  if(!visits[pos+step])return
+  let target=pos+step
+  while(visits[target]&&!status.files.includes(visits[target].file))target+=step
+  if(!visits[target])return
   remember()
-  pos+=step
+  pos=target
   return openFile(visits[pos],false)
 }
 
@@ -267,6 +314,7 @@ function renderResults(){
   if(resultIndex>=0)$('#hits .sel')?.scrollIntoView({block:'nearest'})
 }
 async function showResults(id,view='usages'){
+  if(!semanticReady())return toast('Symbol links are available after indexing')
   if(id==null)return toast('Select a symbol in the editor')
   result=await symbol(id)
   kind=view
@@ -283,6 +331,7 @@ async function chooseHit(i){
   await openFile(result[kind][resultIndex])
 }
 async function go(id){
+  if(!semanticReady())return toast('Symbol links are available after indexing')
   if(id==null)return toast('Select a symbol in the editor')
   const s=await symbol(id)
   if(s.declaration.file===file.path&&line===s.declaration.line&&col===s.declaration.column)
@@ -294,11 +343,21 @@ function modal(title,body){
   dialog.innerHTML='<div class="bar"><strong>'+title+'</strong>'+spacer+btn('dismiss','Close','x')+'</div>'+body
   if(!dialog.open)dialog.showModal()
 }
+function renderSearchScopes(){
+  const groups=status.preview?['files']:['all','symbols','files','text']
+  if(status.preview)scope='files'
+  $('#searchScopes').innerHTML=groups.map(s=>`<button class="scope ${s===scope?'active':''}" data-scope="${s}">${s[0].toUpperCase()+s.slice(1)}</button>`).join('')+
+    spacer+btn('dismiss','Close','x')
+  const label=status.preview?'Search files while indexing':'Search Everywhere'
+  const input=$('.query input')
+  input.placeholder=label
+  input.setAttribute('aria-label',label)
+}
 function search(mode='all'){
   scope=mode
-  const groups=['all','symbols','files','text']
-  dialog.innerHTML='<div class="bar">'+groups.map(s=>`<button class="scope ${s===scope?'active':''}" data-scope="${s}">${s[0].toUpperCase()+s.slice(1)}</button>`).join('')+spacer+btn('dismiss','Close','x')+'</div>'+
-    '<div class="query">'+icon('search')+'<input type="text" autocomplete="off" placeholder="Search Everywhere" aria-label="Search Everywhere"><kbd>Esc</kbd></div><div id="suggest"></div>'
+  dialog.innerHTML='<div class="bar" id="searchScopes"></div>'+
+    '<div class="query">'+icon('search')+'<input type="text" autocomplete="off"><kbd>Esc</kbd></div><div id="suggest"></div>'
+  renderSearchScopes()
   dialog.showModal()
   $('input').focus()
   let debounce
@@ -308,7 +367,7 @@ function search(mode='all'){
 async function updateSearch(){
   const serial=++searchSerial, q=$('input').value
   suggestions=[]
-  const data=await api('search',{q,scope})
+  const data=await api('search',{q,scope:status.preview?'files':scope})
   if(serial!==searchSerial||!$('#suggest'))return
   suggestions=data
   choice=0
@@ -330,6 +389,7 @@ async function menu(id,x,y){
 }
 let nodes=[]
 async function diagram(id){
+  if(!semanticReady())return toast('Call hierarchy is available after indexing')
   if(id==null)return toast('Select a method first')
   const s=await symbol(id)
   if(!['Method','Constructor'].includes(s.kind))return toast('Select a method first')
@@ -345,6 +405,30 @@ async function diagram(id){
   modal('Call Hierarchy', '<div class="graph">'+group('Callers',s.usages)+icon('arrow-right')+
     '<div><span class="muted">Declaration</span>'+node(s.declaration,true)+'</div>'+
     icon('arrow-right')+group('Outgoing calls',s.calls)+'</div>')
+}
+let assemblyData
+async function showAssemblies(name){
+  if(!status?.ready)return toast('Assembly dependencies are available after indexing')
+  assemblyData??=await api('assemblies')
+  const {assemblies,warnings}=assemblyData
+  const unit=assemblies.find(a=>a.name===name)||assemblies[0]
+  if(!unit)return toast('No assemblies in this snapshot')
+  const incoming=assemblies.filter(a=>a.references.includes(unit.name)).map(a=>a.name)
+  const group=(label,names)=>'<div><span class="muted">'+label+' · '+names.length+'</span>'+
+    names.map(n=>'<button data-assembly="'+esc(n)+'" title="'+esc(n)+'"><span class="clip">'+esc(n)+'</span></button>').join('')+'</div>'
+  const select='<select aria-label="Selected assembly" class="primary">'+assemblies.map(a=>
+    '<option '+(a===unit?'selected':'')+'>'+esc(a.name)+'</option>').join('')+'</select>'
+  const center='<div><span class="muted">Assembly · '+number(unit.files)+' files</span>'+select+
+    '<div class="muted">'+esc(unit.path||'Predefined assembly')+'</div></div>'
+  const graph='<div class="graph assemblyGraph">'+group('Referenced by',incoming)+icon('arrow-right')+center+
+    icon('arrow-right')+group('References',unit.references)+'</div>'
+  const external=unit.external.length?'<div class="pad">External references · '+unit.external.length+
+    '<div class="muted">'+unit.external.map(esc).join(' · ')+'</div></div>':''
+  const issues=warnings.length?'<details class="pad warn"><summary>Assembly warnings · '+warnings.length+
+    '</summary>'+warnings.map(esc).join('<br>')+'</details>':''
+  modal('Unity · Assembly dependencies',graph+external+issues)
+  $('.assemblyGraph select').onchange=e=>showAssemblies(e.target.value)
+  dialog.scrollTop=0
 }
 function resizeFont(delta){
   options.size=Math.min(22,Math.max(11,(options.size||parseInt(getComputedStyle(code).fontSize))+delta))
@@ -374,6 +458,7 @@ Object.assign(actions,{
   share:async()=>{await navigator.clipboard.writeText(location.href);toast('Link to line '+line+' copied')},
   search:()=>search(),text:()=>search('text'),
   dismiss:()=>dialog.close(),
+  assemblies:()=>showAssemblies(file?.assembly),
   status:async()=>{
     if(!status?.stats)return
     modal('Backend · Index status','<div id="liveStats">'+statsPanel()+'</div>')
@@ -397,6 +482,7 @@ Object.assign(actions,{
 })
 Object.assign(handlers,{
   action:a=>actions[a](),
+  assembly:name=>showAssemblies(name),
   node:i=>{dialog.close();return openFile(nodes[i])},
   example:pair=>{
     const [i,j]=pair.split('-')
@@ -428,7 +514,7 @@ Object.assign(handlers,{
 })
 
 async function handle(e){
-  if(!file&&!e.target.closest('[data-action="status"],[data-action="dismiss"],dialog'))return
+  if(!status?.files&&!e.target.closest('[data-action="status"],[data-action="dismiss"],dialog'))return
   const el=e.target.closest('[data-id]')
   popup.hidden=true
   if(e.target===dialog){
@@ -446,7 +532,11 @@ async function handle(e){
   }
   for(let node=e.target;node&&node!==document;node=node.parentElement){
     for(const key of Object.keys(node.dataset||{})){
-      if(Object.hasOwn(handlers,key))return handlers[key](node.dataset[key])
+      if(Object.hasOwn(handlers,key)){
+        if(key==='action'&&!file&&!['status','dismiss','search','text','solution','structure','history',
+          'hideSide','settings','keys','smaller','bigger'].includes(node.dataset[key]))return
+        return handlers[key](node.dataset[key])
+      }
     }
     if(node.classList?.contains('line')){
       setPosition(+node.dataset.line)
@@ -471,11 +561,13 @@ document.addEventListener('keydown',e=>{
     if(e.key==='Enter'){e.preventDefault();handlers.choice(choice)}
     return
   }
-  if(!file)return
+  if(!status?.files)return
   const key=(e.ctrlKey||e.metaKey?'Ctrl':'')+(e.altKey?'Alt':'')+(e.shiftKey?'Shift':'')+e.code.replace(/^(Key|Digit)/,'')
   const action={CtrlK:'search',CtrlShiftF:'text',CtrlF:'text',CtrlB:'definition',F12:'definition',AltF7:'usages',ShiftF12:'usages',
     CtrlAltB:'implementations',Alt1:'solution',Alt7:'structure',Alt3:'find',AltB:'blame',CtrlShiftL:'share',AltArrowLeft:'back',AltArrowRight:'next'}[key]
-  if(action){e.preventDefault();popup.hidden=true;actions[action]()}
+  if(action&&(file||['search','text','solution','structure'].includes(action))){
+    e.preventDefault();popup.hidden=true;actions[action]()
+  }
 })
 for(const [selector,name] of [['#widthGrip','--panel'],['#heightGrip','--bottom']]){
   const grip=$(selector)
@@ -503,7 +595,22 @@ function diagnosticsView(s){
     }).join('')
     return `<section class="diagGroup"><strong>${esc(g.code)}</strong><span> × ${number(g.count)}</span>${examples}</section>`
   }).join('')
-  return '<div class="diagnostics"><strong>Roslyn diagnostics</strong><p>Single assembly analysis. Missing DLLs, project references and defines can affect many files. Up to 3 examples per code.</p>'+groups+'</div>'
+  return '<div class="diagnostics"><strong>Roslyn diagnostics</strong><p>Missing DLLs, project references and defines can affect many files. Up to 3 examples per code.</p>'+groups+'</div>'
+}
+function updateView(update){
+  if(!update)return ''
+  const {mode,rebuilt,reused,baseSha,changedFiles,contextAssemblies}=update
+  const label={full:'Full index',partial:'Incremental index',unchanged:'Code unchanged',hit:'Cached index'}[mode]
+  const base=baseSha?' · from '+esc(baseSha.slice(0,7)):''
+  const info=mode==='partial'?'<div>'+number(changedFiles)+' changed C# paths · '+number(contextAssemblies)+' dependencies loaded for binding</div>':''
+  return '<div>'+label+base+' · '+number(rebuilt)+' rebuilt · '+number(reused)+' reused</div>'+info
+}
+function unityView(u){
+  if(!u)return ''
+  return '<div>'+btn('assemblies','Explore dependencies','layers',number(u.assemblies)+' assemblies · '+number(u.edges)+' internal references','detailsButton')+
+    '<div>'+number(u.external)+' external dependencies · '+number(u.textOnly)+' files with text search only</div>'+
+    (!u.editorRefs?'<div>Git assembly graph · Missing external DLLs may cause unresolved types. Use --unity-refs for Editor metadata.</div>':'')+
+    (u.warnings?'<div class="warn">'+number(u.warnings)+' assembly warnings · Open dependencies for details</div>':'')+'</div>'
 }
 function statsPanel(compactView=false){
   const s=status.stats,p=s.progress,c=s.cache
@@ -538,7 +645,9 @@ function statsPanel(compactView=false){
     </div>
     ${c.warning?'<div class="warn">'+esc(c.warning)+'</div>':''}
     ${s.lastIndexed?'<div>Serving '+status.sha.slice(0,7)+' · '+number(s.indexedFiles)+' files · '+new Date(s.lastIndexed).toLocaleString()+'</div>':''}
-    <div class="flexStats"><span>${s.textOnly?'Text only':'Roslyn · single assembly'} · ${s.watch?'Checks every '+s.watch+'s':'Static snapshot'}</span><span>Uptime ${duration(s.uptime)}</span></div>
+    ${unityView(s.unity)}
+    ${updateView(s.incremental)}
+    <div class="flexStats"><span>${s.textOnly?'Text only':s.unityMode?'Unity · Git'+(s.unityPack?' + reference pack':s.unity?.editorRefs?' + Editor DLLs':''):'Roslyn · single assembly'} · ${s.watch?'Checks every '+s.watch+'s':'Static snapshot'}</span><span>Uptime ${duration(s.uptime)}</span></div>
     ${diagnosticsView(s)}
   </div>`
 }
@@ -546,10 +655,11 @@ function showStats(){
   const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped||s.cache.warning
   $('#branch').textContent=s.branch
   $('#indexed').title='Backend statistics · '+s.memory+' MiB'
-  $('#indexed').className=s.busy?'pending':warning?'attention':''
+  $('#indexed').className=warning?'attention':status.preview?'previewStatus':s.busy?'pending':''
   $('#indexed').innerHTML=icon(s.busy?'refresh-cw':warning?'circle-dot':'circle-check')+
-    (s.error?'Index failed':s.busy?(file?'Updating…':p.number<0?'Opening…':'Indexing '+number(s.overall)+'%'):s.cache.warning?'Cache issue':warning?'Partial index':s.textOnly?'Text only':'Indexed')
+    (s.error?'Index failed':status.preview?'Indexing '+number(s.overall)+'%':s.busy?(file?'Updating…':p.number<0?'Opening…':'Indexing '+number(s.overall)+'%'):s.cache.warning?'Cache issue':warning?'Partial index':s.textOnly?'Text only':'Indexed')
   $('#sha').innerHTML=icon('git-commit-horizontal')+(status.sha||s.target).slice(0,7)
+  for(const button of $$('nav [data-action="graph"],nav [data-action="find"]'))button.disabled=!semanticReady()
   if(!file)$('#initialStats').innerHTML=statsPanel(true)
   if(dialog.open&&$('#liveStats'))$('#liveStats').innerHTML=statsPanel()
 }
@@ -564,7 +674,7 @@ async function logProgress(s){
   const counts=p.total?' · '+p.done+'/'+p.total+' files':''
   console.info(tag+' · '+p.label+counts+' · overall '+s.overall+'% · '+s.elapsed+'s · '+s.memory+' MiB RSS · cache '+s.cache.state,
     {lines:p.lines,symbols:p.symbols,references:p.links,skipped:p.skipped,roslynErrors:p.errors,
-     peakMiB:s.peak,heapMiB:s.managed,snapshotBytes:s.cache.bytes})
+     incremental:s.incremental,unity:s.unity,peakMiB:s.peak,heapMiB:s.managed,snapshotBytes:s.cache.bytes})
   if(s.error)console.error(tag+' · Index failed. See Backend statistics.')
   if(s.cache.warning)console.warn(tag+' · '+s.cache.warning)
   if(p.number!==3||!p.errors)return
@@ -578,7 +688,11 @@ async function logProgress(s){
 }
 async function refresh(){
   try {
-    const update=await api('status',{details:dialog.open&&!!$('#liveStats')})
+    const path=status?.preview?file?.path:undefined
+    const update=await api('status',{
+      details:dialog.open&&!!$('#liveStats'),
+      ...(status?.preview?{preview:true,...(path?{path}:{})}:{})
+    })
     if(offline){console.info('[CodeAtlas] Backend reconnected');offline=false;lastLog=''}
     if(status?.sha && (status.stats.serverId!==update.stats.serverId || update.ready && status.sha!==update.sha)){
       console.info('[CodeAtlas] New server or snapshot, refreshing')
@@ -586,42 +700,101 @@ async function refresh(){
       return
     }
     void logProgress(update.stats)
-    if(!status?.files&&update.ready){
+    if(!status?.files&&update.files){
       status=update
       await start()
+    }else if(status?.preview&&update.ready){
+      await finishPreview(update)
     }else if(!status?.files)status=update
-    else status.stats=update.stats
+    else{
+      const indexFailed=!!status.stats.error!==!!update.stats.error
+      status.stats=update.stats
+      if(file?.pending){
+        if(status.ready||path===file.path&&!file.scanned&&update.stats.fileScanned)await updateOpenFile()
+        else if(indexFailed){renderPath();renderSide()}
+      }
+    }
     showStats()
   }catch(error){
     $('#indexed').textContent='Offline'
     if(!file){
-      $('#initialStats').textContent=error.message+' · Retrying…'
-      status=null
+      if(!status?.files){
+        $('#initialStats').textContent=error.message+' · Retrying…'
+        status=null
+      }
     }
     if(!offline)console.error('[CodeAtlas] Refresh failed. Retrying…',error)
     offline=true
   }finally{
-    setTimeout(refresh,!file||status?.stats?.busy?650:dialog.open?1500:4000)
+    setTimeout(refresh,!status?.files||status?.preview||status?.stats?.busy?650:dialog.open?1500:4000)
   }
 }
+function editorMessage(message){
+  code.classList.remove('lexical')
+  code.innerHTML='<div class="pad muted">'+esc(message)+'</div>'
+}
 async function start(){
-  buildTree()
+  buildTree(true)
   if(!status.stats.demo&&options.blame===undefined)blame=false
   $('#startup').hidden=true
   $('#workspace').hidden=false
   document.body.classList.remove('loading')
   if(options.size)resizeFont(0)
   tabs=status.stats.demo?['DamageService.cs','Character.cs','CombatSystem.cs'].map(pathOf).filter(Boolean):[]
+  renderSide()
   const hash=new URLSearchParams(location.hash.slice(1))
   const initial=tabs[0]||status.files[0]
   const direct=status.files.includes(hash.get('file'))
-  const doc=await documentFor(initial)
-  const method=doc.members.find(m=>m.declaration.kind==='Method')
-  const hit=direct?{file:hash.get('file'),line:+hash.get('line'),column:+hash.get('col')}:(status.stats.demo&&method?.declaration)||{file:initial}
-  const initialResults=status.stats.demo&&method&&(!direct||(hit.file===initial&&hit.line===method.declaration.line))
-  if(initialResults)panel.hidden=false
-  await openFile(hit,true,true)
-  if(initialResults)await showResults(method.declaration.id)
+  if(!initial)return editorMessage(status.preview?'Waiting for indexable files…':'No files in this snapshot')
+  editorMessage('Opening file…')
+  const seq=request
+  try{
+    const method=status.ready&&status.stats.demo?
+      (await documentFor(initial)).members.find(m=>m.declaration.kind==='Method'):null
+    if(request!==seq)return
+    const hit=direct?{file:hash.get('file'),line:+hash.get('line'),column:+hash.get('col')}:method?.declaration||{file:initial}
+    await openFile(hit,true,true)
+    if(method&&file?.path===initial&&line===method.declaration.line)await showResults(method.declaration.id)
+  }catch(error){
+    if(!file)editorMessage('Could not open the initial file. Select another file in Solution.')
+    console.warn('[CodeAtlas] Initial file unavailable',error)
+  }
+}
+async function finishPreview(update){
+  status={...status,...update,preview:false}
+  documents.clear()
+  symbols.clear()
+  assemblyData=undefined
+  const paths=new Set(status.files)
+  tabs=tabs.filter(path=>paths.has(path))
+  buildTree()
+  if(file&&paths.has(file.path)){
+    renderSide()
+    renderTabs()
+    await updateOpenFile()
+  }else{
+    const missing=file?.path
+    if(missing){
+      file=undefined
+      selected=null
+      $('#tabs').replaceChildren()
+      $('#path').replaceChildren()
+      $('#marks').replaceChildren()
+      $('#location').replaceChildren()
+      $('#cursor').textContent=''
+    }
+    renderSide()
+    const initial=tabs[0]||status.files[0]
+    if(initial){
+      try{await openFile({file:initial},true,true)}
+      catch{if(!file)editorMessage('Could not open the file. Select another file in Solution.')}
+    }else editorMessage('No files in this snapshot')
+    if(missing)toast(base(missing)+' is unavailable in the completed index')
+  }
+  if(dialog.open&&$('#searchScopes')){
+    renderSearchScopes()
+    void updateSearch()
+  }
 }
 window.addEventListener('unhandledrejection',e=>toast(e.reason.message))
 document.body.classList.add('loading')

@@ -29,6 +29,21 @@ sealed class ErrorSummary
         }
     }
 
+    public void Merge(IEnumerable<ErrorGroup> errors)
+    {
+        lock (groups)
+        foreach (var error in errors)
+        {
+            if (!groups.TryGetValue(error.Code,out var group)) groups[error.Code]=group=new();
+            group.Count += error.Count;
+            foreach (var example in error.Examples)
+            {
+                if (group.Examples.Count>=3) break;
+                if (!group.Examples.Any(x=>x.Message==example.Message)) group.Examples.Add(example);
+            }
+        }
+    }
+
     public ErrorGroup[] Snapshot()
     {
         lock(groups)

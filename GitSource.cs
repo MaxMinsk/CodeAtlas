@@ -32,14 +32,29 @@ sealed class GitSource(string directory)
         return repo;
     }
 
-    // Read immutable objects through a single process, independent of the checkout.
-    public IEnumerable<(string Path,string? Code)> Sources(string sha, Options options, Action<int> count)
+    public Dictionary<string,string> Blobs(string sha, Func<string,bool> select)
     {
-        var entries = Run("ls-tree","-rz","--full-tree",sha)
-            .Split('\0',StringSplitOptions.RemoveEmptyEntries)
-            .Where(row => row.StartsWith("100",StringComparison.Ordinal) && row.EndsWith(".cs",StringComparison.OrdinalIgnoreCase)
-                && options.Accepts(row[(row.IndexOf('\t')+1)..])).ToArray();
-        count(entries.Length);
+        var entries = new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach (var row in Run("ls-tree","-rz","--full-tree",sha).Split('\0',StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!row.StartsWith("100",StringComparison.Ordinal)) continue;
+            int tab = row.IndexOf('\t');
+            string path = row[(tab+1)..];
+            if (select(path)) entries.Add(path,row[(row.LastIndexOf(' ',tab)+1)..tab]);
+        }
+        return entries;
+    }
+
+    public IEnumerable<(string Path,string? Code)> Sources(string sha, Func<string,bool> select, int maxKiB, Action<int>? count = null)
+    {
+        var entries = Blobs(sha,select);
+        count?.Invoke(entries.Count);
+        return ReadBlobs(entries,maxKiB);
+    }
+
+    // Read immutable objects through a single process, independent of the checkout.
+    public IEnumerable<(string Path,string? Code)> ReadBlobs(Dictionary<string,string> entries, int maxKiB)
+    {
         var info = StartInfo();
         info.RedirectStandardInput = true;
         info.StandardInputEncoding = new UTF8Encoding(false);
@@ -51,11 +66,8 @@ sealed class GitSource(string directory)
         byte[] header = new byte[128], discard = new byte[32768];
         try
         {
-            foreach (string row in entries)
+            foreach (var (path,oid) in entries)
             {
-                int tab = row.IndexOf('\t');
-                string path = row[(tab+1)..];
-                string oid = row[(row.LastIndexOf(' ', tab)+1)..tab];
                 proc.StandardInput.Write(oid + "\n");
                 proc.StandardInput.Flush();
                 int n = 0;
@@ -70,7 +82,7 @@ sealed class GitSource(string directory)
                 if (fields.Length != 3 || fields[1] != "blob" || !long.TryParse(fields[2], out long size))
                     throw new IOException($"Missing Git object for {path}. Check that the clone contains its blobs.");
                 string? code = null;
-                if (size <= options.MaxKiB * 1024L)
+                if (size <= maxKiB * 1024L)
                 {
                     byte[] bytes = new byte[(int)size];
                     input.ReadExactly(bytes);
@@ -99,6 +111,10 @@ sealed class GitSource(string directory)
             if (!proc.HasExited) proc.Kill();
         }
     }
+
+    public string[] ChangedPaths(string previous, string sha) =>
+        Run("diff","--no-ext-diff","--no-renames","--name-only","-z",previous,sha,"--")
+            .Split('\0',StringSplitOptions.RemoveEmptyEntries);
 
     public string Run(params string[] args) => Execute(null, null, args);
 
@@ -134,7 +150,7 @@ sealed class GitSource(string directory)
         string result = proc.StandardOutput.ReadToEnd();
         proc.WaitForExit();
         if (proc.ExitCode != 0) throw new InvalidOperationException(error.Result);
-        return args[0] == "ls-tree" ? result : result.ReplaceLineEndings("\n");
+        return args[0] is "ls-tree" or "diff" ? result : result.ReplaceLineEndings("\n");
     }
 
     public void Seed(string template)

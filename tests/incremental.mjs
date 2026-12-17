@@ -1,0 +1,233 @@
+// Run after dotnet build -c Release. The fixture uses Git-only Unity analysis.
+import assert from 'node:assert/strict'
+import {execFileSync,spawn} from 'node:child_process'
+import {once} from 'node:events'
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs'
+import {createServer} from 'node:net'
+import {tmpdir} from 'node:os'
+import {dirname,join} from 'node:path'
+import {setTimeout as pause} from 'node:timers/promises'
+
+const workspace=mkdtempSync(join(tmpdir(),'CodeAtlas Incremental '))
+const repo=join(workspace,'repo')
+mkdirSync(repo)
+const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
+
+function write(path,content){
+  const file=join(repo,path)
+  mkdirSync(dirname(file),{recursive:true})
+  writeFileSync(file,typeof content==='string' ? content : JSON.stringify(content))
+}
+
+function commit(message){
+  git('add','-A')
+  git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','--no-gpg-sign','-qm',message)
+  return git('rev-parse','HEAD')
+}
+
+function asmdef(name,references=[]){
+  write('Assets/'+name+'/'+name+'.asmdef',{name,references,autoReferenced:false})
+}
+
+async function withServer(args,run){
+  const probe=createServer().listen(0,'127.0.0.1')
+  await once(probe,'listening')
+  const port=String(probe.address().port)
+  const closed=once(probe,'close')
+  probe.close()
+  await closed
+  const child=spawn('dotnet',['bin/Release/net10.0/CodeAtlas.dll','--repo',repo,'--unity',
+    '--port',port,'--cache-dir',join(workspace,'cache'),...args],{windowsHide:true})
+  let log='', spawnError
+  const exited=new Promise(resolve=>child.once('close',resolve))
+  child.on('error',error=>{spawnError=error})
+  for(const stream of [child.stdout,child.stderr]) stream.on('data',chunk=>{log+=chunk})
+  const base='http://127.0.0.1:'+port+'/api/'
+  async function get(route,query={}){
+    const response=await fetch(base+route+'?'+new URLSearchParams(query),{signal:AbortSignal.timeout(5000)})
+    assert.equal(response.status,200,route)
+    return response.json()
+  }
+  async function ready(sha){
+    for(let attempt=0;attempt<300;attempt++){
+      if(spawnError) throw spawnError
+      if(child.exitCode!==null || child.signalCode!==null) throw new Error('Server exited')
+      let status
+      try{status=await get('status',{details:true})}
+      catch(error){
+        if(error.cause?.code!=='ECONNREFUSED') throw error
+      }
+      if(status){
+        assert(!status.stats.error,status.stats.error)
+        if(status.ready && status.sha===sha && !status.stats.busy) return status
+      }
+      await pause(100)
+    }
+    throw new Error('Timed out waiting for '+sha)
+  }
+  try{
+    return await run({get,ready})
+  }catch(error){
+    error.message+='\nServer log:\n'+log
+    throw error
+  }finally{
+    if(child.exitCode===null && child.signalCode===null && !spawnError) child.kill()
+    await exited
+  }
+}
+
+const sorted=entries=>[...entries].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))
+
+async function capture(server,status){
+  const {sha,stats}=status
+  const get=(route,query={})=>server.get(route,{sha,...query})
+  const paths=[...status.files].sort()
+  const files=await Promise.all(paths.map(path=>get('file',{path})))
+  const assemblies=await get('assemblies')
+  const queries=[['Worker','symbols'],['.cs','files'],['SharedValue','text'],
+    ['Bonus','all'],['Obsolete','all'],['AddedHelper','all']]
+  const search=await Promise.all(queries.map(async ([q,scope])=>({q,scope,hits:await get('search',{q,scope})})))
+
+  const ids=new Set()
+  function collectIds(value){
+    if(value===null || typeof value!=='object') return
+    if(typeof value.id==='number') ids.add(value.id)
+    for(const field of Object.values(value)) collectIds(field)
+  }
+  collectIds(files)
+  collectIds(search)
+  const symbols=new Map()
+  for(const id of ids){
+    const entry=await get('symbol/'+id)
+    symbols.set(id,entry)
+    collectIds(entry)
+  }
+  const keys=new Map()
+  for(const [id,{declaration,signature}] of symbols){
+    const {file,line,column,kind}=declaration
+    keys.set(id,JSON.stringify([file,line,column,kind,signature]))
+  }
+  assert.equal(new Set(keys.values()).size,keys.size,'Fixture declarations must have distinct identities')
+  function normalize(value){
+    if(value===null || typeof value!=='object') return value
+    if(Array.isArray(value)) return value.map(normalize)
+    return Object.fromEntries(Object.entries(value).map(([key,field])=>
+      [key,key==='id' && typeof field==='number' ? keys.get(field) : normalize(field)]))
+  }
+  return {
+    assemblies,
+    files:files.map(file=>({...normalize(file),members:sorted(normalize(file.members))})),
+    symbols:sorted([...symbols.values()].map(entry=>({
+      ...normalize(entry),
+      usages:sorted(normalize(entry.usages)),
+      implementations:sorted(normalize(entry.implementations)),
+      calls:sorted(normalize(entry.calls))
+    }))),
+    search:search.map(result=>({...result,hits:sorted(normalize(result.hits))})),
+    diagnostics:stats.diagnostics.map(group=>({...group,examples:sorted(group.examples)})),
+    errors:stats.progress.errors,
+    references:stats.references
+  }
+}
+
+function expectIncremental(status,mode,rebuilt,reused){
+  assert(status.stats.incremental,'Expected incremental build metrics')
+  const actual=status.stats.incremental
+  assert.deepEqual({mode:actual.mode,rebuilt:actual.rebuilt,reused:actual.reused},{mode,rebuilt,reused})
+}
+
+let latest
+async function compare(server,label,sha,mode,rebuilt,reused){
+  const started=performance.now()
+  const status=await server.ready(sha)
+  const elapsed=performance.now()-started
+  expectIncremental(status,mode,rebuilt,reused)
+  const watched=await capture(server,status)
+  await withServer(['--ref',sha,'--no-cache'],async fresh=>{
+    const baseline=await fresh.ready(sha)
+    assert.equal(baseline.stats.cache.state,'disabled')
+    assert.deepEqual(watched,await capture(fresh,baseline),label+' differs from a fresh index')
+  })
+  latest={sha,snapshot:watched}
+  console.log('PASS '+label+' ('+mode+', '+rebuilt+' rebuilt, '+reused+' reused, '+Math.round(elapsed)+' ms to ready)')
+  return watched
+}
+
+try{
+  git('init','-b','develop')
+  asmdef('Shared')
+  asmdef('Feature',['Shared'])
+  asmdef('Leaf',['Feature','Shared'])
+  asmdef('Independent')
+  write('Assets/Shared/Shared.cs',`
+public interface IWorker { int Run(); }
+public static class SharedValue { public static int Number() => 42; }
+`)
+  write('Assets/Feature/Worker.cs','public class Worker : IWorker { public int Run() => SharedValue.Number(); }')
+  write('Assets/Feature/Obsolete.cs','public class Obsolete { public static int One() => 1; }')
+  write('Assets/Leaf/Consumer.cs','public class Consumer { public int Use() => new Worker().Run(); }')
+  write('Assets/Independent/Unrelated.cs','public class Unrelated { public int Other() => 9; }')
+  const initialSha=commit('initial graph')
+
+  await withServer(['--watch','1'],async watch=>{
+    const first=await compare(watch,'initial graph',initialSha,'full',4,0)
+    assert.equal(first.diagnostics.length,0)
+    assert(first.symbols.some(s=>s.name==='Run' && s.implementations.length===1))
+    assert(first.symbols.some(s=>s.name==='Use' && s.calls.length>0))
+    assert(first.symbols.some(s=>s.name==='Number' && s.usages.length>0))
+    assert(first.search.find(s=>s.q==='Worker').hits.length>0)
+
+    write('README.md','# Documentation only')
+    const docs=await compare(watch,'documentation change',commit('documentation'),'unchanged',0,4)
+    assert.deepEqual(docs,first)
+    assert.equal((await watch.ready(latest.sha)).stats.cache.state,'reused')
+
+    write('Assets/Leaf/Consumer.cs','public class Consumer { public int Use() => ((IWorker)new Worker()).Run() + SharedValue.Bonus(); }')
+    const leaf=await compare(watch,'leaf code change',commit('leaf code'),'partial',1,3)
+    assert(leaf.diagnostics.some(group=>group.code==='CS0117'))
+
+    write('Assets/Independent/Unrelated.cs','public class Unrelated { public int Other() => 10; }')
+    const other=await compare(watch,'retain errors in unaffected assembly',commit('independent edit'),'partial',1,3)
+    assert.deepEqual(other.diagnostics,leaf.diagnostics)
+
+    write('Assets/Shared/Shared.cs',`
+public interface IWorker { int Run(); }
+public static class SharedValue {
+    public static int Number() => 43;
+    public static int Bonus() => 7;
+}
+`)
+    const shared=await compare(watch,'shared dependency change',commit('shared dependency'),'partial',3,1)
+    assert.equal(shared.diagnostics.length,0)
+    assert(shared.symbols.find(s=>s.name==='Bonus').usages.some(hit=>hit.file==='Assets/Leaf/Consumer.cs'))
+
+    git('mv','Assets/Feature/Worker.cs','Assets/Feature/MovedWorker.cs')
+    git('rm','Assets/Feature/Obsolete.cs')
+    write('Assets/Feature/AddedHelper.cs','public class AddedHelper { public int Value() => SharedValue.Bonus(); }')
+    const moved=await compare(watch,'rename, delete and add source files',commit('feature files'),'partial',2,2)
+    assert(moved.files.some(file=>file.path==='Assets/Feature/MovedWorker.cs'))
+    assert(moved.files.some(file=>file.path==='Assets/Feature/AddedHelper.cs'))
+    assert(!moved.files.some(file=>/\/(Worker|Obsolete)\.cs$/.test(file.path)))
+
+    write('Assets/Independent/Independent.asmdef',{name:'RenamedIndependent',autoReferenced:false})
+    const graph=await compare(watch,'asmdef change',commit('rename independent assembly'),'full',4,0)
+    assert.equal(graph.files.find(file=>file.path==='Assets/Independent/Unrelated.cs').assembly,'RenamedIndependent')
+  })
+
+  await withServer([],async server=>{
+    const status=await server.ready(latest.sha)
+    assert.equal(status.stats.cache.state,'hit')
+    assert.equal(status.stats.incremental.mode,'hit')
+    assert.equal(status.stats.incremental.rebuilt,0)
+    assert(Number.isInteger(status.stats.incremental.reused))
+    assert.deepEqual(await capture(server,status),latest.snapshot)
+  })
+  write('Assets/Leaf/Consumer.cs','public class Consumer { public int Use() => SharedValue.Number(); }')
+  const restart=commit('edit while server stopped')
+  await withServer([],async server=>{
+    await compare(server,'incremental from disk',restart,'partial',1,3)
+  })
+  console.log('PASS incremental snapshots match fresh indexes and survive a cache restart')
+}finally{
+  rmSync(workspace,{recursive:true,force:true})
+}

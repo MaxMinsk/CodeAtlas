@@ -1,0 +1,265 @@
+using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+// The Git tree owns both the assembly boundaries and the project-to-project references.
+// An optional Editor profile supplies external metadata only.
+sealed class UnityGraph
+{
+    private sealed record Definition(string Name, string[]? References, bool AutoReferenced = true, string[]? IncludePlatforms = null);
+    private sealed record Redirect(string Reference);
+    private sealed class Unit(string name, string? path)
+    {
+        public string Name => name;
+        public string? Path => path;
+        public HashSet<string> Dependencies { get; } = [];
+        public HashSet<string> External { get; } = [];
+        public int Files;
+        public CSharpParseOptions Parse = null!;
+    }
+
+    private readonly Dictionary<string,Unit> units = new(StringComparer.Ordinal);
+    private readonly Dictionary<string,string?> folders = new(StringComparer.Ordinal);
+    private readonly HashSet<string> assets = new(StringComparer.Ordinal) { "Assets/" };
+    private readonly List<string> warnings = [];
+    private readonly UnityReferences? profile;
+    private readonly List<Unit> compilationOrder = [];
+    private int textOnly;
+    public bool HasCycles { get; private set; }
+    public string? ProfileKey => profile?.Key;
+    public void ExportReferences(string path) =>
+        (profile ?? throw new InvalidOperationException("Exporting Unity references requires --unity-refs.")).Export(path);
+    private static string Folder(string path) => path[..(path.LastIndexOf('/')+1)];
+    private const string Runtime = "Assembly-CSharp", Editor = "Assembly-CSharp-Editor";
+    private const string VersionFile = "ProjectSettings/ProjectVersion.txt";
+
+    public UnityGraph(GitSource git, string sha, Options options)
+    {
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web) { AllowTrailingCommas = true, ReadCommentHandling = JsonCommentHandling.Skip };
+        var ids = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        var definitions = new Dictionary<string,Definition>();
+        var redirects = new Dictionary<string,string>();
+        bool Select(string p) => p.EndsWith(".asmdef",StringComparison.OrdinalIgnoreCase)
+            || p.EndsWith(".asmref",StringComparison.OrdinalIgnoreCase)
+            || p.EndsWith(".asmdef.meta",StringComparison.OrdinalIgnoreCase)
+            || p.EndsWith(VersionFile,StringComparison.Ordinal);
+        foreach (var (path,code) in git.Sources(sha,Select,1024))
+        {
+            if (code == null) throw new InvalidDataException($"Cannot read Unity configuration in {path}");
+            try
+            {
+                if (path.EndsWith(VersionFile,StringComparison.Ordinal))
+                    assets.Add(path[..^VersionFile.Length]+"Assets/");
+                else if (path.EndsWith(".meta",StringComparison.OrdinalIgnoreCase))
+                {
+                    var guid = code.Split('\n').FirstOrDefault(l=>l.StartsWith("guid:",StringComparison.Ordinal))?[5..].Trim();
+                    if (!string.IsNullOrEmpty(guid)) ids.Add(guid,path[..^5]);
+                }
+                else if (path.EndsWith(".asmref",StringComparison.OrdinalIgnoreCase))
+                {
+                    var redirect = JsonSerializer.Deserialize<Redirect>(code,json);
+                    ArgumentException.ThrowIfNullOrWhiteSpace(redirect?.Reference);
+                    redirects.Add(path,redirect.Reference);
+                }
+                else
+                {
+                    var def = JsonSerializer.Deserialize<Definition>(code,json);
+                    ArgumentException.ThrowIfNullOrWhiteSpace(def?.Name);
+                    definitions.Add(path,def);
+                    units.Add(def.Name,new Unit(def.Name,path));
+                    folders.Add(Folder(path),def.Name);
+                }
+            }
+            catch (Exception e) when (e is ArgumentException or JsonException)
+            {
+                throw new InvalidDataException($"Invalid or duplicate Unity configuration at {path}: {e.Message}");
+            }
+        }
+
+        string? Resolve(string key)
+        {
+            if (key.StartsWith("GUID:",StringComparison.OrdinalIgnoreCase))
+                return ids.TryGetValue(key[5..],out var path) ? definitions.GetValueOrDefault(path)?.Name : null;
+            return units.ContainsKey(key) ? key : null;
+        }
+        foreach (var (path,reference) in redirects)
+        {
+            var name = Resolve(reference);
+            if (name == null) warnings.Add($"{path} → {reference} (unresolved)");
+            if (!folders.TryAdd(Folder(path),name)) throw new InvalidDataException($"Multiple assembly boundaries at {path}");
+        }
+        var runtime = new Unit(Runtime,null);
+        var editor = new Unit(Editor,null);
+        foreach (var def in definitions.Values)
+        {
+            var unit = units[def.Name];
+            foreach (var key in def.References ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(key)) continue;
+                if (Resolve(key) is {} target) unit.Dependencies.Add(target);
+                else unit.External.Add(key);
+            }
+            if (def.AutoReferenced)
+            {
+                if (def.IncludePlatforms is not ["Editor"]) runtime.Dependencies.Add(def.Name);
+                editor.Dependencies.Add(def.Name);
+            }
+        }
+        editor.Dependencies.Add(Runtime);
+        units.Add(Runtime,runtime);
+        units.Add(Editor,editor);
+        if (options.UnityRefs != null)
+            profile = new UnityReferences(options.UnityRefs,units.Keys,warnings);
+        foreach (var u in units.Values)
+        {
+            IEnumerable<string> defines = profile?.Defines(u.Name) ?? ["UNITY_EDITOR","UNITY_INCLUDE_TESTS"];
+            u.Parse = new CSharpParseOptions(preprocessorSymbols:defines.Concat(options.Defines).Distinct());
+        }
+    }
+
+    public string? Owner(string file)
+    {
+        for (string folder=Folder(file); ; folder=Folder(folder[..^1]))
+        {
+            if (folders.TryGetValue(folder,out var name)) return name;
+            if (assets.Contains(folder))
+                return file[folder.Length..].Split('/').Contains("Editor") ? Editor : Runtime;
+            if (folder.Length == 0) return null;
+        }
+    }
+
+    public CSharpParseOptions? ParseOptions(string file) => Owner(file) is {} name ? units[name].Parse : null;
+
+    public void CountFiles(IEnumerable<string> files)
+    {
+        foreach (var file in files)
+            if (Owner(file) is {} name) units[name].Files++;
+            else textOnly++;
+        OrderCompilations();
+        foreach (var unit in Active)
+        {
+            if (profile != null && !profile.Has(unit.Name))
+                warnings.Add($"{unit.Name} uses fallback Editor settings.");
+            foreach (var dep in unit.Dependencies)
+                if (units[dep].Files==0 && dep != Runtime)
+                    warnings.Add($"{unit.Name} → {dep} (no indexed sources)");
+        }
+    }
+
+    private void OrderCompilations()
+    {
+        // Both fresh indexes and cache hits count files before reporting the graph.
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var visiting = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<(Unit Unit, string[] Dependencies, int Index)>();
+        void Enter(Unit unit)
+        {
+            visited.Add(unit.Name);
+            visiting.Add(unit.Name);
+            pending.Push((unit, unit.Dependencies.Where(dep=>units[dep].Files>0).Order(StringComparer.Ordinal).ToArray(), 0));
+        }
+
+        foreach (var root in Active.OrderBy(unit=>unit.Name,StringComparer.Ordinal))
+        {
+            if (visited.Contains(root.Name)) continue;
+            Enter(root);
+            while (pending.TryPop(out var frame))
+            {
+                var (unit, dependencies, index) = frame;
+                if (index == dependencies.Length)
+                {
+                    visiting.Remove(unit.Name);
+                    compilationOrder.Add(unit);
+                    continue;
+                }
+
+                var dep = dependencies[index];
+                pending.Push((unit, dependencies, index+1));
+                if (visiting.Contains(dep))
+                {
+                    HasCycles=true;
+                    unit.Dependencies.Remove(dep);
+                    warnings.Add($"{unit.Name} → {dep} (assembly cycle, reference skipped)");
+                }
+                else if (!visited.Contains(dep))
+                    Enter(units[dep]);
+            }
+        }
+    }
+
+    private IEnumerable<Unit> Active => units.Values.Where(u=>u.Files>0);
+    public IEnumerable<string> AssemblyOrder => Active.Select(unit=>unit.Name);
+    public string[] ActiveNames => Active.Select(unit=>unit.Name).Order(StringComparer.Ordinal).ToArray();
+
+    public HashSet<string> Dependents(IEnumerable<string> roots)
+    {
+        var dependents = Active.SelectMany(unit=>unit.Dependencies
+            .Where(dep=>units[dep].Files>0)
+            .Select(dep=>(Dependency:dep, Dependent:unit.Name)))
+            .ToLookup(edge=>edge.Dependency, edge=>edge.Dependent, StringComparer.Ordinal);
+        return Closure(roots, name=>dependents[name]);
+    }
+
+    public HashSet<string> Dependencies(IEnumerable<string> roots) =>
+        Closure(roots, name=>units.TryGetValue(name,out var unit) && unit.Files>0
+            ? unit.Dependencies.Where(dep=>units[dep].Files>0)
+            : []);
+
+    private static HashSet<string> Closure(IEnumerable<string> roots, Func<string,IEnumerable<string>> neighbors)
+    {
+        var result = new HashSet<string>(roots,StringComparer.Ordinal);
+        var pending = new Stack<string>(result);
+        while (pending.TryPop(out var name))
+            foreach (var neighbor in neighbors(name))
+                if (result.Add(neighbor)) pending.Push(neighbor);
+        return result;
+    }
+
+    public bool UsesPack => profile?.IsPack == true;
+    public object Summary => new {
+        assemblies=Active.Count(), edges=Active.Sum(u=>u.Dependencies.Count(n=>units[n].Files>0)),
+        external=Active.SelectMany(u=>u.External).Distinct().Count(), textOnly,
+        editorRefs=profile!=null, warnings=warnings.Count
+    };
+    public object Details => new {
+        warnings,
+        assemblies=Active.OrderBy(u=>u.Name,StringComparer.Ordinal).Select(u=>new {
+            u.Name, u.Path, u.Files, references=u.Dependencies.Where(n=>units[n].Files>0).Order(StringComparer.Ordinal),
+            external=u.External.Order(StringComparer.Ordinal)
+        })
+    };
+
+    public IEnumerable<CSharpCompilation> Compile(List<SyntaxTree> trees, IEnumerable<string> standard, Options options,
+        CSharpCompilationOptions settings, HashSet<string>? required = null)
+    {
+        var sources = trees.ToLookup(t=>Owner(t.FilePath)!);
+        var built = new Dictionary<string,CSharpCompilation>();
+        var projectReferences = new Dictionary<string,MetadataReference>();
+        var metadata = new Dictionary<string,MetadataReference>();
+        MetadataReference Load(string path)
+        {
+            if (!metadata.TryGetValue(path,out var reference))
+                metadata[path] = reference = MetadataReference.CreateFromFile(path);
+            return reference;
+        }
+        foreach (var unit in compilationOrder)
+        {
+            if (required != null && !required.Contains(unit.Name)) continue;
+            var paths = profile?.Libraries(unit.Name,unit.External) ?? standard;
+            var refs = paths.Concat(options.Libraries).Distinct().Select(Load).ToList();
+            foreach (string dep in unit.Dependencies)
+            {
+                if (units[dep].Files==0) continue;
+                if (!projectReferences.TryGetValue(dep,out var reference))
+                    projectReferences[dep] = reference = built[dep].ToMetadataReference();
+                refs.Add(reference);
+            }
+            var compilation = CSharpCompilation.Create(unit.Name,sources[unit.Name],refs,settings);
+            // Bind each assembly after its dependencies so Roslyn's lazy reference binding stays shallow.
+            _ = compilation.Assembly;
+            built[unit.Name] = compilation;
+        }
+        return Active.Where(unit=>required == null || required.Contains(unit.Name))
+            .Select(unit=>built[unit.Name]).ToArray();
+    }
+}

@@ -22,8 +22,10 @@ record SymbolEntry(int Id, string Name, string Kind, string Signature, Hit Decla
 sealed partial class CodeIndex(string sha)
 {
     public string Sha => sha;
-    public Dictionary<string,SourceFile> Files { get; } = [];
-    public List<SymbolEntry> Symbols { get; } = [];
+    public UnityGraph? Unity { get; set; }
+    public IndexPreview? Preview { private get; set; }
+    public Dictionary<string,SourceFile> Files { get; private init; } = [];
+    public List<SymbolEntry> Symbols { get; private init; } = [];
     public Revision[] History { get; private set; } = [];
     public DateTimeOffset Indexed { get; private set; }
     public int LineCount { get; private set; }
@@ -32,18 +34,22 @@ sealed partial class CodeIndex(string sha)
     public ErrorGroup[] Diagnostics { get; private set; } = [];
     public double Seconds { get; private set; }
     public long References { get; private set; }
-    private readonly List<SourceFile> files = [];
+    private List<SourceFile> files { get; init; } = [];
+    private Dictionary<string,ErrorGroup[]> assemblyErrors { get; init; } = [];
+    // An interface implementation can be inherited from a method in a different assembly.
+    private Dictionary<(int Symbol,int Edge),string> implementationOrigins { get; init; } = [];
     // Trigram postings point to files, not individual lines. Recheck candidates for exact matches.
-    private readonly Dictionary<long,List<int>> grams = [];
+    private Dictionary<long,List<int>> grams { get; init; } = [];
     private static long Key(string s, int i) => ((long)char.ToUpperInvariant(s[i]) << 32)
         | ((long)char.ToUpperInvariant(s[i+1]) << 16) | char.ToUpperInvariant(s[i+2]);
 
-    private void AddFile(SourceFile file)
+    private void AddFile(SourceFile file, bool addText = true)
     {
         int id = files.Count;
         files.Add(file);
         Files.Add(file.Path, file);
         LineCount += file.Lines.Length;
+        if (!addText) return;
         foreach (var row in file.Lines)
         for (int j=0; j+2<row.Length; j++)
         {
@@ -53,39 +59,52 @@ sealed partial class CodeIndex(string sha)
         }
     }
 
-    public static CodeIndex Build(GitSource git, string sha, Options options, Action<Stage> progress, ErrorSummary diagnostics)
+    public static CodeIndex Build(GitSource git, string sha, Options options, UnityGraph? unity, Action<Stage> progress, ErrorSummary diagnostics, IndexPreview? preview)
     {
         var time = System.Diagnostics.Stopwatch.StartNew();
-        var index = new CodeIndex(sha) { History = git.History(sha) };
+        var index = new CodeIndex(sha) { History = preview?.History ?? git.History(sha), Preview=preview };
         var trees = new List<SyntaxTree>();
         var parse = new CSharpParseOptions(preprocessorSymbols:options.Defines);
         int total = 0, read = 0;
-        foreach (var (file,code) in git.Sources(sha, options, n=>total=n))
+        var blobs=preview?.Blobs ?? git.Blobs(sha,options.Accepts);
+        total=blobs.Count;
+        foreach (var (file,code) in git.ReadBlobs(blobs,options.MaxKiB))
         {
             if (read % 25 == 0) progress(new(0,read,total,index.LineCount,0,0,index.Skipped));
             read++;
             if (code == null) { index.Skipped++; continue; }
             index.AddFile(new SourceFile(file,code.Split('\n')));
-            if (!options.TextOnly) trees.Add(CSharpSyntaxTree.ParseText(code, parse, path:file));
+            var settings = unity == null ? parse : unity.ParseOptions(file);
+            if (!options.TextOnly && settings != null) trees.Add(CSharpSyntaxTree.ParseText(code, settings, path:file));
         }
         if (index.Files.Count == 0)
             throw new InvalidOperationException($"No C# files in {sha[..7]} for the selected paths ({index.Skipped} skipped). Check --ref and --include.");
         if (!options.TextOnly)
         {
             progress(new(1,0,trees.Count,index.LineCount,0,0,index.Skipped));
-            var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
-                .Split(Path.PathSeparator).Where(p => Path.GetDirectoryName(p) == Path.GetDirectoryName(typeof(object).Assembly.Location))
-                .Concat(options.Libraries).Distinct().Select(p => MetadataReference.CreateFromFile(p));
-            var compilation = CSharpCompilation.Create("CodeAtlasSnapshot",trees,references,
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions:NullableContextOptions.Enable,
-                    allowUnsafe:true, concurrentBuild:false));
-            index.Bind(compilation,progress,diagnostics);
-            index.Diagnostics = diagnostics.Snapshot();
+            unity?.CountFiles(index.Files.Keys);
+            if (trees.Count == 0) throw new InvalidDataException("No Unity sources found under Assets, .asmdef or .asmref");
+            index.Analyze(trees,options,unity,progress,diagnostics);
         }
         index.Indexed = DateTimeOffset.UtcNow;
         index.Seconds = Math.Round(time.Elapsed.TotalSeconds,2);
         index.References = index.Symbols.Sum(s => (long)s.Usages.Count);
         return index;
+    }
+
+    private void Analyze(List<SyntaxTree> trees, Options options, UnityGraph? unity, Action<Stage> progress,
+        ErrorSummary diagnostics, Reuse? reuse = null)
+    {
+        var standard = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator).Where(p => Path.GetDirectoryName(p) == Path.GetDirectoryName(typeof(object).Assembly.Location));
+        var settings = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+            nullableContextOptions:NullableContextOptions.Enable,allowUnsafe:true,concurrentBuild:false);
+        var compilations = unity?.Compile(trees,standard,options,settings,reuse?.Required) ??
+            [CSharpCompilation.Create("CodeAtlasSnapshot",trees,
+                standard.Concat(options.Libraries).Distinct().Select(p=>MetadataReference.CreateFromFile(p)),settings)];
+        var active = compilations.Where(c=>reuse==null || reuse.Rebuild.Contains(c.AssemblyName!)).ToArray();
+        Bind(active,active.Sum(c=>c.SyntaxTrees.Length),progress,diagnostics,reuse);
+        Diagnostics = diagnostics.Snapshot();
     }
 
     private static string Kind(ISymbol? s) => s switch
@@ -95,7 +114,7 @@ sealed partial class CodeIndex(string sha)
         _ => s?.Kind.ToString() ?? ""
     };
 
-    private void Bind(CSharpCompilation compilation, Action<Stage> progress, ErrorSummary diagnostics)
+    private void Bind(CSharpCompilation[] compilations, int total, Action<Stage> progress, ErrorSummary diagnostics, Reuse? reuse)
     {
         var bySymbol = new Dictionary<ISymbol,SymbolEntry>(SymbolEqualityComparer.Default);
         var declarations = new Dictionary<(SyntaxTree,int),ISymbol>();
@@ -108,119 +127,166 @@ sealed partial class CodeIndex(string sha)
         }
         // Bind declarations across the entire project before recording any edges.
         int done = 0;
-        foreach (var tree in compilation.SyntaxTrees)
+        var active = compilations.ToDictionary(c=>c.AssemblyName!);
+        foreach (var name in reuse?.Graph.AssemblyOrder ?? active.Keys)
         {
-            var model = compilation.GetSemanticModel(tree);
-            if (done++ % 25 == 0) progress(new(1,done-1,Files.Count,LineCount,Symbols.Count,Errors,Skipped));
-            foreach (var node in tree.GetRoot().DescendantNodes())
+            if (!active.TryGetValue(name,out var compilation))
             {
-                if (node is not (BaseTypeDeclarationSyntax or BaseMethodDeclarationSyntax or PropertyDeclarationSyntax
-                or VariableDeclaratorSyntax or ParameterSyntax or LocalFunctionStatementSyntax)) continue;
-                var s = model.GetDeclaredSymbol(node);
-                if (s?.Locations.FirstOrDefault(l => l.SourceTree == tree && node.Span.Contains(l.SourceSpan)) is not {} loc) continue;
-                declarations[(tree,loc.SourceSpan.Start)] = s;
-                if (bySymbol.ContainsKey(s)) continue;
-                int id = Symbols.Count;
-                string name = Kind(s) == "Constructor" ? s.ContainingType.Name : s.Name;
-                string signature = s.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
-                var entry = new SymbolEntry(id,name,Kind(s),signature,At(loc,signature,Kind(s),id));
-                Symbols.Add(entry);
-                if (entry.Kind is not ("Parameter" or "Local")) Files[tree.FilePath].Members.Add(id);
-                bySymbol[s] = entry;
+                reuse!.RetainSymbols(name);
+                continue;
+            }
+            Declare(compilation);
+        }
+        reuse?.RestoreEdges();
+        void Declare(CSharpCompilation compilation)
+        {
+            foreach (var tree in compilation.SyntaxTrees)
+            {
+                var model = compilation.GetSemanticModel(tree);
+                if (done++ % 25 == 0) progress(new(1,done-1,total,LineCount,Symbols.Count,Errors,Skipped));
+                foreach (var node in tree.GetRoot().DescendantNodes())
+                {
+                    if (node is not (BaseTypeDeclarationSyntax or BaseMethodDeclarationSyntax or PropertyDeclarationSyntax
+                    or VariableDeclaratorSyntax or ParameterSyntax or LocalFunctionStatementSyntax)) continue;
+                    var s = model.GetDeclaredSymbol(node);
+                    if (s?.Locations.FirstOrDefault(l => l.SourceTree == tree && node.Span.Contains(l.SourceSpan)) is not {} loc) continue;
+                    declarations[(tree,loc.SourceSpan.Start)] = s;
+                    if (bySymbol.ContainsKey(s)) continue;
+                    int id = Symbols.Count;
+                    string name = Kind(s) == "Constructor" ? s.ContainingType.Name : s.Name;
+                    string signature = s.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                    var entry = new SymbolEntry(id,name,Kind(s),signature,At(loc,signature,Kind(s),id));
+                    Symbols.Add(entry);
+                    if (entry.Kind is not ("Parameter" or "Local")) Files[tree.FilePath].Members.Add(id);
+                    bySymbol[s] = entry;
+                }
             }
         }
         foreach (var pair in bySymbol)
         {
             if (pair.Key is not INamedTypeSymbol type) continue;
-            if (type.BaseType != null && bySymbol.TryGetValue(type.BaseType.OriginalDefinition, out var parent))
+            if (type.BaseType != null && Lookup(type.BaseType) is {} parent)
                 parent.Implementations.Add(pair.Value.Declaration);
             foreach (var contract in type.AllInterfaces)
             {
-                if (bySymbol.TryGetValue(contract.OriginalDefinition, out var definition))
+                if (Lookup(contract) is {} definition)
                     definition.Implementations.Add(pair.Value.Declaration);
                 foreach (var member in contract.GetMembers())
-                    if (bySymbol.TryGetValue(member.OriginalDefinition, out var m) && type.FindImplementationForInterfaceMember(member) is {} impl
-                        && bySymbol.TryGetValue(impl, out var target))
+                    if (Lookup(member) is {} m && type.FindImplementationForInterfaceMember(member) is {} impl
+                        && Lookup(impl) is {} target)
+                    {
+                        if (target.Declaration.File != pair.Value.Declaration.File)
+                            implementationOrigins[(m.Id,m.Implementations.Count)] = pair.Value.Declaration.File;
                         m.Implementations.Add(target.Declaration);
+                    }
             }
         }
 
         SymbolEntry? Lookup(ISymbol? s)
         {
             if (s is IMethodSymbol { ReducedFrom: {} method }) s = method;
-            return s == null ? null : bySymbol.GetValueOrDefault(s.OriginalDefinition);
+            if (s == null) return null;
+            s = s.OriginalDefinition;
+            if (bySymbol.TryGetValue(s,out var entry)) return entry;
+            // Roslyn may retarget a referenced symbol to the consuming assembly's framework.
+            if (s.Locations.FirstOrDefault() is { SourceTree: {} tree } loc &&
+                declarations.TryGetValue((tree,loc.SourceSpan.Start),out var original) &&
+                original.Kind == s.Kind && original.Name == s.Name) return bySymbol.GetValueOrDefault(original);
+            return reuse?.Lookup(s);
         }
         done = 0;
-        foreach (var tree in compilation.SyntaxTrees)
+        foreach (var name in reuse?.Graph.AssemblyOrder ?? active.Keys)
         {
-            if (done++ % 10 == 0) progress(new(2,done-1,Files.Count,LineCount,Symbols.Count,Errors,Skipped,References));
-            var model = compilation.GetSemanticModel(tree);
-            foreach (var diagnostic in model.GetDiagnostics())
+            if (!active.TryGetValue(name,out var compilation))
             {
-                if (diagnostic.Severity != DiagnosticSeverity.Error) continue;
-                diagnostics.Add(diagnostic,tree.FilePath);
-                if (++Errors <= 3) Console.WriteLine($"Roslyn: {diagnostic.Id} at {tree.FilePath}:{diagnostic.Location.GetLineSpan().StartLinePosition.Line+1}");
-            }
-            var file = Files[tree.FilePath];
-            var tokens = file.Lines.Select(_ => new List<Piece>()).ToArray();
-            var root = tree.GetRoot();
-            void Paint(TextSpan span, string style, int? id = null, bool decl = false)
-            {
-                var start = tree.GetLineSpan(span).StartLinePosition;
-                tokens[start.Line].Add(new(start.Character, Math.Min(span.Length,file.Lines[start.Line].Length-start.Character), style, id, decl));
-            }
-            foreach (var token in root.DescendantTokens())
-            {
-                if (!token.IsKind(SyntaxKind.IdentifierToken))
+                if (reuse!.Previous.assemblyErrors.TryGetValue(name,out var errors))
                 {
-                    if (token.IsKeyword()) Paint(token.Span, "kw");
-                    else if (token.IsKind(SyntaxKind.NumericLiteralToken)) Paint(token.Span, "num");
-                    else if (token.IsKind(SyntaxKind.StringLiteralToken)) Paint(token.Span, "str");
-                    continue;
+                    assemblyErrors[name]=errors;
+                    diagnostics.Merge(errors);
+                    Errors+=errors.Sum(g=>g.Count);
                 }
-                bool decl = declarations.TryGetValue((tree,token.SpanStart),out var s);
-                if (!decl && token.Parent is SimpleNameSyntax name)
-                    s = model.GetSymbolInfo(name).Symbol;
-                var entry = Lookup(s);
-                string style = token.Text == "var" ? "kw" : s switch
+                continue;
+            }
+            var local = new ErrorSummary();
+            RecordReferences(compilation,local);
+            if (local.Snapshot() is {Length:>0} groups) assemblyErrors[name]=groups;
+        }
+
+        void RecordReferences(CSharpCompilation compilation, ErrorSummary local)
+        {
+            foreach (var tree in compilation.SyntaxTrees)
+            {
+                if (done++ % 10 == 0) progress(new(2,done-1,total,LineCount,Symbols.Count,Errors,Skipped,References));
+                var model = compilation.GetSemanticModel(tree);
+                foreach (var diagnostic in model.GetDiagnostics())
                 {
-                    ITypeSymbol => "type", IMethodSymbol => "method", IFieldSymbol => "field",
-                    IEventSymbol or IPropertySymbol => "prop", IParameterSymbol => "param", _ => ""
-                };
-                Paint(token.Span,style,entry?.Id,decl);
-                if (decl || entry == null) continue;
-                var caller = model.GetEnclosingSymbol(token.SpanStart);
-                var owner = Lookup(caller);
-                var hit = At(token.GetLocation(), owner?.Signature ?? caller?.Name ?? "", entry.Kind,entry.Id);
-                entry.Usages.Add(hit);
-                References++;
-                if (s is IMethodSymbol && owner != null)
-                    owner.Calls.Add(hit with { Label = entry.Signature });
-            }
-            // "new T()" references both the type and the specific constructor overload.
-            foreach (var creation in root.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
-            {
-                var ctor = Lookup(model.GetSymbolInfo(creation).Symbol);
-                if (ctor == null) continue;
-                var owner = Lookup(model.GetEnclosingSymbol(creation.SpanStart));
-                var token = creation is ObjectCreationExpressionSyntax explicitNew
-                    ? explicitNew.Type.GetLastToken() : creation.NewKeyword;
-                var hit = At(token.GetLocation(), owner?.Signature ?? "", ctor.Kind, ctor.Id);
-                ctor.Usages.Add(hit);
-                References++;
-                owner?.Calls.Add(hit with { Label = ctor.Signature });
-                // Keep T clickable as a type. The "new" keyword links to the constructor.
-                var pos = creation.NewKeyword.GetLocation().GetLineSpan().StartLinePosition;
-                var pieces = tokens[pos.Line];
-                int at = pieces.FindIndex(t => t.Start == pos.Character);
-                if (at >= 0) pieces[at] = pieces[at] with { Id = ctor.Id };
-            }
-            foreach (var trivia in root.DescendantTrivia().Where(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia)))
-                Paint(trivia.Span,"comment");
-            for (int i=0; i<tokens.Length; i++)
-            {
-                tokens[i].Sort((a,b) => a.Start.CompareTo(b.Start));
-                file.Tokens[i] = tokens[i].ToArray();
+                    if (diagnostic.Severity != DiagnosticSeverity.Error) continue;
+                    diagnostics.Add(diagnostic,tree.FilePath);
+                    local.Add(diagnostic,tree.FilePath);
+                    if (++Errors <= 3) Console.WriteLine($"Roslyn: {diagnostic.Id} at {tree.FilePath}:{diagnostic.Location.GetLineSpan().StartLinePosition.Line+1}");
+                }
+                var file = Files[tree.FilePath];
+                var tokens = file.Lines.Select(_ => new List<Piece>()).ToArray();
+                var root = tree.GetRoot();
+                void Paint(TextSpan span, string style, int? id = null, bool decl = false)
+                {
+                    var start = tree.GetLineSpan(span).StartLinePosition;
+                    tokens[start.Line].Add(new(start.Character, Math.Min(span.Length,file.Lines[start.Line].Length-start.Character), style, id, decl));
+                }
+                foreach (var token in root.DescendantTokens())
+                {
+                    if (!token.IsKind(SyntaxKind.IdentifierToken))
+                    {
+                        if (token.IsKeyword()) Paint(token.Span, "kw");
+                        else if (token.IsKind(SyntaxKind.NumericLiteralToken)) Paint(token.Span, "num");
+                        else if (token.IsKind(SyntaxKind.StringLiteralToken)) Paint(token.Span, "str");
+                        continue;
+                    }
+                    bool decl = declarations.TryGetValue((tree,token.SpanStart),out var s);
+                    if (!decl && token.Parent is SimpleNameSyntax name)
+                        s = model.GetSymbolInfo(name).Symbol;
+                    var entry = Lookup(s);
+                    string style = token.Text == "var" ? "kw" : s switch
+                    {
+                        ITypeSymbol => "type", IMethodSymbol => "method", IFieldSymbol => "field",
+                        IEventSymbol or IPropertySymbol => "prop", IParameterSymbol => "param", _ => ""
+                    };
+                    Paint(token.Span,style,entry?.Id,decl);
+                    if (decl || entry == null) continue;
+                    var caller = model.GetEnclosingSymbol(token.SpanStart);
+                    var owner = Lookup(caller);
+                    var hit = At(token.GetLocation(), owner?.Signature ?? caller?.Name ?? "", entry.Kind,entry.Id);
+                    entry.Usages.Add(hit);
+                    References++;
+                    if (s is IMethodSymbol && owner != null)
+                        owner.Calls.Add(hit with { Label = entry.Signature });
+                }
+                // "new T()" references both the type and the specific constructor overload.
+                foreach (var creation in root.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
+                {
+                    var ctor = Lookup(model.GetSymbolInfo(creation).Symbol);
+                    if (ctor == null) continue;
+                    var owner = Lookup(model.GetEnclosingSymbol(creation.SpanStart));
+                    var token = creation is ObjectCreationExpressionSyntax explicitNew
+                        ? explicitNew.Type.GetLastToken() : creation.NewKeyword;
+                    var hit = At(token.GetLocation(), owner?.Signature ?? "", ctor.Kind, ctor.Id);
+                    ctor.Usages.Add(hit);
+                    References++;
+                    owner?.Calls.Add(hit with { Label = ctor.Signature });
+                    // Keep T clickable as a type. The "new" keyword links to the constructor.
+                    var pos = creation.NewKeyword.GetLocation().GetLineSpan().StartLinePosition;
+                    var pieces = tokens[pos.Line];
+                    int at = pieces.FindIndex(t => t.Start == pos.Character);
+                    if (at >= 0) pieces[at] = pieces[at] with { Id = ctor.Id };
+                }
+                foreach (var trivia in root.DescendantTrivia().Where(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia)))
+                    Paint(trivia.Span,"comment");
+                for (int i=0; i<tokens.Length; i++)
+                {
+                    tokens[i].Sort((a,b) => a.Start.CompareTo(b.Start));
+                    file.Tokens[i] = tokens[i].ToArray();
+                }
+                Preview?.Complete(file);
             }
         }
     }

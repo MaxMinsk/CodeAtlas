@@ -6,6 +6,9 @@ sealed class Options
     public string? Ref { get; set; }
     public bool Demo => Repository == null;
     public bool TextOnly { get; private set; }
+    public bool Unity { get; private set; }
+    public string? UnityRefs { get; private set; }
+    public string? ExportUnityRefs { get; private set; }
     public bool Benchmark { get; private set; }
     public bool NoCache { get; private set; }
     public string? CacheDir { get; private set; }
@@ -26,6 +29,10 @@ sealed class Options
           --exclude Packages   exclude path (repeatable)
           --define A,B         additional C# preprocessor symbols
           --dll /path/to.dll   read assembly metadata for Roslyn (repeatable)
+          --unity              build assembly graph from Git, no Editor required
+          --unity-refs DIR     read DLLs and defines from a local Unity project or a reference pack
+          --export-unity-refs DIR
+                               save a portable reference pack from --unity-refs and exit
           --max-kib 1024       skip larger blobs
           --text-only          only file and text search, no semantic graph
           --watch 60           poll local ref in seconds (default: off outside demo)
@@ -72,6 +79,9 @@ sealed class Options
                     if (!File.Exists(dll)) throw new ArgumentException("Missing assembly: "+dll);
                     o.Libraries.Add(dll);
                     break;
+                case "--unity": o.Unity = true; break;
+                case "--unity-refs": o.Unity = true; o.UnityRefs = Path.GetFullPath(Value(),root); break;
+                case "--export-unity-refs": o.ExportUnityRefs = Path.GetFullPath(Value(),root); break;
                 case "--watch": o.Watch = Number(0,86400); break;
                 case "--max-kib": o.MaxKiB = Number(1,65536); break;
                 case "--port": o.Port = Number(1024,65535); break;
@@ -82,6 +92,9 @@ sealed class Options
                 default: throw new ArgumentException("Unknown option: "+arg);
             }
         }
+        if (o.ExportUnityRefs != null && (o.UnityRefs == null || o.Benchmark || o.Watch != 0))
+            throw new ArgumentException("--export-unity-refs requires --unity-refs and runs separately from --watch or --benchmark");
+        if (o.Unity && (o.Demo || o.TextOnly)) throw new ArgumentException("Unity analysis requires --repo and is incompatible with --text-only");
         if (o.Demo && o.Ref != null) throw new ArgumentException("--ref requires --repo");
         if (o.Demo && !args.Contains("--watch")) o.Watch = 15;
         return o;

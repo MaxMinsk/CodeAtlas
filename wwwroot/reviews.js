@@ -20,7 +20,14 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
   let generation=0,detailId=0,fileId=0,lastHash='',timer,refreshTimer,obsolete=false,loadingList=false
   const authors=new Set(),commitAuthors=new Set()
   let commitAuthor="",commitQuery="",fileQuery=""
-  let viewed=new Set()
+  let viewed=new Set(),anchor
+  function notesKey(){return 'atlas.demoNotes.'+rowKey(selected)+'.'+details.headSha}
+  function demoNotes(){
+    try{
+      const notes=JSON.parse(sessionStorage.getItem(notesKey())||'[]')
+      return Array.isArray(notes)?notes.filter(n=>n&&typeof n.body==='string'&&typeof n.path==='string'):[]
+    }catch{return []}
+  }
   function viewKey(){return 'atlas.review.'+rowKey(selected)}
   function readViewed(){
     viewed=new Set()
@@ -53,7 +60,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
     find('.rd-input')?.focus()
     const notice=find('.rv-notice')
     notice.hidden=false
-    notice.textContent='Publish or cancel your draft before leaving this diff.'
+    notice.textContent=selected?.source==='demo'?'Save or cancel your demo comment first.':'Publish or cancel your draft before leaving this diff.'
     return false
   }
   function close(){
@@ -90,6 +97,11 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
     }else params.set('commit',selected.sha)
     const current=details?.files[focused]
     if(current)params.set('diff',current.path)
+    if(anchor){
+      params.set('diffLine',anchor.line)
+      params.set('diffSide',anchor.side)
+      if(details.headSha)params.set('diffHead',details.headSha)
+    }
     history.replaceState(null,'','#'+params)
   }
   function localRevision(){
@@ -272,15 +284,15 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
           {number:initial.number,repo:initial.repo,source:initial.source||'github'}
       }
       if(initial?.preferred)preferred=initial.preferred
-      if(choice||(!mobile()&&rows.length))await choose(choice||rows[0])
+      if(choice||(!mobile()&&rows.length))await choose(choice||rows[0],initial?.anchor)
     }catch(error){
       if(serial===generation&&!quiet)queue.innerHTML=note(error.message)+control('refresh','Retry')
     }finally{if(serial===generation)loadingList=false}
   }
-  async function choose(row){
+  async function choose(row,requested){
     if(!row||!proceed())return
     const id=++detailId
-    fileId++;selected=row;details=null;focused=-1
+    fileId++;selected=row;details=null;focused=-1;anchor=null
     root.classList.add('rv-chosen')
     const work=find('.rv-work')
     if(!obsolete)find('.rv-notice').hidden=true
@@ -290,6 +302,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
       const data=row.number?await request('pull',{repo:row.repo,number:row.number,source:row.source}):await request('commit',{id:row.sha})
       if(id!==detailId)return
       details=data
+      if(row.source==='demo')data.comments=demoNotes()
       fileQuery=''
       readViewed()
       if(!row.number)selected={...row,sha:data.sha}
@@ -310,6 +323,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
         '<h2>'+esc(title)+'</h2><div class="rv-branch">'+context+'</div>'+
         (description?'<details><summary>Description</summary><div>'+esc(description)+'</div></details>':'')+
         (data.truncated?'<small class="rv-warn">Some files or patches are incomplete.</small>':'')+
+        (row.source==='demo'?'<div class="rv-demo">Demo · Use + on a line to try comments in this tab only.'+control('clear-notes','Clear demo comments')+'</div>':'')+
         (p&&row.source==='github'&&!data.canComment?'<small class="rv-warn">Read-only review · Sign in with GitHub to comment on unlocked PRs.</small>':'')+
         '</div><div class="rv-filesbar">'+control('toggle-files','<span>'+files.length+(files.length===1?' file':' files')+'</span>','list-tree')+
         '<span class="rv-green">+'+sum('additions')+'</span><span class="rv-red">−'+sum('deletions')+'</span>'+
@@ -334,8 +348,14 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
       let chosen=files.findIndex(f=>f.path===(preferred||path)||f.previousPath&&(f.previousPath===(preferred||path)))
       if(chosen<0)chosen=files.findIndex(f=>f.path.endsWith('.cs')&&!viewed.has(f.path))
       if(chosen<0)chosen=files.findIndex(f=>!viewed.has(f.path))
+      const matching=files[chosen]?.path===preferred&&(!requested?.head||requested.head===data.headSha)
+      if(requested&&!matching){
+        const notice=find('.rv-notice')
+        notice.hidden=false
+        notice.textContent='The linked diff has changed. Showing the current revision without a line selection.'
+      }
       preferred=''
-      if(files.length)await showFile(Math.max(0,chosen))
+      if(files.length)await showFile(Math.max(0,chosen),matching?requested:null)
       else{
         find('.rv-main').classList.add('rv-collapsed')
         find('.rv-diff').innerHTML=note(data.truncated?description||'Files unavailable.':'No files changed.')
@@ -357,6 +377,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
         '</span><div><strong>'+esc(label)+'</strong><small>'+esc(f.path.slice(0,-label.length))+'</small></div>'+
         (counts.has(f.path)?'<b>'+counts.get(f.path)+'</b>':'')+'</button>'
     }).join('')||note('No matching files.')
+    const clear=find('[data-rv="clear-notes"]')
+    if(clear)clear.hidden=!details.comments.length
     markFile()
   }
   function markFile(){
@@ -371,13 +393,13 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
       toggle.setAttribute('aria-pressed',checked)
       toggle.textContent=(checked?'✓ ':'')+'Viewed '+viewed.size+'/'+details.files.length
       toggle.title='Mark file as viewed in this browser (V)'
-      find('[data-rv="unread"]').disabled=viewed.size===details.files.length
+      find('[data-rv="unread"]').disabled=!details.files.some((f,i)=>i!==focused&&!viewed.has(f.path))
     }
     find('[data-rv="prev"]').disabled=focused<=0
     find('[data-rv="next"]').disabled=focused<0||focused>=details.files.length-1
     find('.rv-counter').textContent=focused<0?'':(focused+1)+' / '+details.files.length
   }
-  async function showFile(i){
+  async function showFile(i,position){
     if(!details?.files[i]||!proceed())return
     if(fileQuery&&!details.files[i].path.toLowerCase().includes(fileQuery)){
       find('#rv-findfile').value=fileQuery=''
@@ -386,6 +408,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
     const seq=++fileId
     const row=selected, data=details
     const dest=find('.rv-diff')
+    anchor=null
     focused=i;markFile();setLink()
     find('[data-rvfile="'+i+'"]')?.scrollIntoView({block:'nearest'})
     if(innerWidth<1080)find('.rv-main').classList.remove('rv-expanded')
@@ -408,12 +431,24 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
         if(!obsolete)openFile({file:path,line})
       }:null
       const onComment=async input=>{
-        const c=await request('pull/comment',{repo:row.repo,number:row.number},{...input,head:data.headSha})
+        let c
+        if(row.source==='demo'){
+          c={...input,author:'You · Demo',date:new Date().toISOString()}
+          try{sessionStorage.setItem(notesKey(),JSON.stringify([...data.comments,c]))}
+          catch{throw Error('This tab could not store demo comments. Check browser storage.')}
+        }else c=await request('pull/comment',{repo:row.repo,number:row.number},{...input,head:data.headSha})
         data.comments.push(c)
         if(seq===fileId){renderFiles();if(!obsolete)find('.rv-notice').hidden=true}
         return c
       }
-      renderDiff(dest,{file,comments:data.comments||[],canComment:data.canComment,onOpen,onComment})
+      const demo=row.source==='demo'
+      function onSelect(line,side){
+        if(seq!==fileId)return
+        anchor={line,side,head:data.headSha}
+        setLink()
+      }
+      renderDiff(dest,{file,comments:data.comments||[],canComment:demo||data.canComment,onOpen,onComment,
+        demo,onSelect,focusLine:position?.line,focusSide:position?.side})
     }catch(error){
       if(seq===fileId)dest.innerHTML=note(error.message)+control('retry-file','Retry')
     }
@@ -445,8 +480,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
   }
   async function fromLink(hash){
     const pr=Number(hash.get('pr')),preferred=hash.get('diff')
-    if(Number.isInteger(pr)&&pr>0)await open('pulls',{number:pr,repo:hash.get('repo'),source:hash.get('source'),preferred})
-    else if(hash.get('commit'))await open('commits',{id:hash.get('commit'),preferred})
+    const line=Number(hash.get('diffLine')),side=hash.get('diffSide')
+    const anchor=Number.isSafeInteger(line)&&line>0&&['LEFT','RIGHT'].includes(side)?{line,side,head:hash.get('diffHead')}:null
+    if(Number.isInteger(pr)&&pr>0)await open('pulls',{number:pr,repo:hash.get('repo'),source:hash.get('source'),preferred,anchor})
+    else if(hash.get('commit'))await open('commits',{id:hash.get('commit'),preferred,anchor})
   }
   root.addEventListener('click',async event=>{
     const b=event.target.closest('button')
@@ -457,6 +494,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
     if(!action)return
     if(action==='copy'){
       try{await navigator.clipboard.writeText(location.href);b.textContent='Copied'}catch{b.textContent='Copy failed'}
+      setTimeout(()=>{if(b.isConnected)b.innerHTML=icon('link')+'Copy link'},1500)
       return
     }
     if(!proceed())return
@@ -476,13 +514,21 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
         return load()
       case 'more':if(!loadingList)return load({append:true});break
       case 'refresh':
-        return config?load({refresh:true,initial:{...selected,id:selected?.sha,preferred:details?.files[focused]?.path}}):open(view)
+        return config?load({refresh:true,initial:{...selected,id:selected?.sha,preferred:details?.files[focused]?.path,anchor}}):open(view)
       case 'retry':return choose(selected)
       case 'retry-file':return showFile(focused)
       case 'browse':return browse()
+      case 'clear-notes':
+        if(selected?.source==='demo'){
+          sessionStorage.removeItem(notesKey())
+          details.comments=[]
+          renderFiles()
+          return showFile(focused,anchor)
+        }
+        return
       case 'viewed':return toggleViewed()
       case 'unread':
-        for(let k=1;k<=details.files.length;k++){
+        for(let k=1;k<details.files.length;k++){
           const i=(focused+k)%details.files.length
           if(!viewed.has(details.files[i].path))return showFile(i)
         }

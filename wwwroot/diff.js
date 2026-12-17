@@ -103,7 +103,7 @@ function displayComment(comment) {
   return card
 }
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onOpen, focusLine, focusSide }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onOpen, focusLine, focusSide, onSelect, demo = false }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -158,6 +158,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     if (selected) displayRow(selected.row, selected.side).classList.remove('rd-selected')
     selected = { row, side }
     displayRow(row, side).classList.add('rd-selected')
+    onSelect?.(side === 'LEFT' ? row.left : row.right, side)
     openLine = row.right
     if (open) open.disabled = side === 'LEFT' || openLine == null
   }
@@ -190,10 +191,11 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const error = element('div', 'rd-error')
     error.setAttribute('role', 'alert')
     const actions = element('div', 'rd-composer-actions')
-    const hint = element('span', 'rd-submit-hint', 'Ctrl+Enter to publish')
+    const hint = element('span', 'rd-submit-hint', demo ? 'Demo · Saved in this tab only' : 'Ctrl+Enter to publish')
     hint.setAttribute('role', 'status')
     const cancel = button('Cancel', 'rd-cancel')
-    const publish = element('button', 'rd-publish', 'Publish to GitHub')
+    const submitLabel = demo ? 'Save demo comment' : 'Publish to GitHub'
+    const publish = element('button', 'rd-publish', submitLabel)
     publish.type = 'submit'
     publish.disabled = true
     actions.append(hint, cancel, publish)
@@ -221,7 +223,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       draft.pending = true
       input.disabled = publish.disabled = cancel.disabled = true
       form.focus({ preventScroll: true })
-      publish.textContent = 'Publishing…'
+      publish.textContent = demo ? 'Saving…' : 'Publishing…'
       error.textContent = ''
       try {
         const result = await onComment({ path: file.path, line, side, body })
@@ -233,10 +235,10 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
         closeComposer(true)
       } catch (failure) {
         if (root.firstChild !== panel) return
-        error.textContent = failure?.message || 'Could not publish the comment.'
+        error.textContent = failure?.message || 'Could not save the comment.'
         draft.pending = false
         input.disabled = publish.disabled = cancel.disabled = false
-        publish.textContent = 'Publish to GitHub'
+        publish.textContent = submitLabel
         input.focus()
       }
     })
@@ -409,7 +411,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     select(focused, side)
     requestAnimationFrame(() => {
       if (root.firstChild === panel) {
-        scroller.scrollTop += focused.node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3
+        scroller.scrollTop += displayRow(focused, side).getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3
       }
     })
   }

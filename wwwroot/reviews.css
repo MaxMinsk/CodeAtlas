@@ -68,6 +68,9 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .rv-summary-top [data-rv=back],.rv-work>[data-rv=back]{display:none}
 .rv-summary h2{font-size:clamp(16px,1.3vw,21px);font-weight:550;line-height:1.4;overflow-wrap:anywhere;margin:8px 0;color:#f0f2f5}
 .rv-branch{color:#adb5c2;font:12px/1.5 var(--mono);overflow-wrap:anywhere}
+.rv-demo{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#a5bddf;font-size:12px;margin-top:6px}
+.rv-demo button{color:#b3c9ed;font-size:12px}
+.rv-demo button[hidden]{display:none}
 .rv-summary details{margin-top:9px;color:#b0b6c4}
 .rv-summary summary{cursor:pointer;color:#a2bce6;font-size:12px;user-select:none}
 .rv-summary details div{white-space:pre-wrap;line-height:1.55;overflow-wrap:anywhere;margin-top:8px}
@@ -92,6 +95,8 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .rv-files .rv-read strong{color:#a8b8b2}
 .rv-files .rv-read .rv-mark{font-size:0}
 .rv-files .rv-read .rv-mark:after{content:'✓';font-size:13px;color:#8fd2a7}
+.rv-filesbar [data-rv=viewed]{border:1px solid #494d55;font-size:12px}
+.rv-filesbar [data-rv=viewed][aria-pressed=false]:before{content:'';width:11px;height:11px;border:1px solid #888f9a;border-radius:3px}
 .rv-filesbar [data-rv=viewed][aria-pressed=true]{color:#a1deb4;background:#264439}
 .rv-filesbar [data-rv=unread]{color:#98baf3}
 .rv-filesbar button:disabled{opacity:.5;cursor:default}

@@ -7,6 +7,7 @@ sealed class ReviewHub
     private readonly GitPulls? refs;
     private readonly bool demo;
     private readonly bool offline;
+    private readonly Options options;
     private long gitUntil;
     private const string DemoRepo="Demo/Starfall";
 
@@ -30,6 +31,7 @@ sealed class ReviewHub
 
     public ReviewHub(GitSource git,Options options)
     {
+        this.options=options;
         demo=options.Demo;
         offline=options.Offline;
         string login="";
@@ -59,7 +61,7 @@ sealed class ReviewHub
         throw new ReviewException(404,"This repository is not available through local Git.");
 
     private object Configuration() => new {
-        offline, origin, demo, repositories=(demo ? new[]{DemoRepo} : []).Concat(accounts.Repositories).ToArray()
+        offline, origin, demo, smartDiff=true, repositories=(demo ? new[]{DemoRepo} : []).Concat(accounts.Repositories).ToArray()
     };
 
     private async Task<object> List(string sha,string repository,string state,string? author,string? q,
@@ -94,7 +96,8 @@ sealed class ReviewHub
         return new { repository, source=demo?"demo":"git",auth="read-only",list=local,limited=refs?.Limited==true };
     }
 
-    public void Map(WebApplication app,GitSource git,Func<string,bool> available,string serverId,ReviewIndex revisions,Action accountReport)
+    public void Map(WebApplication app,GitSource git,Func<string,bool> available,string serverId,ReviewIndex revisions,
+        Func<string,UnityGraph?> graph,Action accountReport)
     {
         Branches.Map(app,git,available);
         string Snapshot(string sha)
@@ -150,6 +153,30 @@ sealed class ReviewHub
             if (source!=(demo?"demo":"git")) throw new ReviewException(400,"Invalid pull request source.");
             return null;
         }
+        var comparisons=new ReviewAnalysis(options);
+        var sources=new ReviewSources();
+        app.MapGet("/api/review/compare",(string sha,string path,string? id,int? number,string? head,
+            string? repo,string? source,string? accountId,CancellationToken token)=>Execute(async ()=>{
+                Snapshot(sha);
+                GithubReviews? github=null;
+                GitPulls? local=null;
+                bool isOrigin=true;
+                if (number is {} n)
+                {
+                    if (repo==null || head==null || source==null) throw new ReviewException(400,"Select a pull request.");
+                    isOrigin=Local(repo);
+                    github=CommitSource(sha,repo,source,n,head,id);
+                    if (github==null) local=LocalProvider(repo);
+                    else if (accountId!=null && github.AccountId!=accountId)
+                        throw new ReviewException(409,"The review account changed. Refresh the review.");
+                }
+                else if (id==null) throw new ReviewException(400,"Select a commit.");
+                var pair=await sources.Read(git,sha,path,id,number,head,local,github,isOrigin,options.MaxKiB,token);
+                var result=comparisons.Analyze(pair,isOrigin?graph(pair.AfterSha)??graph(sha):null,token);
+                if (github!=null && github!=accounts.Github(repo!))
+                    throw new ReviewException(409,"The review account changed. Refresh the review.");
+                return result;
+            },token));
         app.MapGet("/api/pull/commits",(string sha,string repo,string source,int number,string head,int? page,CancellationToken token)=>
             Execute(async ()=>{
                 if (page<1) throw new ReviewException(400,"Invalid commit page.");

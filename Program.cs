@@ -266,6 +266,7 @@ app.MapGet("/api/search", async (string q, string scope, string sha,Cancellation
 });
 
 reviews.Map(app,git,sha=>ForSha(sha)?.Sha==sha,serverId,revisions,
+    sha=>ForSha(sha)?.Current?.Unity,
     ()=>diagnostics.Record(DiagnosticReport.EventKind.AccountsChecked));
 
 async Task Watch(CancellationToken token)

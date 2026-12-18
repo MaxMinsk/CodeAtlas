@@ -333,6 +333,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       '<button type="button" popovertarget="rv-shortcuts" title="Review shortcuts" aria-label="Review shortcuts">'+icon('keyboard')+'</button>'+
       '<div id="rv-shortcuts" popover><strong>Review shortcuts</strong>'+
       '<div>Next file <kbd>J</kbd></div><div>Previous file <kbd>K</kbd></div>'+
+      '<div>Next change <kbd>F7</kbd></div><div>Previous change <kbd>Shift F7</kbd></div>'+
       (view==='pulls'?'<div>Toggle viewed <kbd>V</kbd></div><p>Viewed marks are saved in this browser and reset when the PR head SHA changes.</p>':'')+
       '</div>'+control('refresh','<span>Refresh</span>','refresh-cw')+
       '<button data-rv="close" title="Close (Esc)" aria-label="Close review">'+icon('x')+'</button></div>'+
@@ -848,6 +849,9 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   function markFile(){
     markDrafts()
+    find('.rv-filelist .sd-tree')?.remove()
+    const currentFile=find('[data-rvfile="'+focused+'"]')
+    if(diffView?.tree && currentFile)currentFile.parentElement.after(diffView.tree)
     for(const el of many('[data-rvfile]')){
       el.classList.toggle('rv-current',+el.dataset.rvfile===focused)
       const read=viewed.has(details.files[+el.dataset.rvfile].path)
@@ -980,7 +984,26 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         'This patch is incomplete. Open the PR on GitHub to start a new line comment.'
       const draftStore=(github||demo)&&blockedAccount!==data?githubDrafts({...draftScope,path}):null
       const saved=row.number&&!position&&!focusDraft?positions.get(positionKey(),path):null
-      diffView=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,
+      const accountId=data.accountId??row.accountId
+      const compareParams=row.number?{...pullParams(row,data.pullHead||data.headSha),path,
+        ...(data.pullHead?{id:data.sha}:{}),...(accountId?{accountId}:{})}:{id:data.sha,path}
+      const comparison=config.smartDiff?{
+        path,sha:data.headSha||data.sha,current,
+        load:()=>request('review/compare',compareParams,null,signal),
+        onTree:create=>{
+          if(!current())return
+          diffView.tree=create()
+          diffView.tree.addEventListener('click',event=>{
+            if(filesOverlay.matches&&event.target.closest('.sd-entry')){
+              find('.rv-main').classList.remove('rv-expanded')
+              syncTree()
+            }
+          })
+          const entry=find('[data-rvfile="'+i+'"]')
+          if(entry)entry.parentElement.after(diffView.tree)
+        }
+      }:null
+      diffView=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,comparison,
         locations:commentLocations(),githubLink,viewMode:diffPreferences(rowKey(row)),folds:saved?.folds,
         onComment:submitComment,onReply:github?input=>submitComment(input,true):null,draftStore,
         focusDraft,onDraftChange:message=>{
@@ -1252,6 +1275,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(event.target!==document.body&&event.target.closest('dialog')!==root)return
     if(event.target.closest('textarea,input,select,[contenteditable=true]')||event.ctrlKey||event.metaKey||event.altKey)return
     if(event.code==='KeyV'&&!event.repeat)toggleViewed()
+    if(event.key==='F7'&&diffView?.step){
+      event.preventDefault()
+      diffView.step(event.shiftKey?-1:1)
+    }
     if(event.code==='KeyJ'||event.code==='KeyK'){
       event.preventDefault()
       void showFile(stepFile(event.code==='KeyJ'?1:-1))

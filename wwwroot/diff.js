@@ -1,4 +1,6 @@
 import {avatar} from './avatars.js'
+import {smartDiff} from './smart-diff.js'
+import {preparePairs, splitPairs} from './diff-pairing.js'
 import {renderCommentBody} from './comment-markdown.js'
 import {addLineActions,placeMenu,reviewMenu,selectedCode} from './line-menu.js'
 
@@ -71,6 +73,31 @@ function highlight(node, text) {
   if (end < text.length) node.append(text.slice(end))
 }
 
+// Add emphasis inside syntax spans so Roslyn's interactive symbol nodes and
+// source offsets survive when the same edits straddle multiple tokens.
+function applyInline(code, ranges) {
+  if (!ranges?.length) return
+  const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT)
+  let node = walker.nextNode(), offset = 0, index = 0
+  while (node && index < ranges.length) {
+    const next = walker.nextNode()
+    const end = offset + node.length
+    let cursor = offset
+    while (index < ranges.length && ranges[index][0] < end) {
+      const [from, to] = ranges[index]
+      if (from > cursor) node.before(node.data.slice(cursor - offset, from - offset))
+      const text = node.data.slice(Math.max(0, from - offset), to - offset)
+      if (text) node.before(element('span', 'rd-inline', text))
+      cursor = Math.min(end, to)
+      if (to > end) break
+      index++
+    }
+    if (cursor > offset) node.data = node.data.slice(cursor - offset)
+    offset = end
+    node = next
+  }
+}
+
 function normalizeSide(side) {
   return ['left', 'old', 'original'].includes(String(side).toLowerCase()) ? 'LEFT' : 'RIGHT'
 }
@@ -125,10 +152,10 @@ function navigationAction(event) {
   if (event.key === 'Enter' || event.key === ' ') return 'menu'
 }
 
-function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, select, getSelected) {
+function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, select, getSelected, registerContext) {
   const entries = []
   const byToken = new WeakMap()
-  const byRow = new Map()
+  const byRow = new WeakMap()
   let current, loading = false
 
   function setCurrent(entry) {
@@ -136,7 +163,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
     current = entry
     if (entry) entry.element.tabIndex = 0
   }
-  const visible = entry => !entry.row.hunk?.body.hidden
+  const visible = entry => entry.row.node.isConnected && !entry.row.hunk?.body.hidden && !entry.row.node.closest('[hidden]')
   function syncTabStop() {
     if (!current || !visible(current)) setCurrent(entries.find(visible))
   }
@@ -172,7 +199,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
         span.tabIndex = -1
         span.title = 'Symbol actions · Ctrl+Click for declaration · Alt+Click for usages'
         const entry = { row, id: piece.id, line: row.right, column: piece.start + 1, element: span }
-        entries.push(entry)
+        if (!row.extra) entries.push(entry)
         byToken.set(span, entry)
         symbols.push(entry)
       }
@@ -182,6 +209,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
     if (!end) return
     content.append(row.text.slice(end))
     row.code.replaceChildren(content)
+    applyInline(row.code, row.inline)
     if (symbols.length) byRow.set(row, symbols)
   }
 
@@ -195,12 +223,14 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
         if (loading && isCurrent()) setStatus(String(text))
       })
       if (!isCurrent()) return
-      for (const row of rows) {
-        if (row.right == null) continue
+      function enhanceLine(row) {
+        if (row.right == null) return
         const text = data.lines?.[row.right - 1]
         const pieces = data.tokens?.[row.right - 1]
         if (typeof text === 'string' && Array.isArray(pieces)) enhance(row, text, pieces)
       }
+      rows.forEach(enhanceLine)
+      registerContext(enhanceLine)
       if (entries.length) {
         const chosen = getSelected()
         setCurrent(byRow.get(chosen?.side === 'RIGHT' ? chosen.row : undefined)?.[0] || entries[0])
@@ -239,11 +269,14 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
     if (entry && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
       ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
       const step = event.key === 'ArrowLeft' ? -1 : 1
-      for (let i = entries.indexOf(entry) + step; entries[i]; i += step) {
-        if (!visible(entries[i])) continue
+      const sequence = scroller.querySelector('.sd-extra')
+        ? Array.from(scroller.querySelectorAll('.rd-symbol'),symbol=>byToken.get(symbol)).filter(Boolean)
+        : entries
+      for (let i = sequence.indexOf(entry) + step; sequence[i]; i += step) {
+        if (!visible(sequence[i])) continue
         event.preventDefault()
         event.stopPropagation()
-        entries[i].element.focus()
+        sequence[i].element.focus()
         break
       }
       return
@@ -264,12 +297,13 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
 
 let nextHintId = 0
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, locations, githubLink, commentHint, viewMode, folds }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, locations, githubLink, comparison, commentHint, viewMode, folds }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
   root.replaceChildren(panel)
   const rows = file ? parsePatch(file.patch) : []
+  preparePairs(rows)
   const toolbar = element('div', 'rd-header')
   const fileName = element('div', 'rd-file-path', file?.previousPath && file.previousPath !== file.path
     ? file.previousPath + ' → ' + file.path : file?.path || 'File diff')
@@ -359,7 +393,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   panel.append(scroller)
 
   const hunks = rows.filter(row => row.kind === 'hunk')
-  let syncTabStop
+  let syncTabStop, smart, enhanceContext
   const toggleFile = button('', 'rd-file-toggle')
   const showFile = button('Show file changes', 'rd-reveal-file')
   function setFileFolded(folded) {
@@ -392,6 +426,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     syncTabStop?.()
   }
   function revealRow(row) {
+    smart?.reveal(row)
     if (scroller.inert) setFileFolded(false)
     if (row?.hunk?.body.hidden) setHunkFolded(row.hunk, false)
   }
@@ -403,10 +438,14 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   function select(row, side = row.right == null ? 'LEFT' : 'RIGHT') {
     if (selected) displayRow(selected.row, selected.side).classList.remove('rd-selected')
     selected = { row, side }
-    if (addHeaderComment)
-      addHeaderComment.title = side === 'LEFT' ? 'Comment on old line ' + row.left : 'Comment on new line ' + row.right
+    if (addHeaderComment) {
+      addHeaderComment.disabled = !!row.extra
+      addHeaderComment.title = row.extra ? 'Outside the original patch' :
+        side === 'LEFT' ? 'Comment on old line ' + row.left : 'Comment on new line ' + row.right
+    }
     displayRow(row, side).classList.add('rd-selected')
-    onSelect?.(side === 'LEFT' ? row.left : row.right, side)
+    smart?.jump(row)
+    if (!row.extra) onSelect?.(side === 'LEFT' ? row.left : row.right, side)
     openLine = row.right
     if (open) open.disabled = side === 'LEFT' || openLine == null
   }
@@ -620,7 +659,8 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     if (!oldCopy) row.code = code
     if (isCSharp) highlight(code, row.text)
     else code.textContent = row.text
-    if (commentable && (row.right > 0 || row.left > 0)) {
+    applyInline(code, row.inline)
+    if (commentable && !row.extra && (row.right > 0 || row.left > 0)) {
       const side = oldCopy || row.right == null ? 'LEFT' : 'RIGHT'
       const add = button('+', 'rd-add-comment')
       add.title = 'Add inline comment'
@@ -652,6 +692,36 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       placeMenu(menu, event.clientX, event.clientY)
     })
     return node
+  }
+
+  function buildContext(left, right, text) {
+    const row = {kind:'context', marker:' ', left, right, text, extra:true}
+    row.node = buildRow(row)
+    row.node.classList.add('sd-extra')
+    enhanceContext?.(row)
+    if (selected?.row.extra && selected.row.right===right) selected.row=row
+    if (!isSplit) return row.node
+    const pair = element('div', 'rd-pair')
+    const old = element('div', 'rd-slot rd-left'), current = element('div', 'rd-slot rd-right')
+    row.oldNode = buildRow(row,true)
+    old.append(row.oldNode)
+    current.append(row.node)
+    pair.append(old,current)
+    return pair
+  }
+
+  function contextChanged(first,last) {
+    syncTabStop?.()
+    if (!selected?.row.extra || selected.row.right<first || selected.row.right>last) return
+    const node=displayRow(selected.row,selected.side)
+    if (node.isConnected) return node.classList.add('rd-selected')
+    selected=undefined
+    openLine=firstNewLine || 1
+    if (open) open.disabled=false
+    if (addHeaderComment) {
+      addHeaderComment.disabled=false
+      addHeaderComment.title='Comment on the selected line'
+    }
   }
 
   function markComments(row) {
@@ -803,6 +873,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       for (const hunk of hunks) hunk.node.dataset.foldLabel = ' · Folded' + countLabel(counts.get(hunk))
     }
     for (const row of rows) if (row.leftNotes) markComments(row)
+    smart?.applyFilters()
   }
 
   function revealComment(comment) {
@@ -862,9 +933,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
           else if (change.kind === 'add') added.push(change)
           else metadata.push(change.node)
         }
-        for (let position = 0; position < Math.max(removed.length, added.length); position++) {
-          pair(removed[position], added[position])
-        }
+        for (const [left, right] of splitPairs(removed, added)) pair(left, right)
         section.append(...metadata)
         index = end - 1
       }
@@ -872,12 +941,17 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     if (outsideComments) fragment.append(outsideComments)
     if (replyFallback) fragment.append(replyFallback)
     lines.replaceChildren(fragment)
+    smart?.decorate()
   }
 
   const maxLine = rows.reduce((last,row) => Math.max(last,row.left || 0,row.right || 0), 0)
   lines.style.setProperty('--rd-digits', String(maxLine).length + 'ch')
   updateComments(comments)
   applyLayout()
+  if (comparison && hasLines && !file.truncated && !file.binary) {
+    smart = smartDiff({panel,scroller,lines,rows,hunks,comparison,select,revealRow,buildContext,contextChanged,
+      isSplit:()=>isSplit,syncTabStop:()=>syncTabStop?.()})
+  }
   function applyLayout() {
     setWrap(isSplit ? layout.splitWrap : layout.wrap)
     panel.classList.toggle('rd-split', isSplit)
@@ -935,7 +1009,10 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     if (row && row.text === text) startComposer(row, row.node.querySelector('.rd-add-comment'), null, restored)
   }
   if (navigation) syncTabStop = attachNavigation(navigation, rows, scroller, navStatus, retry,
-    () => root.firstChild === panel, select, () => selected)
-  return { updateComments, revealComment,
+    () => root.firstChild === panel, select, () => selected, enhance=>{
+      enhanceContext=enhance
+      for (const node of lines.querySelectorAll('.sd-extra')) enhance(rowData.get(node))
+    })
+  return { updateComments, revealComment, step:smart?.step,
     folds: () => ({ file: scroller.inert, hunks: hunks.filter(h => h.body?.hidden).map(h => h.index) }) }
 }

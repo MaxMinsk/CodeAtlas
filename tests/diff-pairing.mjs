@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {preparePairs, splitPairs} from '../wwwroot/diff-pairing.js'
+
+function compare(before, after) {
+  const removed = before.map(text => ({kind:'remove', text}))
+  const added = after.map(text => ({kind:'add', text}))
+  preparePairs([...removed, ...added])
+  const pairs = [...splitPairs(removed, added)]
+  const left = pairs.map(([a]) => a).filter(Boolean)
+  const right = pairs.map(([, b]) => b).filter(Boolean)
+  assert.equal(left.length, removed.length)
+  assert.equal(right.length, added.length)
+  removed.forEach((row, i) => assert.equal(left[i], row))
+  added.forEach((row, i) => assert.equal(right[i], row))
+  return pairs
+}
+
+function edits(row) {
+  return (row.inline || []).map(([start, end]) => row.text.slice(start, end))
+}
+
+test('inserting or deleting lines does not shift subsequent replacements', () => {
+  const a = ['Start();', 'int state = Seed();', 'Notify(state);']
+  const b = ['Start();', 'Trace();', 'int state = Reload();', 'Notify(state);']
+  for (const [left, right] of [[a,b], [b,a]]) {
+    const pairs = compare(left, right)
+    assert.deepEqual(pairs[1].map(row => row?.text), left === a ? [undefined,'Trace();'] : ['Trace();',undefined])
+    assert.deepEqual(pairs[2].map(edits), left === a ? [['Seed'],['Reload']] : [['Reload'],['Seed']])
+    assert.deepEqual(pairs[3].map(edits), [[],[]])
+  }
+})
+
+test('token highlights preserve operators, Unicode and separated edits', () => {
+  const pairs = compare(['if (now < expiry) return;', 'Save("🚀", путь, 10);', 'return a;', 'Send(a,b);'],
+    ['if (now <= expiry) return;', 'Save("🚀", имя, 12);', 'return a + 2;', 'Send(a);'])
+  assert.deepEqual(pairs.map(pair => pair.map(edits)), [
+    [['<'],['<=']], [['путь','10'],['имя','12']], [[],[' + 2']], [[',b'],[]]
+  ])
+})
+
+test('no pairing across context or hunk boundaries, even with no-newline markers', () => {
+  const a = {kind:'remove', text:'Start(1);'}
+  const b = {kind:'add', text:'Start(2);'}
+  const c = {kind:'remove', text:'Start(3);'}
+  const d = {kind:'add', text:'Start(4);'}
+  preparePairs([a,{kind:'context'},b,{kind:'hunk'},c,{kind:'meta'},d])
+  assert.equal(a.partner, undefined)
+  assert.equal(b.inline, undefined)
+  assert.equal(c.partner, d)
+  assert.deepEqual(edits(c), ['3'])
+  assert.deepEqual([...splitPairs([c], [])], [[c,null]])
+})
+
+test('huge and unrelated blocks keep a compact positional fallback', () => {
+  const generated = Array.from({length:3000}, (_, i) => 'Log(' + i + ');')
+  const pairs = compare(generated, ['First();',...generated])
+  assert.equal(pairs.length, generated.length + 1)
+  assert.equal(pairs[0][0].partner, undefined)
+  assert.equal(compare(['x'.repeat(50000)], ['x'.repeat(50001)])[0][1].inline, undefined)
+  assert.equal(compare(['abc'], ['xyz'])[0][1].inline, undefined)
+  assert.equal(compare([], generated).length, generated.length)
+  assert.equal(compare(generated, []).length, generated.length)
+})

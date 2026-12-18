@@ -177,6 +177,7 @@ internal sealed partial class GithubReviews
         }
         bool incomplete=files.Truncated || (!reuse && Number(pull,"changed_files")>files.Items.Length)
             || files.Items.Any(file=>file.Truncated);
+        if (!reuse) RememberSourceFiles(number,head,null,null,files.Items);
         return new PullDetails(item, Text(pull, "body"), Text(Child(pull, "base"), "ref"),
             Text(Child(pull, "head"), "ref"), head, files.Items, comments.Items,
             incomplete || comments.Truncated, author!=null,AccountId,author,author==null?null:reviewer?.AvatarId,

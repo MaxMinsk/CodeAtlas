@@ -101,6 +101,7 @@ string primary = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_PRIMARY")!;
 string first = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_FIRST")!;
 string onDemandSha = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_ON_DEMAND_HEAD")!;
 string update = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_UPDATE")!;
+bool newBase=File.Exists(update+".base");
 if (File.Exists(update)) sha = File.ReadAllText(update);
 string endpoint = Uri.UnescapeDataString(args[1]);
 string method = args[6];
@@ -113,7 +114,7 @@ var lastCommit = new { sha=onDemandSha, author=user, parents=new[]{new { sha=fir
     commit=new { message="On-demand PR", author=new { name="Fixture",date=updated_at } } };
 var pull = new { number = 7, title = "Update Game", state = "open", draft = true, user, updated_at, html_url = url,
     requested_reviewers=new[]{new {login="OctoCat"}},
-    body = "Review Game", changed_files = 2, head = new { sha, @ref = "feature" }, @base = new { sha=new string('c',40), @ref = "develop" } };
+    body = "Review Game", changed_files = 2, head = new { sha, @ref = "feature" }, @base = new { sha=new string(newBase?'d':'c',40), @ref = "develop" } };
 var comment = new { id = 11, user, body = "Fixture comment", path = "Game.cs", line = 1, side = "RIGHT",
     created_at = updated_at, html_url = url + "#discussion-diff-11" };
 
@@ -173,14 +174,21 @@ else if (method == "GET" && endpoint == repo + "/pulls?state=open&sort=updated&d
     result = new[] { pull };
 else if (method == "GET" && endpoint == repo + "/pulls/7/files?per_page=100&page=1")
 {
-    result = new[] { new { filename = "Game.cs", status = "modified", additions = 1, deletions = 1,
-        patch = "@@ -1 +1 @@\n-public class Game { }\n+public class Game { int Score; }" } };
+    result = new[] { new { filename = "Game.cs", status = "modified", additions = 1, deletions = newBase?2:1,
+        patch = newBase ? "@@ -1,2 +1 @@\n-public class Game\n-{}\n+public class Game { int Score; }" :
+        "@@ -1 +1 @@\n-public class Game { }\n+public class Game { int Score; }" } };
     more = true;
 }
 else if (method == "GET" && endpoint == repo + "/pulls/7/files?per_page=100&page=2")
 {
     result = new[] { new { filename = "Other.cs", status = "added", additions = 1, deletions = 0,
-        patch = "@@ -0,0 +1 @@\n+public class Other { }" } };
+        patch = "@@ -0,0 +1 @@\n+\uFEFFpublic class Other { }" } };
+}
+else if (method == "GET" && endpoint == repo + "/contents/Other.cs?ref="+sha)
+{
+    byte[] bytes=System.Text.Encoding.UTF8.GetBytes(File.Exists(update+".mismatch")
+        ? "public class Unexpected { }\n" : "\uFEFFpublic class Other { }\r\n");
+    result=new { type="file",path="Other.cs",size=bytes.Length,encoding="base64",content=Convert.ToBase64String(bytes) };
 }
 else if (method == "GET" && endpoint == repo + "/pulls/7/comments?per_page=100&page=1")
 {
@@ -265,6 +273,11 @@ async function checkPullCommits({request,address,session},source){
   const commit=await request('pull/commit',detail)
   assert.equal(commit.sha,onDemandFirst)
   assert.equal(commit.parent,primary)
+  const compared=await request('review/compare',{...detail,path:'Game.cs'})
+  assert.equal(compared.afterSha,onDemandFirst)
+  assert.equal(compared.beforeSha,primary)
+  assert.equal(compared.oldLength,1)
+  assert.match(compared.after[0],/int Coins/)
   assert.deepEqual(commit.files.map(f=>f.path),['Game.cs'])
   const file=source==='github'?commit.files[0]:await request('pull/commit/file',{...detail,path:'Game.cs'})
   assert.match(file.patch,/\+public class Game .*int Coins/)
@@ -377,6 +390,26 @@ try{
     assert(pull.diffKey)
     const pages=()=>readCalls().split('\n').filter(l=>l.includes('pulls/7/files?')).length
     const oldPages=pages()
+    const compareParams={source:'github',number:7,head,path:'Game.cs',accountId:pull.accountId}
+    const beforeCompare=readCalls()
+    const compared=await request('review/compare',compareParams)
+    assert.equal(compared.oldLength,1)
+    assert.equal(compared.afterSha,head)
+    assert.deepEqual(compared.after,['public class Game { int Score; }'])
+    assert.equal(compared.analysis.parsed,true)
+    await request('review/compare',{...compareParams,accountId:'other'},409)
+    await request('review/compare',{...compareParams,path:'Settings.json'},404)
+    assert.equal(readCalls(),beforeCompare,'Verified GitHub PR with a local head requires no more API calls')
+    writeFileSync(env.REVIEW_FIXTURE_UPDATE+'.mismatch','')
+    await request('review/compare',{...compareParams,path:'Other.cs'},422)
+    rmSync(env.REVIEW_FIXTURE_UPDATE+'.mismatch')
+    const fromGitHub=await request('review/compare',{...compareParams,path:'Other.cs'})
+    assert.equal(fromGitHub.oldLength,0)
+    assert.deepEqual(fromGitHub.after,['public class Other { }'])
+    assert(readCalls().includes('GET repos/Fixture/Game/contents/Other.cs?ref='+head))
+    const afterRead=readCalls()
+    assert.deepEqual((await request('review/compare',{...compareParams,path:'Other.cs'})).after,fromGitHub.after)
+    assert.equal(readCalls(),afterRead,'Repeat comparison must reuse the verified head file')
     const reopen=knownDiff=>request('pull',{number:7,source:'github',knownDiff})
     const cached=await reopen(pull.diffKey)
     assert.equal(cached.filesReused,true)
@@ -389,6 +422,14 @@ try{
       assert.deepEqual(changed.files,pull.files)
     }
     assert.equal(pages(),oldPages+6)
+    writeFileSync(env.REVIEW_FIXTURE_UPDATE+'.base','')
+    const rebased=await reopen(pull.diffKey)
+    assert.equal(rebased.filesReused,false)
+    assert.equal((await request('review/compare',compareParams)).oldLength,2)
+    rmSync(env.REVIEW_FIXTURE_UPDATE+'.base')
+    await reopen(rebased.diffKey)
+    assert.equal((await request('review/compare',compareParams)).oldLength,1)
+    console.log('PASS: verified PR comparison, GitHub file fallback and base refresh at the same head')
     assert.equal((await request('pulls',{state:'open'})).accountId,pull.accountId)
     const publish=(status,headers,body)=>request('pull/comment',{number:7},status,post(headers,{accountId:pull.accountId,...body}))
     const headers={origin:address,'X-CodeAtlas-Session':session}

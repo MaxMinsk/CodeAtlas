@@ -1,0 +1,350 @@
+// Keep patch rows immutable. The semantic layer only decorates them and fills
+// verified gaps, so review comments always target the original GitHub patch.
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag)
+  node.className = cls
+  if (text != null) node.textContent = text
+  return node
+}
+function action(label, title, click, cls = '') {
+  const b = el('button', 'sd-action ' + cls, label)
+  b.type = 'button'
+  b.title = title
+  b.setAttribute('aria-label', title)
+  b.onclick = click
+  return b
+}
+
+const names = {added:'Added', removed:'Removed', modified:'Modified', format:'Formatting', comments:'Comments', unchanged:'Unchanged'}
+function description(m) {
+  return m.moved ? (m.kind === 'unchanged' ? 'Moved' : 'Moved · ' + names[m.kind]) : names[m.kind]
+}
+function marker(m) {
+  return m.moved ? '↕' : ({added:'+', removed:'−', modified:'~', format:'≈', comments:'//'})[m.kind]
+}
+
+export function changeGroups(rows) {
+  const groups = []
+  let current
+  for (const row of rows) {
+    if (row.kind === 'meta') continue
+    if (row.kind !== 'add' && row.kind !== 'remove') { current = null; continue }
+    if (!current) {
+      current = {rows:[], oldCount:0, newCount:0, index:groups.length}
+      groups.push(current)
+    }
+    if (row.kind === 'add') { current.newStart ??= row.right; current.newCount++ }
+    else { current.oldStart ??= row.left; current.oldCount++ }
+    current.rows.push(row)
+  }
+  return groups
+}
+
+// Verify coordinates again at the UI boundary (e.g. cached PR after a base update).
+function matches(data, groups, rows) {
+  if (data.blocks.length !== groups.length) return false
+  for (const g of groups) {
+    const b = data.blocks[g.index]
+    if (g.oldCount !== b.oldCount || g.newCount !== b.newCount ||
+        g.oldCount && g.oldStart !== b.oldStart || g.newCount && g.newStart !== b.newStart) return false
+  }
+  let removed = 0
+  for (const row of rows) {
+    if (!row.right && row.kind!=='remove') continue
+    const text = row.right ? data.after[row.right-1] : data.removed[removed++]
+    if (text!==row.text && !((row.right ?? row.left)===1 && text===row.text.replace(/^\uFEFF/,''))) return false
+  }
+  return removed===data.removed.length
+}
+
+function contextGaps(hunks, data) {
+  const gaps = []
+  let a=1, b=1
+  function until(old, next, anchor) {
+    if (next-b > 0 && old-a === next-b)
+      gaps.push({old:a, start:b, end:next-1, top:0, bottom:0, anchor})
+  }
+  for (const hunk of hunks) {
+    const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(hunk.text)
+    const left = Number(match[2] ?? 1), right = Number(match[4] ?? 1)
+    const old = +match[1]+(left ? 0 : 1), next = +match[3]+(right ? 0 : 1)
+    until(old, next, hunk.node)
+    a = old+left
+    b = next+right
+  }
+  until(data.oldLength+1, data.after.length+1, null)
+  return gaps
+}
+
+export function smartDiff({panel, scroller, lines, rows, hunks, comparison, select, revealRow,
+  buildContext, contextChanged, isSplit, syncTabStop}) {
+  const groups = changeGroups(rows)
+  if (!groups.length) return
+  const tools = el('div','sd-tools')
+  const count = el('span','sd-count')
+  const previous = action('↑','Previous change (Shift+F7)',()=>step(-1),'sd-step')
+  const next = action('↓','Next change (F7)',()=>step(1),'sd-step')
+  const state = el('span','sd-status','Reading context…')
+  const methods = el('select','sd-methods')
+  methods.setAttribute('aria-label','Changed members')
+  methods.hidden = true
+  methods.onchange = () => { if (methods.value) visitMember(members[Number(methods.value)]) }
+  state.setAttribute('role','status')
+  tools.append(previous,count,next,methods,state)
+  panel.insertBefore(tools,scroller)
+  let data, gaps=[], members=[], visible=groups, current=-1
+  const filters = new Set(), exceptions = new Set()
+  const lookup = new Map()
+  for (const group of groups) for (const row of group.rows) lookup.set(row,group)
+  const container = row => row.node.closest('.rd-pair') || row.node
+  const center = node => {
+    if (!node?.isConnected) return
+    scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight * .33
+  }
+  function counter() {
+    const n = visible.findIndex(g=>g.index===current)
+    count.textContent = n<0 ? visible.length+(visible.length===1?' change':' changes') : (n+1)+' / '+visible.length
+    previous.disabled = next.disabled = !visible.length
+  }
+  function focus(row, side) {
+    revealRow(row)
+    select(row,side)
+    center(side==='LEFT' && isSplit() && row.oldNode ? row.oldNode : row.node)
+  }
+  function step(direction) {
+    const options = direction>0 ? visible : [...visible].reverse()
+    const group = (current<0 ? null : options.find(g=>direction*(g.index-current)>0)) || options[0]
+    if (group) focus(group.rows.find(r=>r.right) || group.rows[0])
+  }
+  function jump(row) {
+    current = lookup.get(row)?.index ?? -1
+    counter()
+  }
+  function reveal(row) {
+    const group = lookup.get(row)
+    if (group?.hidden) { exceptions.add(group); applyFilters() }
+  }
+  function applyFilters() {
+    visible = []
+    for (const group of groups) {
+      const hidden = filters.has(group.kind) && !exceptions.has(group) &&
+        !group.rows.some(r=>r.leftNotes.childElementCount || r.rightNotes.childElementCount)
+      group.hidden = hidden
+      if (!hidden) visible.push(group)
+      // In split mode the pair owns visibility. Clear unified-mode flags
+      // on the reused cells so revealing a pair also reveals its contents.
+      if (isSplit()) for (const row of group.rows) row.node.hidden=false
+      const units = new Set(group.rows.map(container))
+      for (const unit of units) unit.hidden = hidden
+      if (group.scope) group.scope.hidden = hidden
+      group.notice?.remove()
+      if (hidden) {
+        group.notice = action('Show '+group.rows.length+' lines · '+names[group.kind].toLowerCase(),
+          'Reveal this change',()=>reveal(group.rows[0]),'sd-hidden')
+        container(group.rows[0]).before(group.notice)
+      }
+    }
+    counter()
+    syncTabStop()
+  }
+  function filter(kind,label) {
+    const n = groups.filter(g=>g.kind===kind).length
+    const b = action(label+' · '+n,label,()=>{
+      if (!filters.delete(kind)) filters.add(kind)
+      for (const g of exceptions) if (g.kind===kind) exceptions.delete(g)
+      b.setAttribute('aria-pressed',String(filters.has(kind)))
+      applyFilters()
+    },'sd-filter')
+    b.setAttribute('aria-pressed','false')
+    b.disabled = !n
+    b.title = label+' only · changes with reviews or drafts stay visible'
+    tools.insertBefore(b,state)
+  }
+
+  function fillGap(gap) {
+    const node = gap.node
+    const size = gap.end-gap.start+1
+    const rest = size-gap.top-gap.bottom
+    const bar = el('div','sd-gap-bar')
+    const expand = (key,n) => {
+      const top = gap.anchor?.getBoundingClientRect().top
+      gap[key] += Math.min(n,rest)
+      fillGap(gap)
+      if (key==='bottom' && gap.anchor) scroller.scrollTop += gap.anchor.getBoundingClientRect().top-top
+    }
+    const fragment = document.createDocumentFragment()
+    function line(n) {
+      return buildContext(gap.old+n-gap.start,n,data.after[n-1])
+    }
+    for (let i=0;i<gap.top;i++) fragment.append(line(gap.start+i))
+    if (rest) {
+      if (gap.start>1 && rest>20) bar.append(action('↓ 20','Show next 20 lines',()=>expand('top',20)))
+      bar.append(action(rest+' unchanged '+(rest===1?'line':'lines'),'Expand unchanged context',()=>expand('top',Math.min(1000,rest))))
+      if (gap.anchor && rest>20) bar.append(action('↑ 20','Show previous 20 lines',()=>expand('bottom',20)))
+    }
+    if (rest<size) bar.append(action('Collapse','Collapse context',()=>{
+      gap.top=gap.bottom=0
+      fillGap(gap)
+      center(gap.anchor||node.querySelector('.sd-gap-bar'))
+    }))
+    fragment.append(bar)
+    for (let i=gap.bottom-1;i>=0;i--) fragment.append(line(gap.end-i))
+    node.replaceChildren(fragment)
+    contextChanged(gap.start,gap.end)
+  }
+  function expandMember(member) {
+    // Avoid mounting thousands of rows from generated methods in one frame.
+    // The remaining gaps can still be expanded in chunks.
+    let remaining=1000
+    for (const gap of gaps) {
+      if (!remaining) break
+      const size=gap.end-gap.start+1
+      const shown=gap.top+gap.bottom
+      if (shown===size) continue
+      for (const [start,end,first] of [[member.newStart,member.newEnd,gap.start],[member.oldStart,member.oldEnd,gap.old]]) {
+        if (!start || start>first+size-1 || end<first) continue
+        if (start<=first) gap.top=Math.max(gap.top,Math.min(size-gap.bottom,end-first+1,gap.top+remaining))
+        else if (end>=first+size-1) gap.bottom=Math.max(gap.bottom,Math.min(size-gap.top,first+size-start,gap.bottom+remaining))
+        else continue
+        const count=gap.top+gap.bottom-shown
+        remaining-=count
+        if (count) fillGap(gap)
+        break
+      }
+    }
+  }
+  const changed = [rows.filter(row=>row.kind==='add'),rows.filter(row=>row.kind==='remove')]
+  function target(m,old) {
+    const first=old?m.oldStart:m.newStart, last=old?m.oldEnd:m.newEnd
+    if (!first) return
+    const side=old?'left':'right', list=changed[old?1:0]
+    let lo=0, hi=list.length
+    while (lo<hi) {
+      const mid=(lo+hi)>>1
+      if (list[mid][side]<first) lo=mid+1
+      else hi=mid
+    }
+    return list[lo]?.[side]<=last ? list[lo] : undefined
+  }
+  function visitMember(m,old=false) {
+    const row=target(m,old)||target(m,!old)
+    if (!row) return
+    methods.value=''
+    expandMember(m)
+    focus(row)
+  }
+  function tree() {
+    if (!members.length) return
+    const tree=el('details','sd-tree')
+    tree.open=true
+    tree.append(el('summary','',members.length+' changed '+(members.length===1?'member':'members')))
+    for (const m of members) {
+      const entry=action('',m.name+' · '+description(m),()=>visitMember(m),'sd-entry')
+      entry.append(el('span','sd-marker sd-'+(m.moved?'moved':m.kind),marker(m)),el('span','clip',m.name))
+      tree.append(entry)
+    }
+    return tree
+  }
+
+  function decorate() {
+    if (!data) return
+    const anchor = scroller.scrollTop > 0 && groups.find(g=>container(g.rows[0]).getBoundingClientRect().bottom>scroller.getBoundingClientRect().top)
+    const top = anchor && container(anchor.rows[0]).getBoundingClientRect().top
+    for (const gap of gaps) {
+      gap.node=el('div','sd-gap')
+      lines.insertBefore(gap.node,gap.anchor || lines.querySelector(':scope > .rd-outside'))
+      fillGap(gap)
+    }
+    for (const group of groups) {
+      if (!group.scope) continue
+      container(group.rows[0]).before(group.scope)
+    }
+    applyFilters()
+    if (anchor) scroller.scrollTop+=container(anchor.rows[0]).getBoundingClientRect().top-top
+  }
+
+  function setupMembers(analysis) {
+    members=analysis.members.filter(m=>(m.moved || m.kind!=='unchanged') && (target(m,false)||target(m,true)))
+    if (members.length) {
+      methods.append(new Option('Members · '+members.length,''))
+      for (const [i,m] of members.entries()) methods.append(new Option(m.name+' · '+description(m),i))
+      methods.hidden=false
+      comparison.onTree(tree)
+    }
+    const scopes=new Map()
+    for (const m of members) {
+      for (const old of [false,true]) {
+        const hit=target(m,old)
+        if (!hit) continue
+        const group=lookup.get(hit)
+        if (!scopes.has(group)) scopes.set(group,new Map())
+        scopes.get(group).set(m,old)
+      }
+    }
+    let hunk
+    for (const row of rows) {
+      if (row.kind==='hunk') hunk=row
+      const group=lookup.get(row)
+      if (!group || row!==group.rows[0]) continue
+      group.kind=analysis.blockKinds[group.index]
+      const items=scopes.get(group)
+      if (!items) {
+        if (hunk) {
+          const n=group.newStart ?? data.blocks[group.index].newStart
+          const scope=analysis.members.find(m=>m.newStart && m.newStart<=n && n<=m.newEnd) ||
+            analysis.types?.findLast(t=>t.start<=n && n<=t.end)
+          if (scope) hunk.node.textContent=hunk.text.split('@@',2).join('@@')+'@@ '+scope.name
+        }
+      } else {
+        const scope=group.scope=el('div','sd-scope')
+        const [member,old]=items.entries().next().value
+        const title=items.size>1 ? member.name+'  +'+(items.size-1) : member.name
+        const label=el('span','sd-marker sd-'+(member.moved?'moved':member.kind),description(member))
+        scope.append(label,action(title,'Show full member · '+member.name,()=>visitMember(member,old),'sd-name'))
+        if (member.moved && target(member,!old)) {
+          const line=old?member.newStart:member.oldStart
+          scope.append(action((old?'To ':'From ')+'L'+line+' ↗','Jump to '+(old?'destination':'original'),()=>visitMember(member,!old)))
+        }
+        if (hunk) hunk.node.textContent=hunk.text.split('@@',2).join('@@')+'@@ '+member.name
+      }
+      hunk=null
+    }
+    filter('format','Hide formatting')
+    filter('comments','Hide comments')
+  }
+
+  async function load() {
+    if (!comparison.current()) return
+    try {
+      const result=await comparison.load()
+      if (!comparison.current()) return
+      if (result.path!==comparison.path || result.afterSha!==comparison.sha || !matches(result,groups,rows))
+        throw Error('The patch changed. Refresh the review.')
+      data=result
+      gaps=contextGaps(hunks,data)
+      if (data.analysis?.parsed) {
+        setupMembers(data.analysis)
+        state.textContent='C# · '+(data.cache==='hit'?'Cached':'Analyzed')
+        state.title='Roslyn syntax comparison · disk cache '+data.cache
+      } else {
+        state.textContent=data.analysis?'Text diff · syntax errors':'Text diff'
+        state.title=data.analysis?'Could not parse both C# versions. No changes have been filtered.':'Context available'
+      }
+      decorate()
+    } catch (error) {
+      if (!comparison.current()) return
+      state.textContent='Text diff · context unavailable'
+      state.title=error.message || 'Unable to read this revision'
+      const retry=action('Retry','Retry source comparison',()=>{
+        retry.remove()
+        state.textContent='Reading context…'
+        load()
+      })
+      tools.append(retry)
+    }
+  }
+  counter()
+  // Most quick hops in the file list never require a second source read.
+  setTimeout(load,120)
+  return {decorate, jump, reveal, applyFilters, step}
+}

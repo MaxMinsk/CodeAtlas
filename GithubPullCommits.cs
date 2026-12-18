@@ -96,6 +96,7 @@ internal sealed partial class GithubReviews
             response=await Request(FormattableString.Invariant($"{endpoint}?page={page+1}"),token);
         }
         if (range!=await ReadPullRange(number,head,token)) throw PullChanged();
+        RememberSourceFiles(number,head,id,parent,files);
         return new(id,commit.Author,commit.Date,commit.Message,parent,files.ToArray(),
             response.More || files.Any(f=>f.Truncated),commit.AvatarId);
     }

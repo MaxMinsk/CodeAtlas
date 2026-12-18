@@ -86,11 +86,17 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
 
     public async Task<ReviewFile> File(string sha,int number,string head,string path,CancellationToken token)
     {
+        string from=await ComparisonBase(sha,number,head,token);
+        return CommitReview.PatchBetween(git,from,head,path);
+    }
+
+    internal async Task<string> ComparisonBase(string sha,int number,string head,CancellationToken token)
+    {
         var e=await Get(sha,number,token);
         if (e.To!=head) throw new ReviewException(409,"The revision changed. Refresh the queue.");
         e=Comparison(e,token);
         if (e.From==null || e.To==null) throw new ReviewException(409,"The revision changed. Refresh the queue.");
-        return CommitReview.PatchBetween(git,e.From,e.To,path);
+        return e.From;
     }
 
     private async Task<Dictionary<int,Entry>> Read(string sha,bool refresh,CancellationToken token)

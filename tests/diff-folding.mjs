@@ -21,7 +21,7 @@ try {
     const path=new URL(route.request().url()).pathname
     if(path==='/')return route.fulfill({contentType:'text/html',body:
       '<!doctype html><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/reviews.css">'+
-      '<link rel="stylesheet" href="/diff.css"><div class="rv-diff"></div>'})
+      '<link rel="stylesheet" href="/diff.css"><link rel="stylesheet" href="/smart-diff.css"><div class="rv-diff"></div>'})
     if(path!=='/vendor/markdown.js'&&!/^\/[\w.-]+$/.test(path))return route.abort()
     return route.fulfill({path:resolve('wwwroot',path.slice(1))})
   })
@@ -79,11 +79,81 @@ try {
   await fold.press('Space')
   assert(await scroll.isVisible())
   await checkReviewMarkdown(page)
+  await checkPairing(page)
   await checkLocations(page)
+  await checkFilteredReview(page)
   assert.deepEqual(external,[])
   assert.deepEqual(errors,[])
   console.log('PASS: folding, split view, keyboard navigation, Markdown comments, drafts, scroll and deep links')
 }finally{await browser.close()}
+
+async function checkFilteredReview(page){
+  await page.evaluate(()=>{
+    const file={path:'Example.cs',patch:'@@ -1,3 +1,3 @@\n-// before\n+// after\n class A {\n-int i;\n+  int i;'}
+    const data={path:file.path,afterSha:'a',after:['// after','class A {','  int i;','}'],oldLength:4,
+      removed:['// before','int i;'],blocks:[1,3].map(n=>({oldStart:n,newStart:n,oldCount:1,newCount:1})),
+      analysis:{parsed:true,members:[],blockKinds:['comments','format']}}
+    window.renderFiltered=(stale=false)=>window.render({file,navigation:null,
+      comparison:{path:file.path,sha:'a',current:()=>true,load:async()=>stale?{...data,removed:['// stale','int i;']}:data},
+      comments:[{id:8,line:1,side:'LEFT',body:'Keep this comment'}]})
+    window.renderFiltered()
+  })
+  const buttons=page.locator('.sd-filter')
+  await buttons.last().click()
+  await page.locator('.rd-add-comment[aria-label="Add comment on new line 3"]').click({force:true})
+  await page.locator('.rd-input').fill('Pending review')
+  await buttons.first().click()
+  assert.equal(await page.locator('.sd-hidden').count(),0)
+  await page.locator('.rd-split-button').click()
+  assert(await page.locator('.rd-left .rd-comment').isVisible())
+  assert.equal(await page.locator('.rd-right .rd-input').inputValue(),'Pending review')
+  await page.evaluate(()=>window.diff.updateComments([]))
+  assert.equal(await page.locator('.sd-hidden').count(),1)
+  await page.evaluate(()=>window.diff.updateComments([{id:9,line:1,side:'RIGHT',body:'New review'}]))
+  assert.equal(await page.locator('.sd-hidden').count(),0)
+  assert(await page.locator('.rd-right .rd-comment').isVisible())
+  await page.locator('.sd-gap-bar button').first().click()
+  assert.equal(await page.locator('.sd-extra .rd-add-comment').count(),0)
+  await page.locator('.sd-extra .rd-code').click()
+  assert(await page.locator('.rd-comment-action').isDisabled())
+  await page.locator('.sd-gap-bar button').filter({hasText:'Collapse'}).click()
+  assert(await page.locator('.rd-comment-action').isEnabled())
+  await page.evaluate(()=>window.renderFiltered(true))
+  await page.locator('.sd-status').filter({hasText:'context unavailable'}).waitFor()
+  assert.equal(await buttons.count(),0)
+  assert.equal(await page.locator('.rd-add:visible').count(),2)
+}
+
+async function checkPairing(page){
+  await page.evaluate(()=>{
+    const lines=['Trace();','if (now <= expiry) return;', 'Save(Next(2));']
+    const patch=['@@ -1,2 +1,3 @@','-if (now < expiry) return;', '-Save(Old(1));',...lines.map(line=>'+'+line)].join('\n')
+    window.render({file:{path:'Clock.cs',patch},comments:[{id:5,line:3,side:'RIGHT',body:'Check value'}],
+      navigation:{
+        load:()=>new Promise(resolve=>{window.readySymbols=()=>resolve({lines,
+          tokens:[[],[],[{id:72,start:5,length:4,style:'method'},{start:10,length:1,style:'num'}]]})}),
+        activate:({id,line,column,action})=>{window.clicked={id,line,column,action}}
+      }
+    })
+  })
+  assert.deepEqual(await page.locator('.rd-remove .rd-inline').allTextContents(),['<','Old','1'])
+  assert.deepEqual(await page.locator('.rd-add .rd-inline').allTextContents(),['<=','Next','2'])
+  await page.evaluate(()=>window.readySymbols())
+  const changed=page.locator('.rd-symbol .rd-inline')
+  assert.equal(await changed.textContent(),'Next')
+  await changed.click()
+  assert.deepEqual(await page.evaluate(()=>window.clicked),{id:72,line:3,column:6,action:'menu'})
+  await page.locator('.rd-split-button').click()
+  const pairs=page.locator('.rd-pair:not(.rd-column-labels)')
+  assert.equal(await pairs.count(),3)
+  assert.deepEqual(await pairs.first().locator('.rd-code').allTextContents(),['Trace();'])
+  assert.deepEqual(await pairs.nth(1).locator('.rd-code').allTextContents(),['if (now < expiry) return;', 'if (now <= expiry) return;'])
+  assert.deepEqual(await pairs.last().locator('.rd-code').allTextContents(),['Save(Old(1));','Save(Next(2));'])
+  assert.equal(await pairs.last().locator('.rd-right .rd-comment-body p').textContent(),'Check value')
+  assert.equal(await pairs.last().locator('.rd-code .num .rd-inline').textContent(),'2')
+  await page.locator('.rd-split-button').click()
+  assert.equal(await changed.count(),1)
+}
 
 async function checkLocations(page){
   await page.evaluate(async()=>{

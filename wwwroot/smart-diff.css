@@ -1,0 +1,36 @@
+.sd-tools,.sd-gap-bar,.sd-scope,.sd-hidden{display:flex;align-items:center;gap:5px;min-width:0;font:12px/1.45 'Segoe UI',system-ui,sans-serif;user-select:none}
+.sd-tools{flex:none;flex-wrap:wrap;gap:4px;padding:5px 12px;background:#25272c;border-bottom:1px solid var(--border);color:#abb4c3}
+.rd-diff:has(.rd-scroll[inert]) .sd-tools{display:none}
+.sd-action{color:#a9bfdf;padding:3px 7px;min-height:24px}
+.sd-action:hover{background:#38404d;color:#dae8ff}
+.sd-count{min-width:52px;text-align:center;font-variant-numeric:tabular-nums}
+.sd-step{justify-content:center;min-width:25px;font:15px/1 var(--mono);padding:3px;color:#d7dfed}
+#reviews .sd-methods,.sd-methods{flex:0 1 auto;max-width:min(200px,42cqw);min-width:0;padding:3px 6px;font-size:12px;border-radius:5px;background:#2b2e34;color:#cbdaed;border:1px solid #474c56}
+.sd-filter{border:1px solid transparent;color:#bbc4d2}
+.sd-filter[aria-pressed=true]{background:#304566;border-color:#496693;color:#deebff}
+.sd-filter[aria-pressed=true]::before{content:'✓'}
+.sd-status{margin-left:auto;font-size:11px;color:#a1adc1;overflow-wrap:anywhere}
+.sd-gap{display:contents}
+.sd-gap-bar,.sd-hidden,.sd-scope{position:sticky;left:0;width:100cqw;grid-column:1/-1;padding:2px 12px;background:#22262e;color:#b8c8de;border-bottom:1px solid #343840}
+.sd-gap-bar{justify-content:center;background:#22252b}
+.sd-gap-bar .sd-action{font-size:11px;color:#9cb6dd}
+.sd-hidden{justify-content:center;min-height:29px; border-radius:0;color:#a8b1bf}
+.sd-hidden:hover{color:#c2d9ff;background:#2d3543}
+.sd-scope{gap:8px;padding-left:15px}
+.sd-scope .sd-name{font:12px/1.4 var(--mono);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex-shrink:1;color:#d1deef;text-align:left}
+.sd-name::after{content:' ⤢';color:#95b5ed}
+.sd-marker{flex:none;font-size:11px;color:#90bafa}
+.sd-added{color:#8fd6ae}
+.sd-removed{color:#e79b9e}
+.sd-moved{color:#c5a4ff}
+.sd-comments,.sd-format{color:#a3afbf}
+.sd-tree{margin:2px 3px 5px 14px;padding:0 0 3px 7px;border-left:1px solid #434b58}
+.sd-tree summary{padding:4px 5px;font-size:11px;cursor:pointer;color:#b1bfd4}
+.rv-files .sd-tree button{padding:4px;min-height:25px;font:11px/1.45 var(--mono);color:#c8ceda;gap:5px}
+.sd-tree .sd-marker{width:15px;text-align:center}
+@container rd-panel (max-width:520px){
+ .sd-tools{padding:4px 6px}
+ .sd-action{padding-inline:5px}
+ .sd-status{margin-left:5px}
+ .sd-scope{gap:4px;padding-left:8px}
+}

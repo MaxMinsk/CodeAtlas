@@ -73,12 +73,15 @@ static class CommitReview
         return new(commits.ToArray(),skip>0);
     }
 
-    public static ReviewFile Patch(GitSource git, string sha, string id, string path)
+    public static ReviewFile Patch(GitSource git, string sha, string id, string path) =>
+        PatchWithRange(git, sha, id, path).File;
+
+    internal static (string? From, string To, ReviewFile File) PatchWithRange(GitSource git, string sha, string id, string path)
     {
         ValidatePath(path);
         string hash = Resolve(git, sha, id);
         var commit = ReadCommit(git, hash);
-        return ReadPatch(git, hash, commit.Parent, path);
+        return (commit.Parent, hash, ReadPatch(git, hash, commit.Parent, path));
     }
 
     public static ReviewFile[] FilesBetween(GitSource git, string from, string to, out bool truncated)
@@ -228,7 +231,7 @@ static class CommitReview
             throw new ArgumentException("A full hexadecimal snapshot SHA is required.", nameof(sha));
     }
 
-    private static void ValidatePath(string path)
+    internal static void ValidatePath(string path)
     {
         if (path.Length is 0 or > 8192 || path.Contains('\0') || path.Split('/').Any(segment => segment is "" or "." or ".."))
             throw new ArgumentException("A repository-relative Git path is required.", nameof(path));

@@ -26,7 +26,7 @@ sealed class UnityGraph
     private readonly List<Unit> compilationOrder = [];
     private int textOnly;
     public bool HasCycles { get; private set; }
-    public string? ProfileKey => profile?.Key;
+    public string? ProfileKey => profile is null ? null : "implicit-packages-v2:"+profile.Key;
     public void ExportReferences(string path) =>
         (profile ?? throw new InvalidOperationException("Exporting Unity references requires --unity-refs.")).Export(path);
     private static string Folder(string path) => path[..(path.LastIndexOf('/')+1)];

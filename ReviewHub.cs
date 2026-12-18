@@ -14,7 +14,7 @@ sealed class ReviewHub
         Regex.IsMatch(name,@"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\z")
             && name.Split('/')[1] is not ("." or "..");
 
-    private static string? Detect(GitSource git,out string login)
+    internal static string? Detect(GitSource git,out string login)
     {
         login="";
         string url;

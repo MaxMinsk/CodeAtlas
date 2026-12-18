@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>CodeAtlas</title>
+  <link rel="icon" href="./atlas.svg">
+  <link rel="stylesheet" href="./launcher.css">
+  <script type="module" src="./launcher.js"></script>
+</head>
+<body>
+  <aside class="sidebar" aria-label="CodeAtlas">
+    <div class="brand"><img src="./atlas.svg" alt=""><span>CodeAtlas</span></div>
+    <nav aria-label="Workspace">
+      <button type="button" class="nav-button" data-view="projects" aria-current="page"><svg aria-hidden="true"><use href="./icons.svg#folders"></use></svg>Projects</button>
+      <button type="button" class="nav-button" data-view="settings"><svg aria-hidden="true"><use href="./icons.svg#settings"></use></svg>Settings</button>
+    </nav>
+    <div class="sidebar-version" id="sidebar-version"></div>
+  </aside>
+  <main>
+    <p class="message backend-message" id="backend-message" role="alert" hidden></p>
+    <section id="projects" aria-labelledby="projects-title">
+      <div class="page-header">
+        <div>
+          <h1 id="projects-title">Projects</h1>
+          <p>Open a local Git repository or clone one from GitHub.</p>
+        </div>
+        <div class="page-actions">
+          <button class="secondary" type="button" id="clone" disabled><svg aria-hidden="true"><use href="./icons.svg#git-fork"></use></svg>Clone from GitHub</button>
+          <button class="primary" type="button" id="open-folder" disabled><svg aria-hidden="true"><use href="./icons.svg#folder-open"></use></svg>Open folder</button>
+        </div>
+      </div>
+      <p class="message" id="project-message" role="status">Checking local tools…</p>
+      <div id="recent" hidden>
+        <div class="section-header">
+          <h2>Recent projects</h2>
+          <label class="search"><svg aria-hidden="true"><use href="./icons.svg#search"></use></svg><input type="search" id="project-filter" aria-label="Search recent projects" placeholder="Search projects" autocomplete="off"></label>
+        </div>
+        <ul class="project-list" id="project-list"></ul>
+      </div>
+      <div class="empty" id="empty" hidden>
+        <div class="empty-icon"><svg aria-hidden="true"><use href="./icons.svg#boxes"></use></svg></div>
+        <h2>No recent projects</h2>
+        <p>Open a repository to configure its index and start browsing code.</p>
+      </div>
+    </section>
+    <section id="settings" aria-labelledby="settings-title" hidden>
+      <div class="page-header">
+        <div>
+          <h1 id="settings-title">Settings</h1>
+          <p>Desktop app information and local tools.</p>
+        </div>
+      </div>
+      <section class="settings-card" aria-labelledby="tools-title">
+        <h2 id="tools-title">Local tools</h2>
+        <dl class="tool-list">
+          <div><dt>Git</dt><dd id="git-version">Checking…</dd></div>
+          <div><dt>GitHub CLI <span>Optional</span></dt><dd id="gh-version">Checking…</dd></div>
+        </dl>
+      </section>
+      <section class="settings-card" aria-labelledby="diagnostics-title">
+        <h2 id="diagnostics-title">Diagnostics</h2>
+        <p>Save app and tool versions, startup events and the latest index report. No source code, file paths or credentials. Nothing is uploaded.</p>
+        <div class="settings-actions"><button class="secondary" type="button" id="save-report">Save diagnostics ZIP…</button></div>
+        <p class="message" id="report-message" role="status" hidden></p>
+      </section>
+      <section class="settings-card" aria-labelledby="updates-title">
+        <h2 id="updates-title">Updates</h2>
+        <p id="update-version">CodeAtlas Desktop</p>
+        <div class="settings-actions">
+          <button type="button" class="primary" id="check-update"><svg aria-hidden="true"><use href="./icons.svg#refresh-cw"></use></svg>Check for updates</button>
+          <button type="button" class="secondary" id="releases"><svg aria-hidden="true"><use href="./icons.svg#external-link"></use></svg>Releases and downloads</button>
+        </div>
+        <p class="message" id="update-message" role="status" hidden></p>
+      </section>
+    </section>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+</body>
+</html>

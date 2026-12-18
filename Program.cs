@@ -1,11 +1,23 @@
 using System.Diagnostics;
+using System.Net;
 using Microsoft.Extensions.Caching.Memory;
 
+if (args is ["--inspect-repo",var repository])
+{
+    try { Console.WriteLine(Desktop.Inspect(repository)); }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        Console.Error.WriteLine("Could not inspect a local Git repository at the selected folder.");
+        Environment.ExitCode=2;
+    }
+    return;
+}
 if (args.Contains("--help") || args.Contains("-h"))
 {
     Console.WriteLine(Options.Help);
     return;
 }
+if (args.Contains("--desktop")) Desktop.StartProtocol();
 Options options;
 GitSource git;
 string initial;
@@ -17,6 +29,7 @@ try
 }
 catch (Exception ex)
 {
+    if (args.Contains("--desktop")) DiagnosticReport.StartupFailure(ex);
     Console.Error.WriteLine(ex.Message);
     Console.Error.WriteLine(Options.Help);
     Environment.ExitCode = 2;
@@ -34,7 +47,7 @@ if (options.ExportUnityRefs is {} export)
     return;
 }
 
-string address = $"http://127.0.0.1:{options.Port}";
+string address = options.Desktop ? "desktop" : $"http://127.0.0.1:{options.Port}";
 var uptime = Stopwatch.StartNew();
 string serverId = Guid.NewGuid().ToString("N");
 var main = new IndexSession(git,options,initial,options.Ref!,address);
@@ -45,10 +58,23 @@ if (options.Benchmark)
     return;
 }
 
-var builder = WebApplication.CreateBuilder();
+var builder = options.Desktop
+    ? WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath=AppContext.BaseDirectory,WebRootPath="wwwroot" })
+    : WebApplication.CreateBuilder();
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
-builder.WebHost.UseUrls(address);
+if (options.Desktop)
+{
+    builder.WebHost.ConfigureKestrel(server=>
+    {
+        server.Configure(new ConfigurationBuilder().Build());
+        server.Listen(IPAddress.Loopback,Desktop.PreferredPort(git));
+    });
+    builder.WebHost.UseSockets(transport=>transport.CreateBoundListenSocket=Desktop.BindLoopback);
+    builder.Services.Configure<HostOptions>(host=>host.ShutdownTimeout=TimeSpan.FromSeconds(2));
+}
+else builder.WebHost.UseUrls(address);
 var app = builder.Build();
+if (options.Desktop) git.DesktopStop=app.Lifetime.ApplicationStopping;
 app.Use(async (context,next) =>
 {
     if (context.Request.Host.Host is not ("127.0.0.1" or "localhost"))
@@ -57,7 +83,8 @@ app.Use(async (context,next) =>
         return;
     }
     context.Response.Headers.CacheControl = "no-store";
-    context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'";
+    context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'"+
+        (options.Desktop?"; connect-src 'self' ipc: http://ipc.localhost":"");
     await next();
 });
 app.UseDefaultFiles();
@@ -65,17 +92,21 @@ app.UseStaticFiles();
 var reviews = new ReviewHub(git,options);
 if (options.WatchPrs>0 && reviews.Origin==null)
 {
+    if (options.Desktop) DiagnosticReport.StartupFailure(new ArgumentException());
     Console.Error.WriteLine("--watch-prs requires a GitHub origin in this repository.");
     Environment.ExitCode=2;
     return;
 }
 var builds = new SemaphoreSlim(1);
 var revisions = new ReviewIndex(git,options,main,address,builds,reviews.Origin,app.Lifetime.ApplicationStopping);
+var diagnostics=new DiagnosticReport(options,main,revisions,uptime);
+app.MapGet("/api/diagnostics.zip",()=>Results.File(diagnostics.Zip(),"application/zip","codeatlas-diagnostics.zip"));
 IndexSession? ForSha(string sha) => main.Sha==sha ? main : revisions.Get(sha);
 app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? preview, string? revision) =>
 {
     var snapshot=string.IsNullOrEmpty(revision) ? main : ForSha(revision);
     if (snapshot==null) return Results.StatusCode(410);
+    diagnostics.Observe();
     return snapshot.Status(sha,details,path,preview,serverId,(int)uptime.Elapsed.TotalSeconds,revisions.Monitor);
 });
 
@@ -169,35 +200,80 @@ reviews.Map(app,git,sha=>ForSha(sha)?.Sha==sha,serverId,revisions);
 
 async Task Watch(CancellationToken token)
 {
+    long interval=options.AutoFetch*1000L;
+    long nextFetch=interval==0?long.MaxValue:Environment.TickCount64+interval;
     do
     {
         try
         {
+            if (Environment.TickCount64>=nextFetch)
+            {
+                try
+                {
+                    await git.FetchOrigin(token);
+                    main.ReportFetch(null);
+                    diagnostics.Record(DiagnosticReport.EventKind.FetchReady);
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested && ex is not OutOfMemoryException)
+                {
+                    const string failure="Automatic fetch of origin did not complete.";
+                    main.ReportFetch(failure);
+                    diagnostics.Record(DiagnosticReport.EventKind.FetchFailed,ex);
+                    app.Logger.LogWarning("{FetchFailure}",failure);
+                }
+                nextFetch=Environment.TickCount64+interval;
+            }
             string next = git.Resolve(options.Ref!);
             if (main.Current?.Sha != next)
             {
                 await builds.WaitAsync(token);
-                try { main.Publish(next); }
+                try
+                {
+                    diagnostics.Record(DiagnosticReport.EventKind.IndexStarted);
+                    main.Publish(next);
+                    diagnostics.Record(DiagnosticReport.EventKind.IndexReady);
+                }
                 finally { builds.Release(); }
             }
             else if (main.Failure!=null) main.Fail(null);
         }
+        catch (Exception) when (token.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             main.Fail(ex.Message);
+            diagnostics.Record(DiagnosticReport.EventKind.IndexFailed,ex);
             app.Logger.LogError(ex,"Indexing failed");
         }
-        if (options.Watch == 0) break;
-        await Task.Delay(TimeSpan.FromSeconds(options.Watch),token);
+        if (options.Watch==0 && interval==0) break;
+        long watch=options.Watch==0?int.MaxValue:options.Watch*1000L;
+        long delay=Math.Max(1,Math.Min(watch,nextFetch-Environment.TickCount64));
+        await Task.Delay(TimeSpan.FromMilliseconds(delay),token);
     } while (!token.IsCancellationRequested);
 }
 app.Lifetime.ApplicationStarted.Register(() =>
 {
-    Console.WriteLine($"CodeAtlas: {address} · indexing {git.Name} ({options.Ref})");
+    if (options.Desktop)
+    {
+        string listening=app.Urls.Single(url=>url.StartsWith("http://127.0.0.1:",StringComparison.Ordinal));
+        Desktop.Protocol.WriteLine("CODEATLAS_READY "+listening);
+    }
+    else Console.WriteLine($"CodeAtlas: {address} · indexing {git.Name} ({options.Ref})");
+    diagnostics.Record(DiagnosticReport.EventKind.Started);
+    if (options.Desktop) _=Task.Run(()=>diagnostics.Sample(app.Lifetime.ApplicationStopping));
     _ = Task.Run(()=>Watch(app.Lifetime.ApplicationStopping));
     if (options.WatchPrs>0) _ = Task.Run(()=>revisions.Watch(reviews));
 });
-app.Run();
+if (options.Desktop)
+{
+    var launcher=new Thread(()=>Desktop.StopOnStdinClose(app.Lifetime)) { IsBackground=true,Name="Desktop launcher stdin" };
+    launcher.Start();
+}
+try { app.Run(); }
+catch (Exception ex) when (options.Desktop && ex is not OutOfMemoryException)
+{
+    diagnostics.Record(DiagnosticReport.EventKind.ServerFailed,ex);
+    throw;
+}
 
 record Stage(int Number, int Done, int Total, int Lines, int Symbols, int Errors, int Skipped, long Links=0)
 {

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdtempSync,mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from 'node:fs'
+import {copyFileSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
 import {createServer} from 'node:net'
@@ -38,7 +38,7 @@ await once(probe,'listening')
 const port=String(probe.address().port)
 probe.close()
 await once(probe,'close')
-async function check(state,extra=[],cycle=false){
+async function check(state,extra=[],cycle=false,fallback=false){
   const proc=spawn('dotnet',['bin/Release/net10.0/CodeAtlas.dll','--repo',cwd,'--unity',
     '--cache-dir',join(cwd,'cache'),'--port',port,...extra],{windowsHide:true})
   let log=''
@@ -66,7 +66,8 @@ async function check(state,extra=[],cycle=false){
         assert.match(warnings[0],/cycle/i)
         assert.equal(stats.unity.warnings,1)
         assert.equal(assemblies.filter(a=>a.name.startsWith('Loop')).flatMap(a=>a.references).length,1)
-      }else assert.deepEqual(warnings,[])
+      }else if(fallback)assert.deepEqual(warnings,['Assembly-CSharp-Editor uses fallback Editor settings.'])
+      else assert.deepEqual(warnings,[])
       const unit=name=>assemblies.find(a=>a.name===name)
       assert.equal(unit('Contracts').files,2)
       assert.deepEqual(unit('Game').references,['Contracts'])
@@ -118,6 +119,22 @@ const binaries=readdirSync(pack,{recursive:true}).filter(p=>p.endsWith('.dll'))
 assert.equal(binaries.length,1)
 write('bundle/'+binaries[0],'corrupt')
 assert.throws(()=>execFileSync('dotnet',[...cli,...args,'--benchmark'],{stdio:'pipe'}))
+
+// A project imported without loose Editor scripts has no Editor response
+// file. The new script in the Git snapshot still needs a package reference.
+write('Assets/Editor/Editor.cs','class Editor : S { void Log() => System.Console.WriteLine(1); }')
+git('add','Assets/Editor/Editor.cs')
+git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','--no-gpg-sign','-qm','editor fallback')
+const runtime=join(root,version,'System.Runtime.dll')
+const consoleRef=join(cwd,dag,'System.Console.ref.dll')
+for(const {name} of graph.assemblies){
+  if(name==='Assembly-CSharp-Editor')continue
+  write(dag+name+'.rsp','-define:UNITY_EDITOR\n-r:"'+core+'"\n-r:"'+runtime+'"\n'+
+    (name==='Game'?'-r:"'+consoleRef+'"\n':''))
+}
+copyFileSync(join(root,version,'System.Console.dll'),consoleRef)
+await check('saved',['--unity-refs',project],false,true)
+await check('hit',['--unity-refs',project],false,true)
 
 write('pkg/Base.asmdef',{name:'Contracts'})
 for(const [name,other] of [['LoopA','LoopB'],['LoopB','LoopA']]){

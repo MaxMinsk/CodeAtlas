@@ -673,6 +673,40 @@ const authLabels={
   git:'Git Credential Manager',gh:'GitHub CLI',token:'Environment token',
   anonymous:'Anonymous',offline:'Offline',demo:'Demo'
 }
+const uiFailures={errors:0,rejected:0}
+window.addEventListener('error',()=>uiFailures.errors++)
+window.addEventListener('unhandledrejection',()=>uiFailures.rejected++)
+const diagnosticsButton=()=>btn('saveReport','Save versions and index statistics locally. Source code, credentials and paths are excluded.','','Save diagnostics ZIP…')
+let savingReport=false
+async function saveReport(){
+  if(savingReport)return
+  savingReport=true
+  const notify=message=>{
+    const footer=dialog.open&&dialog.querySelector('.settingsFooter')
+    if(!footer)return toast(message)
+    const note=footer.querySelector('[role=status]')||document.createElement('span')
+    note.setAttribute('role','status')
+    note.textContent=message
+    footer.prepend(note)
+  }
+  try{
+    if(window.__TAURI__?.core?.invoke){
+      if(await window.__TAURI__.core.invoke('export_diagnostics',uiFailures))notify('Saved locally. Review the ZIP before sharing.')
+    }else{
+      const response=await fetch('/api/diagnostics.zip',{cache:'no-store'})
+      if(!response.ok||!response.headers.get('content-type')?.includes('application/zip'))throw Error()
+      const link=document.createElement('a')
+      link.href=URL.createObjectURL(await response.blob())
+      link.download='CodeAtlas-diagnostics-'+Date.now()+'.zip'
+      document.body.append(link)
+      link.click()
+      link.remove()
+      setTimeout(()=>URL.revokeObjectURL(link.href),60000)
+    }
+  }catch(error){
+    notify(typeof error==='string'?error:'Diagnostics unavailable. Try Settings in the desktop launcher.')
+  }finally{savingReport=false}
+}
 function settings(){
   modal('Settings',`<div class="settings">
     <div class="settingsNav" role="group" aria-label="Settings sections">
@@ -680,7 +714,7 @@ function settings(){
       <button type="button" data-settings-section="git" aria-pressed="false">Git &amp; GitHub</button>
     </div>
     <section class="settingsPanel" aria-label="Appearance"></section>
-    <div class="settingsFooter">${btn('status','Open backend statistics','layers','Backend statistics')}</div>
+    <div class="settingsFooter">${diagnosticsButton()}${btn('status','Open backend statistics','layers','Backend statistics')}</div>
   </div>`)
   const root=dialog.querySelector('.settings'), panel=root.querySelector('.settingsPanel')
   function appearance(){
@@ -807,9 +841,10 @@ Object.assign(actions,{
   search:()=>search(),text:()=>search('text'),
   dismiss:()=>dialog.close(),
   assemblies:()=>status?.stats.unityMode?showAssemblies(file?.assembly):toast('Assembly graph requires Unity mode'),
+  saveReport,
   status:async()=>{
     if(!status?.stats)return
-    modal('Backend · Index status','<div id="liveStats">'+statsPanel()+'</div>')
+    modal('Backend · Index status','<div id="liveStats">'+statsPanel()+'</div><div class="settingsFooter">'+diagnosticsButton()+'</div>')
     const update=await api('status',{details:true})
     if(status.sha===update.sha&&update.stats.target===status.stats.target){
       status.stats.diagnostics=update.stats.diagnostics
@@ -863,7 +898,7 @@ Object.assign(handlers,{
 
 async function handle(e){
   if(reviews.active())return
-  if(!status?.files&&!e.target.closest('[data-action="status"],[data-action="dismiss"],dialog'))return
+  if(!status?.files&&!e.target.closest('[data-action="status"],[data-action="settings"],[data-action="saveReport"],[data-action="dismiss"],dialog'))return
   const el=e.target.closest('[data-id]')
   popup.hidden=true
   if(e.target===dialog){
@@ -883,7 +918,7 @@ async function handle(e){
     for(const key of Object.keys(node.dataset||{})){
       if(Object.hasOwn(handlers,key)){
         if(key==='action'&&!file&&!['status','dismiss','search','text','solution','structure','history','branches','reviews','commits','fileHistory','assemblies',
-          'hideSide','settings','keys','smaller','bigger','resetFont'].includes(node.dataset[key]))return
+          'hideSide','saveReport','settings','keys','smaller','bigger','resetFont'].includes(node.dataset[key]))return
         return handlers[key](node.dataset[key])
       }
     }
@@ -1000,6 +1035,9 @@ function statsPanel(compactView=false){
     ${unityView(s.unity)}
     ${updateView(s.incremental)}
     <div class="flexStats"><span>${s.textOnly?'Text only':s.unityMode?'Unity · Git'+(s.unityPack?' + reference pack':s.unity?.editorRefs?' + Editor DLLs':''):'Roslyn · single assembly'} · ${s.watch?'Checks every '+s.watch+'s':'Static snapshot'}</span><span>Uptime ${duration(s.uptime)}</span></div>
+    ${s.autoFetch?'<div class="flexStats"><span>Fetch origin · '+number(s.autoFetch)+'s</span><span>'+(s.autoFetchAt?
+      (s.autoFetchError?'Failed · ':'Updated · ')+new Date(s.autoFetchAt).toLocaleTimeString():'Waiting for first fetch')+'</span></div>':''}
+    ${s.autoFetchError?'<div class="warn">'+esc(s.autoFetchError)+'</div>':''}
     ${monitorView(s.monitor)}
     ${diagnosticsView(s)}
   </div>`
@@ -1016,7 +1054,7 @@ function monitorView(m){
     +(m.error||m.failed?'<div class="warn">'+esc(m.error||m.failed)+'</div>':'')
 }
 function showStats(){
-  const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped||s.cache.warning
+  const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped||s.cache.warning||s.autoFetchError
   $('#branch').textContent=revisionBranch||s.branch
   if(s.monitor){
     reviews.monitor(s.monitor)
@@ -1027,7 +1065,7 @@ function showStats(){
   $('#indexed').title='Backend statistics · '+s.memory+' MiB'
   $('#indexed').className=warning?'attention':status.preview?'previewStatus':s.busy?'pending':''
   $('#indexed').innerHTML=icon(s.busy?'refresh-cw':warning?'circle-dot':'circle-check')+
-    (s.error?'Index failed':status.preview?'Indexing '+number(s.overall)+'%':s.busy?(file?'Updating…':p.number<0?'Opening…':'Indexing '+number(s.overall)+'%'):s.cache.warning?'Cache issue':warning?'Partial index':s.textOnly?'Text only':'Indexed')
+    (s.error?'Index failed':status.preview?'Indexing '+number(s.overall)+'%':s.busy?(file?'Updating…':p.number<0?'Opening…':'Indexing '+number(s.overall)+'%'):s.cache.warning?'Cache issue':s.autoFetchError?'Fetch failed':warning?'Partial index':s.textOnly?'Text only':'Indexed')
   $('#sha').innerHTML=icon('git-commit-horizontal')+(status.sha||s.target).slice(0,7)
   for(const button of $$('nav [data-action="graph"],nav [data-action="find"]'))button.disabled=!semanticReady()
   if(!file)$('#initialStats').innerHTML=statsPanel(true)
@@ -1100,7 +1138,7 @@ async function refresh(){
     $('#indexed').textContent='Offline'
     if(!file){
       if(!status?.files){
-        $('#initialStats').textContent=error.message+' · Retrying…'
+        $('#initialStats').innerHTML=esc(error.message)+' · Retrying…'+(window.__TAURI__?'<div class="settingsFooter">'+diagnosticsButton()+'</div>':'')
         status=null
       }
     }

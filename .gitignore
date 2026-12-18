@@ -4,3 +4,9 @@ obj/
 node_modules/
 .vs/
 .idea/
+desktop/backend/
+desktop/gen/
+desktop/target/
+desktop/ui/atlas.svg
+desktop/ui/icons.svg
+desktop/ui/jetbrains.woff2

@@ -1,0 +1,224 @@
+// Run dotnet build -c Release, then node tests/desktop.mjs [DLL or published executable].
+import assert from 'node:assert/strict'
+import {execFileSync,spawn} from 'node:child_process'
+import {createHash} from 'node:crypto'
+import {mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync,existsSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {delimiter,dirname,join,resolve} from 'node:path'
+import {setTimeout as pause} from 'node:timers/promises'
+import {fileURLToPath} from 'node:url'
+
+const atlas=process.argv[2]?resolve(process.argv[2]):fileURLToPath(new URL('../bin/Release/net10.0/CodeAtlas.dll',import.meta.url))
+const command=atlas.endsWith('.dll')?'dotnet':atlas
+const entry=atlas.endsWith('.dll')?[atlas]:[]
+const workspace=mkdtempSync(join(tmpdir(),'CodeAtlas desktop '))
+const repo=join(workspace,'repo')
+const cwd=join(workspace,'unrelated')
+const project=join(repo,'Unity Project')
+const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GIT_|^ATLAS_START_DIR$/i.test(key))),
+  GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:join(workspace,'gitconfig'),GIT_ALLOW_PROTOCOL:'file',
+  GIT_AUTHOR_NAME:'Fixture',GIT_AUTHOR_EMAIL:'fixture@example.invalid',
+  GIT_COMMITTER_NAME:'Fixture',GIT_COMMITTER_EMAIL:'fixture@example.invalid'}
+const running=new Set()
+
+function gitAt(dir,args,input){return execFileSync('git',args,{cwd:dir,env,input,encoding:'utf8',stdio:'pipe'}).trim()}
+const git=(...args)=>gitAt(repo,args)
+function write(path,text){mkdirSync(dirname(path),{recursive:true});writeFileSync(path,text)}
+async function until(action,message){
+  for(let i=0;i<200;i++){
+    const result=await action()
+    if(result)return result
+    await pause(50)
+  }
+  throw Error(message)
+}
+function inspect(folder){
+  const row=execFileSync(command,[...entry,'--inspect-repo',folder],{cwd,env,encoding:'utf8',timeout:15000}).trimEnd()
+  assert(!row.includes('\n') && !row.includes('placeholder-password'),'Inspection must output one safe JSON line')
+  return JSON.parse(row)
+}
+function desktop(args,extra={}){
+  const child=spawn(command,[...entry,'--desktop','--repo',repo,'--no-cache',...args],{cwd,env:{...env,...extra},windowsHide:true})
+  const closed=new Promise(done=>child.once('close',(code,signal)=>done({code,signal})))
+  let stdout='',stderr='',failure
+  child.on('error',error=>{failure=error})
+  child.stdout.on('data',chunk=>stdout+=chunk)
+  child.stderr.on('data',chunk=>stderr+=chunk)
+  const session={
+    child,closed,
+    get log(){return stdout+'\n'+stderr},
+    async address(){
+      return until(()=>{
+        if(failure)throw failure
+        if(child.exitCode!==null)throw Error('Desktop sidecar exited early\n'+session.log)
+        return /^CODEATLAS_READY (http:\/\/127\.0\.0\.1:\d+)\r?$/m.exec(stdout)?.[1]
+      },'Timed out waiting for desktop handshake')
+    },
+    async close(){
+      child.stdin.end()
+      const result=await Promise.race([closed,pause(5000,null,{ref:false})])
+      assert.deepEqual(result,{code:0,signal:null},session.log)
+      assert.equal((stdout.match(/^CODEATLAS_READY /gm)??[]).length,1,session.log)
+      running.delete(session)
+    }
+  }
+  running.add(session)
+  return session
+}
+
+async function ready(address,sha){
+  let status
+  try{
+    return await until(async()=>{
+      const response=await fetch(address+'/api/status',{signal:AbortSignal.timeout(2000)})
+      status=await response.json()
+      assert(!status.stats.error,status.stats.error)
+      if(status.ready && status.sha===sha)return status
+    },'Desktop index did not become ready for '+sha)
+  }catch(error){throw Error(error.message+'\nLast status: '+JSON.stringify(status),{cause:error})}
+}
+
+function slowGit(){
+  const shim=join(workspace,'git-shim')
+  const bin=join(shim,'bin')
+  const marker=join(shim,'started')
+  const release=join(shim,'release')
+  const actual=execFileSync(process.platform==='win32'?'where.exe':'which',['git'],{encoding:'utf8'}).trim().split(/\r?\n/)[0]
+  write(join(shim,'Git.csproj'),'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><AssemblyName>git</AssemblyName></PropertyGroup></Project>')
+  write(join(shim,'NuGet.Config'),'<configuration><packageSources><clear /></packageSources></configuration>')
+  write(join(shim,'Program.cs'),String.raw`using System.Diagnostics;
+if(args.Contains("ls-tree"))
+{
+    File.WriteAllText(Environment.GetEnvironmentVariable("SLOW_GIT_STARTED")!, Environment.ProcessId.ToString());
+    var until=DateTime.UtcNow.AddSeconds(25);
+    while(!File.Exists(Environment.GetEnvironmentVariable("SLOW_GIT_RELEASE")) && DateTime.UtcNow<until) Thread.Sleep(25);
+    return 1;
+}
+var info=new ProcessStartInfo(Environment.GetEnvironmentVariable("SLOW_GIT_REAL")!) { UseShellExecute=false };
+foreach(var arg in args) info.ArgumentList.Add(arg);
+using var child=Process.Start(info)!;
+child.WaitForExit();
+return child.ExitCode;`)
+  execFileSync('dotnet',['build',join(shim,'Git.csproj'),'-o',bin,'--configfile',join(shim,'NuGet.Config')],{timeout:30000})
+  const pathKey=Object.keys(env).find(key=>key.toLowerCase()==='path')??'PATH'
+  return {marker,release,env:{[pathKey]:bin+delimiter+env[pathKey],SLOW_GIT_REAL:actual,
+    SLOW_GIT_STARTED:marker,SLOW_GIT_RELEASE:release}}
+}
+
+try{
+  mkdirSync(repo)
+  mkdirSync(cwd)
+  git('init','-q','-b','main')
+  git('config','core.autocrlf','false')
+  write(join(project,'ProjectSettings','ProjectVersion.txt'),'m_EditorVersion: 6000.0.0f1\n')
+  write(join(project,'Assets','Fixture.asmdef'),'{"name":"Fixture"}\n')
+  const game='Unity Project/Assets/Game.cs'
+  write(join(repo,game),'using System.Collections.Generic; public class Game { public List<int> Items => new(); }\n')
+  write(join(repo,'README.txt'),'not C#\n')
+  git('add','.')
+  git('commit','-qm','Unity fixture')
+  const primary=git('rev-parse','HEAD')
+  git('remote','add','origin','https://fixture:placeholder-password@github.com/Fixture/Example.git')
+  git('update-ref','refs/heads/develop',primary)
+  git('update-ref','refs/remotes/origin/develop',primary)
+  git('update-ref','refs/remotes/origin/main',primary)
+  git('symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/main')
+  const first=inspect(join(project,'Assets'))
+  assert.deepEqual({...first,path:resolve(first.path)}, {path:resolve(repo),name:'repo',branch:'origin/develop',
+    branches:['develop','main','origin/develop','origin/main'],unity:true,unityRefs:null,github:'Fixture/Example',files:1})
+
+  const rsp=join(project,'Library','Bee','artifacts','ExampleE.dag','Fixture.rsp')
+  write(rsp,`-define:UNITY_EDITOR\n-r:"${join(dirname(atlas),'CodeAtlas.dll')}"\n`)
+  assert.equal(resolve(inspect(project).unityRefs),resolve(project))
+  rmSync(rsp)
+  write(join(project,'unity-references.json'),'{}')
+  assert.equal(inspect(project).unityRefs,null,'Invalid reference data should fall back to basic Unity mode')
+  git('update-ref','-d','refs/remotes/origin/develop')
+  assert.equal(inspect(repo).branch,'develop')
+  git('update-ref','-d','refs/heads/develop')
+  assert.equal(inspect(repo).branch,'origin/main')
+
+  const canonical=process.platform==='win32'?resolve(first.path).toUpperCase():resolve(first.path)
+  const preferred=20000+createHash('sha256').update(canonical).digest().readUInt32BE()%20000
+  const sidecar=desktop(['--offline','--ref','main'])
+  const address=await sidecar.address()
+  assert.equal(address,'http://127.0.0.1:'+preferred)
+  const status=await ready(address,primary)
+  assert.equal(status.stats.progress.errors,0,'Standalone output must contain usable Roslyn references')
+  const page=await fetch(address+'/')
+  assert.equal(page.status,200)
+  assert.match(await page.text(),/CodeAtlas/)
+  assert.equal((await fetch(address+'/app.js')).status,200)
+
+  const collision=desktop(['--offline','--ref','main'])
+  const alternate=await collision.address()
+  assert.notEqual(alternate,address)
+  await ready(alternate,primary)
+  await collision.close()
+  await sidecar.close()
+  const restart=desktop(['--offline','--ref','main'])
+  assert.equal(await restart.address(),address)
+  await restart.close()
+  assert.deepEqual(readdirSync(cwd),[],'Desktop should work without writing to its working directory')
+  assert.throws(()=>execFileSync(command,[...entry,'--desktop','--repo',repo,'--port','5318'],{cwd,env,stdio:'pipe',timeout:5000}),
+    error=>error.status===2 && error.stderr.toString().includes('omit --port'))
+
+  const remote=join(workspace,'remote.git')
+  const author=join(workspace,'author')
+  gitAt(workspace,['clone','--bare',repo,remote])
+  gitAt(workspace,['clone',remote,author])
+  write(join(author,game),'public class RemoteGame {}\n')
+  gitAt(author,['add',game])
+  gitAt(author,['commit','-qm','Remote update'])
+  const newest=gitAt(author,['rev-parse','HEAD'])
+  gitAt(author,['push','origin','main'])
+  git('remote','set-url','origin',remote)
+  git('config','--add','remote.origin.fetch','+refs/heads/*:refs/heads/injected/*')
+  write(join(repo,game),'uncommitted checkout text\n')
+  const before=git('status','--porcelain')
+  const fetcher=desktop(['--ref','origin/main','--auto-fetch','1'])
+  const fetchAddress=await fetcher.address()
+  const fetched=await ready(fetchAddress,newest)
+  assert.equal(fetched.stats.autoFetch,1)
+  assert(Number.isFinite(Date.parse(fetched.stats.autoFetchAt)))
+  assert.equal(fetched.stats.autoFetchError,null)
+  assert.equal(git('rev-parse','refs/remotes/origin/main'),newest)
+  assert.equal(git('rev-parse','HEAD'),primary)
+  assert.equal(git('for-each-ref','refs/heads/injected/'),'')
+  assert.equal(git('status','--porcelain'),before)
+  assert.equal(readFileSync(join(repo,game),'utf8'),'uncommitted checkout text\n')
+  assert(!existsSync(join(repo,'.git','FETCH_HEAD')))
+  git('remote','set-url','origin',join(workspace,'redacted-missing-origin'))
+  await until(async()=>{
+    const response=await fetch(fetchAddress+'/api/status',{signal:AbortSignal.timeout(2000)})
+    const status=await response.json()
+    if(!status.stats.autoFetchError)return
+    assert.equal(status.stats.autoFetchError,'Automatic fetch of origin did not complete.')
+    assert(Date.parse(status.stats.autoFetchAt)>=Date.parse(fetched.stats.autoFetchAt))
+    assert.equal(status.sha,newest)
+    return true
+  },'Automatic fetch error did not appear in status')
+  await fetcher.close()
+
+  const slow=slowGit()
+  const closing=desktop(['--offline','--ref','main'],slow.env)
+  let slowPid
+  try{
+    await closing.address()
+    slowPid=await until(()=>existsSync(slow.marker)&&Number(readFileSync(slow.marker,'utf8')),'Slow Git fixture did not start indexing')
+    await closing.close()
+    assert.throws(()=>process.kill(slowPid,0),{code:'ESRCH'},'Desktop shutdown should terminate the active Git child')
+  }finally{
+    writeFileSync(slow.release,'')
+  }
+  console.log('PASS: desktop inspection, Unity fallback, launcher handshake, stable port and collision, semantic index, local fetch isolation, and EOF during indexing')
+}catch(error){
+  for(const session of running)console.error(session.log)
+  throw error
+}finally{
+  for(const session of running){
+    if(session.child.exitCode===null && session.child.signalCode===null)session.child.kill()
+    await session.closed
+  }
+  rmSync(workspace,{recursive:true,force:true,maxRetries:5})
+}

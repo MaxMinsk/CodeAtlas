@@ -161,7 +161,8 @@ footer svg{width:13px;height:13px}
 .fontControls button:hover:enabled,.settingsToolsBar button:hover:enabled{background:var(--hover)}
 .settingsToolsBar{justify-content:space-between;padding:0 3px 7px;font-size:13px}
 .settingsToolsBar strong{font-weight:550}
-.settingsFooter{display:flex;justify-content:flex-end;padding:6px 13px 8px;border-top:1px solid var(--border)}
+.settingsFooter{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:6px 13px 8px;border-top:1px solid var(--border)}
+.settingsFooter [role=status]{flex-basis:100%;font-size:12px;overflow-wrap:anywhere}
 .settingsFooter button{color:#b9d5ff;font-size:12px}
 .settingsFacts{margin:0;font-size:13px}
 .settingsFacts>div{display:grid;grid-template-columns:minmax(105px,1fr) minmax(0,1.45fr);align-items:baseline;gap:12px;padding:7px 3px;border-bottom:1px solid var(--border)}

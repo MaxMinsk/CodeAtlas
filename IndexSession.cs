@@ -10,23 +10,32 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
     public string Target => Volatile.Read(ref target);
     public string? Failure => Volatile.Read(ref failed);
     public bool Busy => elapsed.IsRunning;
-    public double Percent => Volatile.Read(ref stage).Overall(options.TextOnly);
+    public Stage ProgressStage => Volatile.Read(ref stage);
+    public CacheStatus DiskStatus => Volatile.Read(ref disk);
+    public long PeakMiB => Volatile.Read(ref peak);
+    public bool FetchFailed => Volatile.Read(ref fetch).Error!=null;
+    public DateTimeOffset? FetchTime => Volatile.Read(ref fetch).At;
+    public double Percent => ProgressStage.Overall(options.TextOnly);
     public void Fail(string? message)
     {
         elapsed.Stop();
         Volatile.Write(ref failed,message);
     }
+    public void ReportFetch(string? error) => Volatile.Write(ref fetch,new(DateTimeOffset.UtcNow,error));
+
     public IResult Status(string? sha,bool? details,string? path,bool? preview,string serverId,int uptime,object? monitor)
     {
         var pending=Volatile.Read(ref browsing);
         var data = Volatile.Read(ref current);
         var error = Volatile.Read(ref failed);
         var progress = Volatile.Read(ref stage);
+        var fetchState=Volatile.Read(ref fetch);
         var stats = new {
             progress, overall=progress.Overall(options.TextOnly), target=Volatile.Read(ref target), busy=elapsed.IsRunning,
             elapsed=Math.Round(elapsed.Elapsed.TotalSeconds,1), uptime,
             memory=SampleMemory(), peak=Volatile.Read(ref peak), managed=GC.GetTotalMemory(false)/1048576,
             serverId, repositoryKey=git.RepositoryKey, monitor, review, incremental=data?.Incremental, unityMode=options.Unity, unityPack=data?.Unity?.UsesPack, unity=data?.Unity?.Summary,
+            autoFetch=review?0:options.AutoFetch, autoFetchAt=fetchState.At, autoFetchError=fetchState.Error,
             fileScanned=path!=null && pending?.Scanned(path)==true, name=git.Name, branch, watch=review?0:options.Watch, options.TextOnly, options.Demo,
             lastIndexed=data?.Indexed, indexedFiles=data?.Files.Count, indexedSeconds=data?.Seconds,
             references=data?.References, error, cache=Volatile.Read(ref disk),
@@ -43,6 +52,8 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
     }
 
     Stage stage = new(-1,0,0,0,0,0,0);
+    private sealed record FetchState(DateTimeOffset? At,string? Error);
+    FetchState fetch = new(null,null);
     CacheStatus disk = new(options.NoCache?"disabled":"checking");
     ErrorSummary diagnostics = new();
     string? failed = null;

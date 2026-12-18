@@ -1,0 +1,170 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub path: String,
+    pub name: String,
+    pub branch: String,
+    unity: bool,
+    unity_refs: Option<String>,
+    github: Option<String>,
+    git_auth: bool,
+    offline: bool,
+    watch: u32,
+    watch_prs: u32,
+    auto_fetch: u32,
+    no_cache: bool,
+    text_only: bool,
+    #[serde(rename = "maxKiB")]
+    max_kib: u32,
+    includes: Vec<String>,
+    excludes: Vec<String>,
+    defines: Vec<String>,
+}
+
+impl Project {
+    pub fn args(&self) -> Result<Vec<String>, String> {
+        if !Path::new(&self.path).is_absolute() || !Path::new(&self.path).is_dir() {
+            return Err(
+                "Project folder not found. Open the repository at its new location.".into(),
+            );
+        }
+        if self.branch.trim().is_empty()
+            || self.branch.starts_with('-')
+            || self.branch.contains(['\n', '\r', '\0'])
+        {
+            return Err("Choose a local branch or Git revision.".into());
+        }
+        let mut args = vec![
+            "--desktop".into(),
+            "--repo".into(),
+            self.path.clone(),
+            "--ref".into(),
+            self.branch.clone(),
+            "--watch".into(),
+            self.watch.to_string(),
+            "--max-kib".into(),
+            self.max_kib.to_string(),
+        ];
+        if self.text_only {
+            args.push("--text-only".into());
+        } else if self.unity {
+            if let Some(dir) = &self.unity_refs {
+                if !Path::new(dir).is_absolute() || !Path::new(dir).is_dir() {
+                    return Err(
+                        "Unity references folder not found. Update the project settings.".into(),
+                    );
+                }
+                args.extend(["--unity-refs".into(), dir.clone()]);
+            } else {
+                args.push("--unity".into());
+            }
+        }
+        if self.no_cache {
+            args.push("--no-cache".into());
+        }
+        if self.offline {
+            args.push("--offline".into());
+        } else {
+            if self.github.is_some() && self.git_auth {
+                args.push("--github-git-auth".into());
+            }
+            if self.github.is_some() && !self.no_cache && self.watch_prs > 0 {
+                args.extend(["--watch-prs".into(), self.watch_prs.to_string()]);
+            }
+            if self.auto_fetch > 0 {
+                args.extend(["--auto-fetch".into(), self.auto_fetch.to_string()]);
+            }
+        }
+        for (flag, values) in [
+            ("--include", &self.includes),
+            ("--exclude", &self.excludes),
+            ("--define", &self.defines),
+        ] {
+            for value in values {
+                args.extend([flag.to_string(), value.clone()]);
+            }
+        }
+        Ok(args)
+    }
+}
+
+// Keep launcher settings outside the checkout and the read-only application bundle.
+pub struct Projects {
+    file: PathBuf,
+    lock: Mutex<()>,
+}
+impl Projects {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            file: dir.join("projects.json"),
+            lock: Mutex::new(()),
+        }
+    }
+    pub fn read(&self) -> Result<Vec<Project>, String> {
+        match fs::read(&self.file) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| format!("Invalid project settings. Check {}.", self.file.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+            Err(e) => Err(format!("Cannot read recent projects: {e}")),
+        }
+    }
+    pub fn update(
+        &self,
+        path: &str,
+        project: Option<&Project>,
+        recent: bool,
+    ) -> Result<(), String> {
+        let _guard = self.lock.lock().map_err(|_| "Settings unavailable")?;
+        let mut projects = self.read()?;
+        let index = projects.iter().position(|p| p.path == path);
+        if let Some(i) = index {
+            projects.remove(i);
+        }
+        if let Some(project) = project {
+            projects.insert(if recent { 0 } else { index.unwrap_or(0) }, project.clone());
+        }
+        let dir = self.file.parent().unwrap();
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        serde_json::to_writer_pretty(&mut temp, &projects).map_err(|e| e.to_string())?;
+        temp.as_file().sync_all().map_err(|e| e.to_string())?;
+        temp.persist(&self.file)
+            .map_err(|e| format!("Could not save your projects: {e}"))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn serialized_projects_and_arguments() {
+        let root = tempfile::tempdir().unwrap();
+        let project:Project=serde_json::from_value(serde_json::json!({
+            "name":"Sample","path":root.path(),"branch":"origin/main","unity":true,"unityRefs":null,
+            "github":"team/name","gitAuth":true,"offline":true,"autoFetch":60,"watch":60,"watchPrs":60,
+            "noCache":false,"textOnly":false,"maxKiB":1024,"includes":["Assets/My Code"],"excludes":[],"defines":["DEMO"]
+        })).unwrap();
+        let args = project.args().unwrap();
+        assert!(args.contains(&"Assets/My Code".to_owned()));
+        assert!(args.contains(&"--offline".to_owned()));
+        assert!(!args.iter().any(|a| matches!(
+            a.as_str(),
+            "--auto-fetch" | "--github-git-auth" | "--watch-prs"
+        )));
+        let store = Projects::new(root.path().to_owned());
+        store.update(&project.path, Some(&project), true).unwrap();
+        store.update(&project.path, Some(&project), false).unwrap();
+        assert_eq!(store.read().unwrap(), vec![project.clone()]);
+        store.update(&project.path, None, false).unwrap();
+        assert!(store.read().unwrap().is_empty());
+        assert!(root.path().exists());
+    }
+}

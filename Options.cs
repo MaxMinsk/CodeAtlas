@@ -5,6 +5,8 @@ sealed class Options
     public string? Repository { get; private set; }
     public string? Ref { get; set; }
     public bool Demo => Repository == null;
+    public bool Desktop { get; private set; }
+    public int AutoFetch { get; private set; }
     public bool TextOnly { get; private set; }
     public bool Unity { get; private set; }
     public string? UnityRefs { get; private set; }
@@ -27,6 +29,9 @@ sealed class Options
         CodeAtlas (no arguments = Starfall demo)
         ./atlas /path/to/git/repo [options]
         dotnet run -c Release -- --repo /path/to/git/repo [options]
+          --inspect-repo DIR   report local repository and Unity settings as JSON
+          --desktop            serve a local repo on a preferred loopback port until stdin closes
+          --auto-fetch 60      update origin tracking refs on this interval (desktop only)
           --ref develop        local ref, tag, SHA, origin/develop or HEAD
                                default: origin/develop, develop, HEAD (first available)
           --review-repo OWNER/NAME   add GitHub repository to review queue (repeatable)
@@ -54,6 +59,7 @@ sealed class Options
     public static Options Parse(string[] args)
     {
         var o = new Options();
+        bool explicitPort=false;
         string root = Environment.GetEnvironmentVariable("ATLAS_START_DIR") ?? Environment.CurrentDirectory;
         for (int i = 0; i < args.Length; i++)
         {
@@ -73,6 +79,8 @@ sealed class Options
             switch (arg)
             {
                 case "--repo": o.Repository = Path.GetFullPath(Value(),root); break;
+                case "--desktop": o.Desktop = true; break;
+                case "--auto-fetch": o.AutoFetch = Number(1,86400); break;
                 case "--ref": o.Ref = Value(); break;
                 case "--include": o.Includes.Add(Prefix()); break;
                 case "--exclude": o.Excludes.Add(Prefix()); break;
@@ -101,7 +109,7 @@ sealed class Options
                 case "--watch-prs": o.WatchPrs = Number(30,86400); break;
                 case "--watch": o.Watch = Number(0,86400); break;
                 case "--max-kib": o.MaxKiB = Number(1,65536); break;
-                case "--port": o.Port = Number(1024,65535); break;
+                case "--port": o.Port = Number(1024,65535); explicitPort=true; break;
                 case "--text-only": o.TextOnly = true; break;
                 case "--cache-dir": o.CacheDir = Path.GetFullPath(Value(),root); break;
                 case "--no-cache": o.NoCache = true; break;
@@ -109,6 +117,11 @@ sealed class Options
                 default: throw new ArgumentException("Unknown option: "+arg);
             }
         }
+        if (o.Desktop && (o.Demo || o.Benchmark || o.ExportUnityRefs!=null))
+            throw new ArgumentException("--desktop requires --repo and runs in server mode");
+        if (o.Desktop && explicitPort) throw new ArgumentException("--desktop selects its own port; omit --port");
+        if (o.AutoFetch>0 && (!o.Desktop || o.Offline))
+            throw new ArgumentException("--auto-fetch requires online desktop mode");
         if (o.GithubGitAuth && (o.Offline || o.Demo))
             throw new ArgumentException("--github-git-auth requires an online repository");
         if (o.WatchPrs>0 && (o.Demo || o.Offline || o.NoCache || o.Benchmark || o.ExportUnityRefs!=null))

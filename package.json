@@ -1,7 +1,14 @@
 {
   "type": "module",
+  "scripts": {
+    "desktop:prepare": "node desktop/build.mjs prepare",
+    "desktop:bundle": "node desktop/build.mjs bundle",
+    "desktop:build": "node desktop/build.mjs build",
+    "desktop:dev": "node desktop/build.mjs dev"
+  },
   "devDependencies": {
     "@fontsource/jetbrains-mono": "^5.3.1",
+    "@tauri-apps/cli": "^2.13.1",
     "lucide-static": "^1.94.0"
   }
 }

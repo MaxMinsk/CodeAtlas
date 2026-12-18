@@ -32,9 +32,13 @@ sealed class UnityReferences
     {
         var settings = For(name);
         // GUIDs for dependencies outside Git cannot be mapped to names here.
-        var implicitRefs = name is "Assembly-CSharp" or "Assembly-CSharp-Editor" ||
-            external.Any(k=>k.StartsWith("GUID:",StringComparison.OrdinalIgnoreCase));
-        var requested = implicitRefs ? settings.PackageNames.Concat(external) : external;
+        var predefined = name is "Assembly-CSharp" or "Assembly-CSharp-Editor";
+        var implicitRefs = predefined || external.Any(k=>k.StartsWith("GUID:",StringComparison.OrdinalIgnoreCase));
+        // Unity may have compiled only asmdefs in this checkout. For a new
+        // predefined assembly, reuse package metadata already present in Bee.
+        // Do not broaden dependencies of asmdefs or an existing Editor profile.
+        IEnumerable<string> packageNames = predefined && !Has(name) ? packages.Keys : settings.PackageNames;
+        var requested = implicitRefs ? packageNames.Concat(external) : external;
         return settings.Libraries.Concat(requested.Where(packages.ContainsKey).Select(n=>packages[n]));
     }
 

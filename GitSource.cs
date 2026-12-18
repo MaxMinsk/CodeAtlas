@@ -9,6 +9,7 @@ record Revision(string Sha, string Author, string Date, string Message);
 sealed class GitSource(string directory)
 {
     public string? ReviewObjectsPath { get; set; }
+    public CancellationToken DesktopStop { private get; set; }
     public string Name => new DirectoryInfo(directory).Name;
     public string RepositoryKey { get; } = Convert.ToHexStringLower(
         System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(directory))))[..24];
@@ -24,8 +25,8 @@ sealed class GitSource(string directory)
             options.Ref = "develop";
             return demo;
         }
-        if (!Directory.Exists(options.Repository)) throw new DirectoryNotFoundException(options.Repository);
-        var repo = new GitSource(new GitSource(options.Repository).Run("rev-parse","--show-toplevel").TrimEnd('\n'));
+        var repo=OpenDirectory(options.Repository);
+        if (options.Desktop && options.Ref==null) options.Ref=Desktop.RepositoryBranches(repo).Branch;
         if (options.Ref == null)
         {
             var refs = repo.Run("for-each-ref","--format=%(refname)","refs/heads/develop","refs/remotes/origin/develop").Split('\n');
@@ -33,6 +34,49 @@ sealed class GitSource(string directory)
                 : refs.Contains("refs/heads/develop") ? "develop" : "HEAD";
         }
         return repo;
+    }
+
+    public static GitSource OpenDirectory(string path)
+    {
+        if (!Directory.Exists(path)) throw new DirectoryNotFoundException(path);
+        var (root,limited)=new GitSource(path).RunLimited(32768,"rev-parse","--show-toplevel");
+        if (limited) throw new IOException("The Git repository path is too long.");
+        return new GitSource(root.TrimEnd('\r','\n'));
+    }
+
+    public async Task FetchOrigin(CancellationToken token)
+    {
+        string aliases=Run("for-each-ref","--format=%(symref)","refs/remotes/origin/");
+        if (aliases.Split('\n',StringSplitOptions.RemoveEmptyEntries).Any(refname=>!refname.StartsWith("refs/remotes/origin/",StringComparison.Ordinal)))
+            throw new InvalidOperationException("An origin tracking ref points outside the tracking namespace.");
+
+        string hooks=OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
+        var info=StartInfo("-c","credential.interactive=false","-c","core.askPass=","-c","core.hooksPath="+hooks,
+            "-c","fetch.writeCommitGraph=false","fetch","--quiet","--atomic","--no-tags","--no-prune","--no-prune-tags",
+            "--no-recurse-submodules","--no-write-fetch-head","--no-auto-maintenance","--refmap=","--","origin",
+            "+refs/heads/*:refs/remotes/origin/*","^refs/heads/HEAD");
+        info.Environment.Remove("GIT_ASKPASS");
+        info.Environment["SSH_ASKPASS_REQUIRE"]="never";
+        info.Environment["GCM_INTERACTIVE"]="never";
+        info.Environment["GIT_SSH_COMMAND"]="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes";
+        info.Environment["GIT_ALLOW_PROTOCOL"]="file:git:http:https:ssh";
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        using var process=Process.Start(info) ?? throw new InvalidOperationException("Git could not start.");
+        using var closing=StopWithDesktop(process);
+        process.StandardInput.Close();
+        var output=process.StandardOutput.BaseStream.CopyToAsync(Stream.Null,timeout.Token);
+        var errors=process.StandardError.BaseStream.CopyToAsync(Stream.Null,timeout.Token);
+        try
+        {
+            await Task.WhenAll(process.WaitForExitAsync(timeout.Token),output,errors).WaitAsync(timeout.Token);
+            if (process.ExitCode!=0) throw new InvalidOperationException("Git could not fetch origin.");
+        }
+        finally
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree:true); }
+            catch (InvalidOperationException) when (process.HasExited) { }
+        }
     }
 
     public Dictionary<string,string> Blobs(string sha, Func<string,bool> select)
@@ -76,11 +120,11 @@ sealed class GitSource(string directory)
     public IEnumerable<(string Path,string? Code)> ReadBlobs(Dictionary<string,string> entries, int maxKiB, bool strictText=false)
     {
         var info = StartInfo();
-        info.RedirectStandardInput = true;
         info.StandardInputEncoding = new UTF8Encoding(false);
         info.ArgumentList.Add("cat-file");
         info.ArgumentList.Add("--batch");
         using var proc = Process.Start(info)!;
+        using var closing = StopWithDesktop(proc);
         var errors = proc.StandardError.ReadToEndAsync();
         using var input = new BufferedStream(proc.StandardOutput.BaseStream,65536);
         byte[] header = new byte[128], discard = new byte[32768];
@@ -146,6 +190,8 @@ sealed class GitSource(string directory)
     {
         const int limit = 65536;
         using var process = Process.Start(StartInfo(args))!;
+        using var closing = StopWithDesktop(process);
+        process.StandardInput.Close();
         var errors = process.StandardError.ReadToEndAsync();
         var field = new StringBuilder();
         var buffer = new char[8192];
@@ -183,6 +229,8 @@ sealed class GitSource(string directory)
     public (string Output, bool Truncated) RunLimited(int limit, params string[] args)
     {
         using var process = Process.Start(StartInfo(args))!;
+        using var closing = StopWithDesktop(process);
+        process.StandardInput.Close();
         var errors = process.StandardError.ReadToEndAsync();
         try
         {
@@ -203,7 +251,7 @@ sealed class GitSource(string directory)
     {
         var info = new ProcessStartInfo("git")
         {
-            WorkingDirectory = directory, RedirectStandardOutput = true,
+            WorkingDirectory = directory, RedirectStandardInput = true, RedirectStandardOutput = true,
             RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8,
             UseShellExecute = false, CreateNoWindow = true
         };
@@ -219,6 +267,13 @@ sealed class GitSource(string directory)
         return info;
     }
 
+    private CancellationTokenRegistration StopWithDesktop(Process process) => DesktopStop.Register(static state =>
+    {
+        var child=(Process)state!;
+        try { if (!child.HasExited) child.Kill(entireProcessTree:true); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+    },process);
+
     private (string Output, int ExitCode) Execute(string? author, string? date, bool allowFalse, params string[] args)
     {
         var info = StartInfo(args);
@@ -232,6 +287,8 @@ sealed class GitSource(string directory)
             }
         }
         using var proc = Process.Start(info)!;
+        using var closing = StopWithDesktop(proc);
+        proc.StandardInput.Close();
         var error = proc.StandardError.ReadToEndAsync();
         string result = proc.StandardOutput.ReadToEnd();
         proc.WaitForExit();

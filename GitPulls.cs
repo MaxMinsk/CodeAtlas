@@ -42,6 +42,32 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
         return entry.To ?? entry.Advertised ?? throw new ReviewException(404,"No Git revision available.");
     }
 
+    private async Task<(string From,string To)> CommitRange(string sha,int number,string head,CancellationToken token)
+    {
+        var entry=await Get(sha,number,token);
+        if ((entry.To??entry.Advertised)!=head)
+            throw new ReviewException(409,"PR changed. Refresh the review before reading its commits.");
+        entry=Comparison(entry,token);
+        if (entry.From==null || entry.To==null) throw new ReviewException(404,entry.Description);
+        // Merged Git-ref reviews display the merge result, but only commits
+        // introduced by its second parent belong in the PR commit list.
+        return (entry.From,entry.Advertised??entry.To);
+    }
+
+    public async Task<PullCommitPage> Commits(string sha,int number,string head,int page,CancellationToken token)
+    {
+        var (from,to)=await CommitRange(sha,number,head,token);
+        return CommitReview.PullHistory(git,from,to,page);
+    }
+
+    public async Task<string> VerifyCommit(string sha,int number,string head,string id,CancellationToken token)
+    {
+        var (from,to)=await CommitRange(sha,number,head,token);
+        CommitReview.Resolve(git,to,id);
+        if (git.IsAncestor(id,from)) throw new ReviewException(404,"This commit is outside the pull request.");
+        return to;
+    }
+
     public async Task<ReviewHead[]> OpenHeads(string sha,CancellationToken token)
     {
         var entries=await Read(sha,true,token);

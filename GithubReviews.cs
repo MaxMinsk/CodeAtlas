@@ -45,7 +45,14 @@ internal sealed partial class GithubReviews
     public string AuthMode => selected?.Mode ?? (accessToken is not null ? "token" : cli.Value is not null ? "gh" : "anonymous");
     public string AccountId { get; }=Guid.NewGuid().ToString("N");
 
-    public async Task<PullPage> List(string state, string? author, string? query, int page, CancellationToken token)
+    private static bool IsRequestedReviewer(JsonElement pull,string login)
+    {
+        var reviewers=Child(pull,"requested_reviewers");
+        return reviewers.ValueKind==JsonValueKind.Array && reviewers.EnumerateArray().Any(user=>
+            Text(user,"login").Equals(login,StringComparison.OrdinalIgnoreCase));
+    }
+
+    public async Task<PullPage> List(string state, string? author, string? query, int page, bool requested, CancellationToken token)
     {
         if (page < 1) throw new ReviewException(400, "Choose a positive page number.");
         string stateFilter = state switch
@@ -58,6 +65,12 @@ internal sealed partial class GithubReviews
         };
 
         var search = new StringBuilder($"repo:{repository} is:pr{stateFilter}");
+        if (requested)
+        {
+            if (AuthMode=="anonymous")
+                throw new ReviewException(401,"Sign in to GitHub to see your review requests. Choose an account in Project settings → Git & GitHub.");
+            search.Append(" review-requested:@me");
+        }
         author = author?.Trim();
         if (!string.IsNullOrEmpty(author))
         {
@@ -67,9 +80,13 @@ internal sealed partial class GithubReviews
                 author = "app/" + author[..^5].Replace("app/", "", StringComparison.Ordinal);
             search.Append(" author:").Append(author);
         }
+        // Pin the reviewer even when the CLI default changes externally.
+        string? login=requested ? await Identity(token) : null;
         if (query?.StartsWith('#')==true && int.TryParse(query.AsSpan(1),NumberStyles.None,CultureInfo.InvariantCulture,out int number) && number>0)
         {
-            var row=ParsePull((await Request(PullPath(number),token)).Body);
+            var pull=(await Request(PullPath(number),token)).Body;
+            if (login!=null && !IsRequestedReviewer(pull,login)) return new PullPage([],0,false,[]);
+            var row=ParsePull(pull);
             bool include=page==1 && (state=="all" || state==row.State) &&
                 (string.IsNullOrEmpty(author) || row.Author.Equals(author,StringComparison.OrdinalIgnoreCase));
             return new PullPage(include?[row]:[],include?1:0,false,[row.Author]);
@@ -119,9 +136,7 @@ internal sealed partial class GithubReviews
         int Priority(JsonElement pull)
         {
             if(string.IsNullOrEmpty(login))return 0;
-            var reviewers=Child(pull,"requested_reviewers");
-            if(reviewers.ValueKind==JsonValueKind.Array && reviewers.EnumerateArray().Any(user=>
-                Text(user,"login").Equals(login,StringComparison.OrdinalIgnoreCase)))return 2;
+            if(IsRequestedReviewer(pull,login))return 2;
             return Author(pull).Equals(login,StringComparison.OrdinalIgnoreCase)?1:0;
         }
         return result.Body.EnumerateArray().Select(p=>new ReviewHead(Number(p,"number"),Text(Child(p,"head"),"sha"),this,Priority(p)))

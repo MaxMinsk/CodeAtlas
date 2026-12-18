@@ -132,7 +132,11 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
   function setCurrent(entry) {
     if (current) current.element.tabIndex = -1
     current = entry
-    entry.element.tabIndex = 0
+    if (entry) entry.element.tabIndex = 0
+  }
+  const visible = entry => !entry.row.hunk?.body.hidden
+  function syncTabStop() {
+    if (!current || !visible(current)) setCurrent(entries.find(visible))
   }
 
   function entryAt(target) {
@@ -198,6 +202,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
       if (entries.length) {
         const chosen = getSelected()
         setCurrent(byRow.get(chosen?.side === 'RIGHT' ? chosen.row : undefined)?.[0] || entries[0])
+        syncTabStop()
         setStatus('Symbols ready', 'Click a symbol for actions. F12 goes to its declaration. Shift+F12 finds usages.')
       } else setStatus('No symbols in diff')
     } catch (error) {
@@ -230,11 +235,13 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
     const entry = entryAt(event.target)
     if (entry && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
       ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
-      const next = entries[entries.indexOf(entry) + (event.key === 'ArrowLeft' ? -1 : 1)]
-      if (next) {
+      const step = event.key === 'ArrowLeft' ? -1 : 1
+      for (let i = entries.indexOf(entry) + step; entries[i]; i += step) {
+        if (!visible(entries[i])) continue
         event.preventDefault()
         event.stopPropagation()
-        next.element.focus()
+        entries[i].element.focus()
+        break
       }
       return
     }
@@ -242,18 +249,19 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
     else if (event.target === scroller) {
       const action = navigationAction(event)
       const chosen = getSelected()
-      const fallback = !chosen ? current : chosen.side === 'RIGHT'
+      const fallback = !chosen || chosen.row.hunk?.body.hidden ? current : chosen.side === 'RIGHT'
         ? (current?.row === chosen.row ? current : byRow.get(chosen.row)?.[0]) : undefined
       if (action !== 'menu') activate(event, fallback, action)
     }
   })
   retry.addEventListener('click', load)
   load()
+  return syncTabStop
 }
 
 let nextHintId = 0
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, commentHint, viewMode }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, commentHint, viewMode, folds }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -347,6 +355,44 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   if (mode.childElementCount) toolbar.append(mode)
   panel.append(scroller)
 
+  const hunks = rows.filter(row => row.kind === 'hunk')
+  let syncTabStop
+  const toggleFile = button('', 'rd-file-toggle')
+  const showFile = button('Show file changes', 'rd-reveal-file')
+  function setFileFolded(folded) {
+    if (folded && composer) return revealComposer(composer)
+    // Keep the scroll container sized while folded so a round trip through
+    // the file list preserves the exact horizontal and vertical position.
+    scroller.inert = folded
+    showFile.hidden = !folded
+    toggleFile.setAttribute('aria-expanded', String(!folded))
+    toggleFile.title = folded ? 'Expand file diff' : 'Collapse file diff'
+    toggleFile.setAttribute('aria-label', toggleFile.title)
+  }
+  if (hasLines) {
+    scroller.id = 'rd-diff-' + ++nextHintId
+    toggleFile.setAttribute('aria-controls', scroller.id)
+    toggleFile.addEventListener('click', () => setFileFolded(!scroller.inert))
+    toolbar.prepend(toggleFile)
+    showFile.addEventListener('click', () => {
+      setFileFolded(false)
+      scroller.focus({ preventScroll: true })
+    })
+    panel.append(showFile)
+    setFileFolded(folds?.file === true)
+  }
+  function setHunkFolded(hunk, folded) {
+    if (folded && composer && hunk.body.contains(composer.node)) return revealComposer(composer)
+    hunk.body.hidden = folded
+    hunk.node.setAttribute('aria-expanded', String(!folded))
+    hunk.node.title = (folded ? 'Expand' : 'Collapse') + ' change ' + (hunk.index + 1)
+    syncTabStop?.()
+  }
+  function revealRow(row) {
+    if (scroller.inert) setFileFolded(false)
+    if (row?.hunk?.body.hidden) setHunkFolded(row.hunk, false)
+  }
+
   function displayRow(row, side) {
     return isSplit && side === 'LEFT' && row.oldNode ? row.oldNode : row.node
   }
@@ -375,6 +421,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   }
 
   function revealComposer(draft) {
+    revealRow(draft.row)
     draft.node.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     const target = draft.pending ? draft.node : draft.input
     target.focus({ preventScroll: true })
@@ -581,7 +628,25 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     row.oldNode?.classList.toggle('rd-has-comments', Boolean(row.leftNotes.querySelector('.rd-comment')))
   }
 
+  const foldedHunks = new Set(folds?.hunks)
+  let hunk
   for (const row of rows) {
+    if (row.kind === 'hunk' && hunks.length > 1) {
+      row.index = hunk ? hunk.index + 1 : 0
+      hunk = row
+      row.node = button(row.text, 'rd-hunk')
+      row.body = element('div', 'rd-hunk-body')
+      row.body.id = 'rd-hunk-' + ++nextHintId
+      row.node.setAttribute('aria-controls', row.body.id)
+      row.node.addEventListener('click', () => {
+        setHunkFolded(row, !row.body.hidden)
+        // A sticky header can be far above the viewport in normal flow.
+        if (row.body.hidden) row.node.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      })
+      setHunkFolded(row, foldedHunks.has(row.index))
+      continue
+    }
+    row.hunk = hunk
     if (row.kind === 'hunk' || row.kind === 'meta') {
       row.node = element('div', 'rd-' + row.kind, row.text)
       continue
@@ -695,12 +760,23 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       placeReply()
       active?.focus({ preventScroll: true })
     }
+    // Keep hidden discussions discoverable, including comments added during review.
+    const countLabel = count => count ? ' · ' + count + (count === 1 ? ' comment' : ' comments') : ''
+    showFile.textContent = 'Show file changes' + countLabel(commentCards.size)
+    if (hunks.length > 1) {
+      const counts = new Map()
+      for (const { row } of commentCards.values()) {
+        if (row) counts.set(row.hunk, (counts.get(row.hunk) || 0) + 1)
+      }
+      for (const hunk of hunks) hunk.node.dataset.foldLabel = ' · Folded' + countLabel(counts.get(hunk))
+    }
     for (const row of rows) if (row.leftNotes) markComments(row)
   }
 
   function revealComment(comment) {
     const target = commentCards.get(commentKey(comment))
     if (!target) return false
+    revealRow(target.row)
     if (target.row) select(target.row, target.side)
     target.card.scrollIntoView({ block: 'center', inline: 'nearest' })
     target.card.focus({ preventScroll: true })
@@ -709,6 +785,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
 
   function renderLayout() {
     const fragment = document.createDocumentFragment()
+    let section = fragment
     if (summary) fragment.append(summary)
     if (isSplit) {
       const labels = element('div', 'rd-pair rd-column-labels')
@@ -730,14 +807,18 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
         markComments(right)
       }
       node.append(oldSlot, newSlot)
-      fragment.append(node)
+      section.append(node)
     }
 
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index]
-      if (row.kind === 'hunk' || row.kind === 'meta') fragment.append(row.node)
+      if (row.kind === 'hunk' && row.body) {
+        section = row.body
+        section.replaceChildren()
+        fragment.append(row.node, section)
+      } else if (row.kind === 'hunk' || row.kind === 'meta') section.append(row.node)
       else if (!isSplit) {
-        fragment.append(row.node, row.leftNotes, row.rightNotes)
+        section.append(row.node, row.leftNotes, row.rightNotes)
         markComments(row)
       } else if (row.kind === 'context') pair(row, row)
       else {
@@ -752,7 +833,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
         for (let position = 0; position < Math.max(removed.length, added.length); position++) {
           pair(removed[position], added[position])
         }
-        fragment.append(...metadata)
+        section.append(...metadata)
         index = end - 1
       }
     }
@@ -798,6 +879,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   const side = normalizeSide(focusSide)
   const focused = byLine.get(side + ':' + Number(focusLine))
   if (focused) {
+    revealRow(focused)
     select(focused, side)
     requestAnimationFrame(() => {
       if (root.firstChild === panel && !composer) {
@@ -820,7 +902,8 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const row = byLine.get(side + ':' + line)
     if (row && row.text === text) startComposer(row, row.node.querySelector('.rd-add-comment'), null, restored)
   }
-  if (navigation) attachNavigation(navigation, rows, scroller, navStatus, retry,
+  if (navigation) syncTabStop = attachNavigation(navigation, rows, scroller, navStatus, retry,
     () => root.firstChild === panel, select, () => selected)
-  return { updateComments, revealComment }
+  return { updateComments, revealComment,
+    folds: () => ({ file: scroller.inert, hunks: hunks.filter(h => h.body?.hidden).map(h => h.index) }) }
 }

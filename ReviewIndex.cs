@@ -237,9 +237,12 @@ sealed class ReviewIndex
     }
 
     public async Task Open(string id,int? number,CancellationToken token,string? preserve=null,
-        GithubReviews? provider=null,Guid? client=null,long? order=null,string? historySource=null)
+        GithubReviews? provider=null,Guid? client=null,long? order=null,string? historySource=null,string? pullHead=null)
     {
         bool explicitOpen=preserve==null || client==null;
+        // Earlier commits use the PR ref for fetching, but indexing one must
+        // not mark the PR head as ready or keep the speculative history job.
+        int? headNumber=pullHead==null || id==pullHead ? number : null;
         lock(sync)
         {
             if(number is int pr)
@@ -256,7 +259,7 @@ sealed class ReviewIndex
             if (fetching is {Background:true} background && background.Sha!=id) background.Cancel.Cancel();
             foreach (var job in pool.Values.Where(s=>s.Pending && s.Background && s.Sha!=id).ToArray())
                 Abandon(job);
-            if (Reuse(id,number,preserve,explicitOpen,historySource)) return;
+            if (Reuse(id,headNumber,preserve,explicitOpen,historySource)) return;
             // Commit/branch lookup already verified that the object is local.
             // Don't block it behind a network fetch for an unrelated PR.
             if (number==null)
@@ -275,19 +278,19 @@ sealed class ReviewIndex
             lock(sync)
             {
                 VerifySelection(client,order,id);
-                if (Reuse(id,number,preserve,explicitOpen,historySource)) return;
+                if (Reuse(id,headNumber,preserve,explicitOpen,historySource)) return;
                 fetching=new(id,false,explicitOpen,cancel);
             }
             bool fetched;
-            try { fetched=await EnsureObjects(id,number,provider,cancel.Token); }
+            try { fetched=await EnsureObjects(id,number,provider,cancel.Token,pullHead); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && !stop.IsCancellationRequested)
             { throw Superseded(); }
             finally { lock(sync) fetching=null; }
             lock(sync)
             {
                 VerifySelection(client,order,id);
-                if (Reuse(id,number,preserve,explicitOpen,historySource)) return;
-                var slot=Enqueue(id,number,false);
+                if (Reuse(id,headNumber,preserve,explicitOpen,historySource)) return;
+                var slot=Enqueue(id,headNumber,false);
                 slot.Session.FetchedObjects=fetched;
                 slot.Explicit=explicitOpen;
                 slot.Preserve=preserve;
@@ -296,13 +299,18 @@ sealed class ReviewIndex
         finally { requests.Release(); }
     }
 
-    private async Task<bool> EnsureObjects(string id,int? number,GithubReviews? provider,CancellationToken token)
+    private async Task<bool> EnsureObjects(string id,int? number,GithubReviews? provider,CancellationToken token,string? pullHead=null)
     {
         try { if (git.Resolve(id)==id) return false; }
         catch (InvalidOperationException) { }
         if (number==null || objects==null)
             throw new ReviewException(404,"Revision not available locally. Missing PR objects require an online server with disk caching.");
-        try { await objects.Fetch(number.Value,id,provider,token); return true; }
+        try
+        {
+            await objects.Fetch(number.Value,pullHead??id,provider,token);
+            if (pullHead!=null && id!=pullHead) CommitReview.Resolve(git,pullHead,id);
+            return true;
+        }
         finally { ObjectsChecked?.Invoke(); }
     }
 

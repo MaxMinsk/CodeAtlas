@@ -3,6 +3,8 @@ import {createDiffPreferences} from './diff-preferences.js'
 import {avatar} from './avatars.js'
 import {reviewNavigation,reviewQueue,indexLabel} from './review-navigation.js'
 import {reviewCache,mergeReview} from './review-cache.js'
+import {reviewPositions} from './review-position.js'
+import {pickPullCommit} from './pull-commits.js'
 
 const draftPrefix='atlas.reviewDraft.'
 // CodeAtlas issues a new provider ID even when switching back to the same verified login.
@@ -118,25 +120,28 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   let commitAuthor="",commitQuery="",fileQuery=""
   let viewed=new Set(),anchor,diffView,commentFiles=new Map(),refreshing,blockedAccount
   let draftScope,resume
+  let requestedByMe=false,hideViewed=false,chosenCommit,returnToRow
+  const positions=reviewPositions()
+  const positionKey=()=>JSON.stringify([getStatus().stats.repositoryKey,selected.source,rowKey(selected),
+    details.reviewer||selected.accountId,details.headSha||details.sha,details.pullHead])
+  function savePosition(){
+    if(!details||!diffView)return
+    positions.save(positionKey(),details.files[focused]?.path,find('.rd-scroll'),diffView.folds?.())
+  }
   const cache=reviewCache(()=>getStatus().stats.serverId)
   const revisions=reviewQueue(request)
   let listRead,detailRead,fileRead,opening,checking,stale,latestMonitor
   function leaveFile(){
+    savePosition()
     if(opening&&find('.rv-notice'))find('.rv-notice').hidden=true
     fileRead?.abort()
     fileRead=new AbortController()
     opening=null
   }
   function leaveDetail(){
+    find('.rv-commits')?.close()
     const live=find('.rv-live')
     if(live&&checking){live.classList.remove('rv-checking');live.textContent=''}
-    if(details&&selected){
-      const entry=cache.peek(selected)
-      if(entry?.data===details){
-        entry.path=details.files[focused]?.path
-        entry.scroll=find('.rd-scroll')?.scrollTop
-      }
-    }
     leaveFile()
     revisions.release()
     detailRead?.abort()
@@ -151,7 +156,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       return Array.isArray(notes)?notes.filter(n=>n&&typeof n.body==='string'&&typeof n.path==='string'):[]
     }catch{return []}
   }
-  function viewKey(){return 'atlas.review.'+rowKey(selected)}
+  function viewKey(){
+    return 'atlas.review.'+JSON.stringify([getStatus().stats.repositoryKey,selected.source,
+      rowKey(selected),details.reviewer||selected.accountId])
+  }
   function readViewed(){
     viewed=new Set()
     if(!details.pull||!details.headSha)return
@@ -164,14 +172,15 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       }
     }catch{/* Local storage may be disabled. */}
   }
-  function toggleViewed(){
-    const file=details?.files[focused]
+  function toggleViewed(index=focused){
+    const file=details?.files[index]
     if(!file||!details.pull)return
     if(!viewed.delete(file.path))viewed.add(file.path)
     try{
       localStorage.setItem(viewKey(),JSON.stringify({head:details.headSha,paths:[...viewed]}))
-    }catch{/* Keep the current review usable in memory. */}
-    markFile()
+    }catch{toast('Viewed marks are only available until you leave this review.')}
+    if(hideViewed)renderFiles()
+    else markFile()
   }
   const staleMessage='The indexed revision changed. Return to code to load the new version.'
   function outdated(){
@@ -204,6 +213,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   function close(){
     if(!proceed())return
+    if(selected?.number&&details&&blockedAccount!==details)
+      returnToRow={number:selected.number,repo:selected.repo,prCommit:chosenCommit}
     if(details?.pull&&draftScope&&blockedAccount!==details){
       const drafts=reviewDrafts(draftScope)
       const latest=drafts.find(d=>d.head===details.headSha)
@@ -220,7 +231,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   window.addEventListener('beforeunload',event=>{
     if(dirty()){event.preventDefault();event.returnValue=''}
   })
-  window.addEventListener('pagehide',()=>revisions.release())
+  window.addEventListener('pagehide',()=>{if(active())savePosition();revisions.release()})
   root.addEventListener('cancel',e=>{e.preventDefault();close()})
   async function request(route,params={},body,signal){
     const s=getStatus()
@@ -238,17 +249,19 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   function setLink(){
     if(!selected)return
     const params=new URLSearchParams(lastHash.slice(1))
+    for(const key of ['pr','repo','source','prCommit','commit','diff','diffLine','diffSide','diffHead'])params.delete(key)
     if(view==='pulls'){
       params.set('pr',selected.number)
       params.set('repo',selected.repo)
       params.set('source',selected.source)
+      if(details?.pullHead)params.set('prCommit',details.sha)
     }else params.set('commit',selected.sha)
     const current=details?.files[focused]
     if(current)params.set('diff',current.path)
     if(anchor){
       params.set('diffLine',anchor.line)
       params.set('diffSide',anchor.side)
-      if(details.headSha)params.set('diffHead',details.headSha)
+      params.set('diffHead',details.headSha||details.sha)
     }
     history.replaceState(null,'','#'+params)
   }
@@ -256,7 +269,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     return details && (!selected.number||selected.repo===config.origin) ? details.headSha||details.sha : null
   }
   function revisionParams(id,row){
-    return row.number?{id,number:row.number,repo:row.repo,source:row.source}:{id}
+    return row.number?{id,number:row.number,repo:row.repo,source:row.source,
+      ...(details?.pullHead?{pullHead:details.pullHead}:{})}:{id}
   }
   async function browse(line,hit){
     const id=localRevision()
@@ -289,6 +303,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(seq!==fileId||obsolete||!proceed())return
       const url=new URL('/',location.origin)
       url.searchParams.set('revision',id)
+      savePosition()
       url.searchParams.set('back',location.hash.slice(1))
       if(path)url.hash=new URLSearchParams({file:path,line:hit?.line||line||1,col:hit?.column||1})
       location.assign(url)
@@ -328,7 +343,9 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       inputs('Search commits',commitQuery,commitAuthor):
       !sources.length?'':selector+
       '<div class="rv-toggle">'+['all','open','merged','closed'].map(s=>control(s,states[s])).join('')+'</div>'+
-      inputs('Search PRs or #',query,author)
+      inputs('Search PRs or #',query,author)+
+      (config.demo||config.offline?'':'<button class="rv-requested" data-rv="requested" aria-pressed="'+requestedByMe+
+        '" title="Filter by review requests for the current GitHub account">'+icon('check-check')+'Review requested from me</button>')
     markFilters()
     if(view==='pulls'&&sources.length){
       find('#rv-repo').onchange=e=>{
@@ -418,7 +435,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           queue.innerHTML=note(config.offline?'GitHub is disabled by --offline.':'No GitHub origin. Start CodeAtlas with --review-repo owner/name to add a repository.')
           return
         }
-        const results=await Promise.allSettled(repos.map(name=>request('pulls',{repo:name,state,q:query,author,page,refresh},null,signal)))
+        const results=await Promise.allSettled(repos.map(name=>request('pulls',{repo:name,state,q:query,author,page,refresh,
+          ...(requestedByMe?{requested:true}:{})},null,signal)))
         if(serial!==generation)return
         const pageRows=[]
         for(const [idx,res] of results.entries()){
@@ -474,60 +492,86 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         choice=rows.find(r=>r.number===initial.number&&r.repo===initial.repo)||
           {number:initial.number,repo:initial.repo,source:initial.source||'github'}
       }
+      if(initial?.returnToRow){
+        const saved=initial.returnToRow
+        choice=rows.find(r=>r.number===saved.number&&r.repo===saved.repo)
+        if(choice)initial.prCommit=saved.prCommit
+      }
       if(initial?.preferred)preferred=initial.preferred
-      if(choice||(!mobile()&&rows.length))await choose(choice||rows[0],initial?.anchor)
+      if(choice||(!mobile()&&rows.length))await choose(choice||rows[0],initial?.anchor,null,initial?.prCommit)
     }catch(error){
       if(serial===generation&&!quiet)queue.innerHTML=note(error.message)+control('refresh','Retry')
     }finally{if(serial===generation)loadingList=false}
   }
-  async function choose(row,requested,loaded){
+  function pullParams(row,head){
+    return {repo:row.repo,number:row.number,source:row.source,head}
+  }
+  function showCommits(){
+    const row=selected,head=details.pullHead||details.headSha
+    pickPullCommit(root,{number:row.number,current:chosenCommit,esc,icon,
+      load:(page,signal)=>request('pull/commits',{...pullParams(row,head),page},null,signal),
+      choose:id=>choose(row,null,null,id,head)})
+  }
+  async function choose(row,requested,loaded,commit,knownHead){
     if(!row||!proceed())return
     leaveDetail()
     const id=detailId
     selected=row;details=null;focused=-1;anchor=null;diffView=null
+    chosenCommit=commit
+    hideViewed=false
     root.classList.add('rv-chosen')
     const work=find('.rv-work')
     if(!obsolete)find('.rv-notice').hidden=true
-    const cached=loaded?null:cache.get(row)
+    const cached=loaded||commit?null:cache.get(row)
     if(!cached)work.innerHTML=loading('Reading changes…')+control('back','Back to list')
     listHighlight()
     try{
-      const data=loaded||cached?.data||(row.number?await request('pull',{repo:row.repo,number:row.number,source:row.source},null,detailRead.signal)
-        :await request('commit',{id:row.sha},null,detailRead.signal))
+      const pull=()=>request('pull',{repo:row.repo,number:row.number,source:row.source},null,detailRead.signal)
+      let data
+      if(commit){
+        const head=knownHead||(await pull()).headSha
+        if(id!==detailId)return
+        data=await request('pull/commit',{...pullParams(row,head),id:commit},null,detailRead.signal)
+        if(data.sha!==commit)throw Error('The commit changed. Reload this pull request.')
+        data.pullHead=head
+      }else data=loaded||cached?.data||(row.number?await pull():await request('commit',{id:row.sha},null,detailRead.signal))
       if(id!==detailId)return
       details=data
-      if(row.source==='demo')data.comments=demoNotes()
-      draftScope=row.number?{repo:row.repo,number:row.number,head:data.headSha,
+      if(row.source==='demo'&&!commit)data.comments=demoNotes()
+      draftScope=data.pull?{repo:row.repo,number:row.number,head:data.headSha,
         accountId:row.source==='demo'?'demo':draftAccount(data,getStatus().stats.serverId)}:null
       fileQuery=''
       const viewedReset=readViewed()
       if(!row.number)selected={...row,sha:data.sha}
-      else selected={...row,...data.pull,accountId:data.accountId}
-      if(!cached)cache.save(selected,data)
-      const restore=cached&&cached.path&&!preferred&&!requested
-      if(restore)preferred=cached.path
+      else if(!commit)selected={...row,...data.pull,accountId:data.accountId}
+      if(!cached&&!commit)cache.save(selected,data)
+      if(row.number&&!preferred&&!requested)preferred=positions.last(positionKey())||''
       listHighlight()
       updateBadges()
       const p=data.pull
       const [title,...rest]=p?[p.title]:data.message.split('\n')
       const description=(p?data.body:rest.join('\n')).trim()
-      const head=p?chip(p)+'<span class="rv-number">#'+p.number+'</span>':'<code>'+esc(short(data.sha))+'</code>'
-      const by=avatar((p||data).author,p?.avatarId)+esc((p||data).author||'Unknown')+' · '+date((p||data).date)
+      const head=row.number?(p?chip(p):'')+'<span class="rv-number">#'+row.number+'</span>':'<code>'+esc(short(data.sha))+'</code>'
+      const scope=row.number&&(data.headSha||data.pullHead)?
+        '<button type="button" data-rv="pr-commits" aria-haspopup="dialog" title="Browse individual commits">'+icon('git-commit-horizontal')+
+        (commit?esc(short(commit)):'Commits')+icon('chevron-down','small')+'</button>'+
+        (commit?control('all-changes','All changes'):''):''
+      const by=avatar((p||data).author,(p||data).avatarId)+esc((p||data).author||'Unknown')+' · '+date((p||data).date)
       const branches=p?esc(data.head)+' → '+esc(data.base):'Parent '+esc(short(data.parent)||'—')
       const files=data.files
       const sum=k=>files.reduce((n,f)=>n+f[k],0)
-      work.innerHTML='<div class="rv-summary"><div class="rv-summary-top">'+control('back','List','arrow-left')+head+
+      work.innerHTML='<div class="rv-summary"><div class="rv-summary-top">'+control('back','List','arrow-left')+head+scope+
         '<span class="rv-brief clip" title="'+branches+'">'+branches+'</span>'+
         '<span class="rv-by clip">'+by+'</span><div class="spacer"></div>'+
         (localRevision()&&localRevision()!==getStatus().sha?control('browse','Browse '+short(localRevision())):'')+
-        control('copy','Copy link','link')+(p?link(p.url):'')+reviewAccount(row,data)+
+        control('copy','Copy link','link')+(p?link(p.url)+reviewAccount(row,data):'')+
         '<button type="button" data-rv="summary" aria-expanded="true" aria-controls="rv-description" title="Collapse description" aria-label="Collapse description"><span>Description</span>'+icon('chevron-down')+'</button></div>'+
         '<div id="rv-description"><h2>'+esc(title)+'</h2><div class="rv-branch">'+(p?esc(row.repo)+' · ':'')+branches+'</div>'+
         (description?'<details class="rv-body"><summary>Description</summary><div>'+esc(description)+'</div></details>':'')+
         (p?'<details class="rv-comments"><summary></summary><div class="rv-comment-list"></div></details>':'')+
         (viewedReset?'<small class="rv-warn" role="status">Viewed marks reset because the PR head SHA changed to '+esc(short(data.headSha))+'.</small>':'')+
         (data.truncated?'<small class="rv-warn">Some files or patches are incomplete.</small>':'')+
-        (row.source==='demo'?'<div class="rv-demo">Demo · Use + on a line to try comments in this tab only.'+control('clear-notes','Clear demo comments')+'</div>':'')+
+        (p&&row.source==='demo'?'<div class="rv-demo">Demo · Use + on a line to try comments in this tab only.'+control('clear-notes','Clear demo comments')+'</div>':'')+
         (p&&row.source!=='demo'&&!data.canComment?'<small class="rv-warn">Read-only · '+esc(readOnlyReason(row,data))+'</small>':'')+
         '</div></div><div class="rv-filesbar">'+control('toggle-files',files.length>1?'<span class="rv-counter"></span>':files.length?'Files':'0 files','list-tree')+
         (files.length>1?control('prev','','arrow-up')+control('next','','arrow-down'):'')+
@@ -536,6 +580,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         '<div class="spacer"></div>'+(p&&files.length>1?'<span class="rv-progress" role="status"></span>'+control('unread','Next unread'):'')+
         (p&&files.length?control('viewed','Mark viewed'):'')+'</div>'+
         '<div class="rv-main'+(files.length<=1?' rv-collapsed':'')+'"><div class="rv-files" id="rv-tree">'+
+        (p&&files.length>1?'<button data-rv="hide-viewed" aria-pressed="false">Hide viewed</button>':'')+
         (files.length>4?'<input id="rv-findfile" type="search" placeholder="Filter files" aria-label="Filter changed files">':'')+
         '<div class="rv-filelist"></div></div><div class="rv-diff"></div></div>'
       const search=find('#rv-findfile')
@@ -564,7 +609,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       }
       if(chosen<0)chosen=files.findIndex(f=>f.path.endsWith('.cs')&&!viewed.has(f.path))
       if(chosen<0)chosen=files.findIndex(f=>!viewed.has(f.path))
-      const matching=files[chosen]?.path===preferred&&(!requested?.head||requested.head===data.headSha)
+      const matching=files[chosen]?.path===preferred&&(!requested?.head||requested.head===(data.headSha||data.sha))
       if(requested&&!matching){
         const notice=find('.rv-notice')
         notice.hidden=false
@@ -577,12 +622,11 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         setLink()
       }
       if(id===detailId&&cached){
-        const scroller=find('.rd-scroll')
-        if(restore&&scroller&&cached.scroll)scroller.scrollTop=cached.scroll
         checking=data
         void refreshPull(true,true)
       }
-    }catch(error){if(id===detailId)work.innerHTML=note(error.message)+control('back','Back to list')+control('retry','Retry')}
+    }catch(error){if(id===detailId)work.innerHTML=note(error.message)+(commit?control('all-changes','All changes'):'')+
+      control('back','Back to list')+control('retry','Retry')}
   }
   function listHighlight(){
     for(const b of many('[data-row]'))b.classList.toggle('rv-current',!!selectedRow(rows[b.dataset.row]))
@@ -616,12 +660,13 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       }).join('')
     }
     find('.rv-filelist').innerHTML=details.files.map((f,i)=>{
-      if(fileQuery&&!f.path.toLowerCase().includes(fileQuery))return ''
+      if(hideViewed&&viewed.has(f.path)||fileQuery&&!f.path.toLowerCase().includes(fileQuery))return ''
       const label=base(f.path)
-      return '<button data-rvfile="'+i+'" title="'+esc(f.path)+'"><span class="rv-mark rv-'+esc(f.status)+'">'+esc(f.status[0].toUpperCase())+
+      const check=details.pull?'<button type="button" class="rv-check" data-viewed="'+i+'" aria-label="Viewed '+esc(f.path)+'">'+icon('check','small')+'</button>':''
+      return '<div class="rv-file-row"><button data-rvfile="'+i+'" title="'+esc(f.path)+'"><span class="rv-mark rv-'+esc(f.status)+'">'+esc(f.status[0].toUpperCase())+
         '</span><div><strong>'+esc(label)+'</strong><small>'+esc(f.path.slice(0,-label.length))+'</small></div>'+
-        (counts.has(i)?'<b title="'+counts.get(i)+' inline comments">'+counts.get(i)+'</b>':'')+'</button>'
-    }).join('')||note('No matching files.')
+        (counts.has(i)?'<b title="'+counts.get(i)+' inline comments">'+counts.get(i)+'</b>':'')+'</button>'+check+'</div>'
+    }).join('')||note(hideViewed&&viewed.size===details.files.length?'All files viewed.':'No matching files.')
     const clear=find('[data-rv="clear-notes"]')
     if(clear)clear.hidden=!details.comments.length
     markFile()
@@ -717,7 +762,13 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     markDrafts()
     for(const el of many('[data-rvfile]')){
       el.classList.toggle('rv-current',+el.dataset.rvfile===focused)
-      el.classList.toggle('rv-read',viewed.has(details.files[+el.dataset.rvfile].path))
+      const read=viewed.has(details.files[+el.dataset.rvfile].path)
+      el.classList.toggle('rv-read',read)
+      const check=el.nextElementSibling
+      if(check){
+        check.setAttribute('aria-pressed',read)
+        check.title=read?'Mark unread':'Mark viewed'
+      }
     }
     const toggle=find('[data-rv="viewed"]')
     if(toggle){
@@ -732,9 +783,17 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       }
     }
     if(details.files.length<2)return
-    find('[data-rv="prev"]').disabled=focused<=0
-    find('[data-rv="next"]').disabled=focused<0||focused>=details.files.length-1
+    find('[data-rv="prev"]').disabled=stepFile(-1)<0
+    find('[data-rv="next"]').disabled=stepFile(1)<0
     find('.rv-counter').textContent=focused<0?details.files.length+' files':'File '+(focused+1)+' of '+details.files.length
+  }
+  function stepFile(direction){
+    if(!details||focused<0)return -1
+    for(let i=focused+direction;details.files[i];i+=direction){
+      const path=details.files[i].path
+      if((!hideViewed||!viewed.has(path))&&(!fileQuery||path.toLowerCase().includes(fileQuery)))return i
+    }
+    return -1
   }
   function syncTree(){
     const tree=find('[data-rv="toggle-files"]')
@@ -780,8 +839,9 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       let file=data.files[i]
       const path=file.path
       if(!file.patch&&!file.binary&&row.source!=='github'){
-        file=await request(row.number?'pull/file':'commit/file',row.number?
-          {repo:row.repo,number:row.number,head:data.headSha,path}:{id:data.sha,path},null,signal)
+        file=data.pullHead?await request('pull/commit/file',{...pullParams(row,data.pullHead),id:data.sha,path},null,signal):
+          await request(row.number?'pull/file':'commit/file',row.number?
+            {repo:row.repo,number:row.number,head:data.headSha,path}:{id:data.sha,path},null,signal)
         if(seq!==fileId)return
         data.files[i]=file
       }
@@ -795,6 +855,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         ?reviewNavigation({params:revisionParams(revision,row),path,current,getStatus,
             request:(route,params,body)=>request(route,params,body,signal),queue:revisions,onMonitor:monitor,
             jump:hit=>browse(null,hit),esc,icon,snippet}):null
+      if(navigation)updateBadges(revision)
       const submitComment=async (input,reply=false)=>{
         let c
         if(row.source==='demo'){
@@ -812,22 +873,24 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         if(seq===fileId){renderFiles();if(!obsolete)find('.rv-notice').hidden=true}
         return c
       }
-      const demo=row.source==='demo'
+      const demo=row.source==='demo'&&!data.pullHead
       const github=row.source==='github'&&data.canComment
       function onSelect(line,side){
         if(seq!==fileId)return
-        anchor={line,side,head:data.headSha}
+        anchor={line,side,head:data.headSha||data.sha}
         setLink()
       }
       const canComment=(demo||data.canComment)&&!file.truncated&&!file.binary
       const commentHint=canComment?null:
+        data.pullHead?'Commit diff · Select All changes to review comments or add one on the current PR.':
         !row.number?'This is a commit diff. Open the pull request in Pull requests to comment on its changed lines.':
         !data.canComment?'Read-only · '+readOnlyReason(row,data):
         file.binary?'Binary files do not support new line comments.':
         'This patch is incomplete. Open the PR on GitHub to start a new line comment.'
       const draftStore=(github||demo)&&blockedAccount!==data?githubDrafts({...draftScope,path}):null
+      const saved=row.number&&!position&&!focusDraft?positions.get(positionKey(),path):null
       diffView=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,
-        viewMode:diffPreferences(rowKey(row)),
+        viewMode:diffPreferences(rowKey(row)),folds:saved?.folds,
         onComment:submitComment,onReply:github?input=>submitComment(input,true):null,draftStore,
         focusDraft,onDraftChange:message=>{
           if(seq!==fileId)return
@@ -849,7 +912,12 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         scroll.removeEventListener('scroll',startReading)
         compactSummary(true)
       })
-      if(commentHint&&!data.canComment&&canChooseAccount(row)){
+      if(saved&&scroll&&!dest.querySelector('.rd-input')){
+        if(saved.top>=32)compactSummary(true)
+        scroll.scrollTop=saved.top
+        scroll.scrollLeft=saved.left
+      }
+      if(commentHint&&data.pull&&!data.canComment&&canChooseAccount(row)){
         dest.querySelector('.rd-comment-hint span')?.insertAdjacentHTML('beforeend',' '+reviewAccount(row,data))
       }
       if(commentHint&&!demo&&/^https:\/\/github\.com\//.test(data.pull?.url)){
@@ -868,7 +936,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(!getStatus()?.sha||!proceed())return
     if(next==='pulls'){
       if(resume&&!initial.number)initial=resume
-      resume=null
+      if(returnToRow&&!initial.number)initial={...initial,returnToRow}
+      resume=returnToRow=null
     }
     if(!active()){
       lastHash=location.hash
@@ -881,7 +950,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const serial=++generation
     clearTimeout(timer)
     view=next;path=initial.path||'';preferred=initial.preferred||''
-    if(initial.number){state='all';author=query=''}
+    if(initial.number){state='all';author=query='';requestedByMe=false}
     if(initial.id)commitAuthor=commitQuery=''
     shell()
     try{
@@ -981,13 +1050,15 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const pr=Number(hash.get('pr')),preferred=hash.get('diff')
     const line=Number(hash.get('diffLine')),side=hash.get('diffSide')
     const anchor=Number.isSafeInteger(line)&&line>0&&['LEFT','RIGHT'].includes(side)?{line,side,head:hash.get('diffHead')}:null
-    if(Number.isInteger(pr)&&pr>0)await open('pulls',{number:pr,repo:hash.get('repo'),source:hash.get('source'),preferred,anchor})
+    if(Number.isInteger(pr)&&pr>0)await open('pulls',{number:pr,repo:hash.get('repo'),source:hash.get('source'),preferred,anchor,
+      prCommit:hash.get('prCommit')||undefined})
     else if(hash.get('commit'))await open('commits',{id:hash.get('commit'),preferred,anchor})
   }
   root.addEventListener('click',async event=>{
     const b=event.target.closest('button')
     if(!b)return
     if(b.dataset.row!=null)return choose(rows[+b.dataset.row])
+    if(b.dataset.viewed!=null)return toggleViewed(+b.dataset.viewed)
     if(b.dataset.rvfile!=null)return showFile(+b.dataset.rvfile)
     if(b.dataset.rvcomment!=null)return findComment(details?.comments?.[+b.dataset.rvcomment])
     const action=b.dataset.rv
@@ -1018,19 +1089,30 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(Object.hasOwn(states,action)){state=action;markFilters();return load()}
     switch(action){
       case 'close':return close()
+      case 'pr-commits':return showCommits()
+      case 'all-changes':return choose(selected)
+      case 'requested':
+        requestedByMe=!requestedByMe
+        b.setAttribute('aria-pressed',requestedByMe)
+        return load()
+      case 'hide-viewed':
+        hideViewed=!hideViewed
+        b.setAttribute('aria-pressed',hideViewed)
+        b.textContent=hideViewed?'Show all files':'Hide viewed'
+        return renderFiles()
       case 'back':return root.classList.remove('rv-chosen')
       case 'pulls':case 'commits':return open(action)
       case 'file-history':return open('commits',{path:currentPath(),preferred:currentPath()})
       case 'all-history':return open('commits')
       case 'reset':
         if(view==='commits')commitAuthor=commitQuery=''
-        else {state='all';query=author=''}
+        else {state='all';query=author='';requestedByMe=false}
         filters()
         return load()
       case 'more':if(!loadingList)return load({append:true});break
       case 'refresh':
-        return config?load({refresh:true,initial:{...selected,id:selected?.sha,preferred:details?.files[focused]?.path,anchor}}):open(view)
-      case 'retry':return choose(selected)
+        return config?load({refresh:true,initial:{...selected,id:selected?.sha,prCommit:chosenCommit,preferred:details?.files[focused]?.path,anchor}}):open(view)
+      case 'retry':return choose(selected,null,null,chosenCommit)
       case 'retry-file':return showFile(focused)
       case 'browse':return browse()
       case 'drafts':return showDrafts()
@@ -1049,8 +1131,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           if(!viewed.has(details.files[i].path))return showFile(i)
         }
         return
-      case 'prev':return showFile(focused-1)
-      case 'next':return showFile(focused+1)
+      case 'prev':return showFile(stepFile(-1))
+      case 'next':return showFile(stepFile(1))
       case 'toggle-files':
         find('.rv-main').classList.toggle(filesOverlay.matches?'rv-expanded':'rv-collapsed')
         return syncTree()
@@ -1063,27 +1145,29 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(event.code==='KeyV'&&!event.repeat)toggleViewed()
     if(event.code==='KeyJ'||event.code==='KeyK'){
       event.preventDefault()
-      void showFile(focused+(event.code==='KeyJ'?1:-1))
+      void showFile(stepFile(event.code==='KeyJ'?1:-1))
     }
   })
-  function updateBadges(){
+  function updateBadges(preparing){
     const stats=latestMonitor||getStatus().stats.monitor
-    if(!stats?.items)return
-    const items=new Map(stats.items.map(item=>[item.sha,item]))
-    const byNumber=new Map(stats.items.filter(item=>item.number).map(item=>[item.number,item]))
+    const pool=stats?.items||[]
+    const items=new Map(pool.map(item=>[item.sha,item]))
+    const byNumber=new Map(pool.filter(item=>item.number).map(item=>[item.number,item]))
     for(const button of many('[data-row]')){
       const row=rows[button.dataset.row]
       if(!row||row.number&&row.repo!==config.origin)continue
-      const sha=selectedRow(row)?localRevision():row.headSha||row.sha||cache.peek(row)?.data.headSha
+      const sha=(selectedRow(row)?details?.pullHead||localRevision():null)||row.headSha||row.sha||cache.peek(row)?.data.headSha
       const badge=button.querySelector('.rv-index')
-      const item=sha?items.get(sha):byNumber.get(row.number)
-      const label=sha?indexLabel(item):item?.state==='ready'?'Recent index':indexLabel(item)
-      if(badge.textContent!==label){
-        badge.textContent=label
-        badge.hidden=!label
-        badge.dataset.state=item?.state||''
-      }
-      badge.title=label?(sha?'Code navigation · ':'Last known revision · ')+short(item.sha):''
+      const item=sha===getStatus().sha&&getStatus().ready?{state:'ready',sha}:
+        sha?items.get(sha)??(sha===preparing?{state:'preparing',sha}:null):byNumber.get(row.number)
+      const label=!item?(row.number?'On demand':''):!sha&&item.state==='ready'?'Recent index':indexLabel(item)
+      if(badge.textContent!==label)badge.textContent=label
+      badge.hidden=!label
+      badge.dataset.state=item?.state||'idle'
+      badge.style.setProperty('--indexed',Math.min(100,Math.max(0,Math.floor(item?.progress||0)))+'%')
+      badge.title=item?(sha?'Code navigation · ':'Last known revision · ')+short(item.sha)+
+        (item.state==='indexing'&&stats?.currentBuild?.stageLabel?' · '+stats.currentBuild.stageLabel:''):
+        'Open a C# diff to load navigation from cache or start indexing'
     }
   }
   function monitor(stats){

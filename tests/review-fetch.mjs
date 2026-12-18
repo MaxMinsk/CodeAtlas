@@ -37,7 +37,12 @@ if(Path.GetFileNameWithoutExtension(Environment.ProcessPath)=="gh"){
     if(args is ["auth","status",..])return 0;
     if(args is ["api","repos/Fixture/Game/pulls/7",..]){
         Console.WriteLine("HTTP/2.0 200\n");
-        Console.WriteLine(JsonSerializer.Serialize(new {head=new {sha=Env("HEAD")}}));
+        Console.WriteLine(JsonSerializer.Serialize(new {head=new {sha=Env("HEAD")},@base=new {sha=Env("BASE")},commits=2}));
+        return 0;
+    }
+    if(args is ["api","repos/Fixture/Game/pulls/7/commits?per_page=100&page=1",..]){
+        Console.WriteLine("HTTP/2.0 200\n");
+        Console.WriteLine(JsonSerializer.Serialize(new[]{new {sha=Env("EARLY")},new {sha=Env("HEAD")}}));
         return 0;
     }
     return 2;
@@ -81,11 +86,14 @@ function fixture(){
   git(temp,'clone','-q','--no-local',author,repo)
   git(repo,'remote','set-url','origin',remote)
   writeFileSync(join(repo,file),draft)
+  const early=commit('public class Intermediate {}')
   writeFileSync(join(author,'Review.asmdef'),'{"name":"Review"}')
   git(author,'add','Review.asmdef')
   const head=commit('public class After {}')
   git(author,'update-ref','refs/pull/7/head',head)
   env.FIXTURE_HEAD=head
+  env.FIXTURE_EARLY=early
+  env.FIXTURE_BASE=primary
   writeFileSync(env.FIXTURE_CALLS,'')
   writeFileSync(env.FIXTURE_DENY,'1')
   writeFileSync(join(temp,'NuGet.Config'),'<configuration><packageSources><clear /></packageSources></configuration>')
@@ -96,7 +104,7 @@ function fixture(){
   copyFileSync(join(bin,'git'+ext),join(bin,'gh'+ext))
   const path=Object.keys(env).find(k=>k.toLowerCase()==='path')
   env[path]=bin+delimiter+env[path]
-  return {primary,head}
+  return {primary,early,head}
 }
 
 async function report(address){
@@ -111,7 +119,7 @@ async function report(address){
   return JSON.parse((zip.readUInt16LE(entry+10)===8?inflateRawSync(bytes):bytes).toString())
 }
 
-async function run({primary,head},first){
+async function run({primary,early,head},first){
   const cmd=atlas.endsWith('.dll')?['dotnet',atlas]:[atlas]
   const proc=spawn(cmd[0],[...cmd.slice(1),'--desktop','--repo',repo,'--ref','develop','--cache-dir',cache],{env,windowsHide:true})
   const exit=once(proc,'close')
@@ -141,7 +149,7 @@ async function run({primary,head},first){
     })
     const branch=await ready()
     assert.equal(branch.sha,primary)
-    const open=()=>get('revision',{sha:primary,id:head,repo:'Fixture/Game',number:7,source:'github'},{
+    const open=(params={})=>get('revision',{sha:primary,id:head,repo:'Fixture/Game',number:7,source:'github',...params},{
       method:'POST',headers:{origin:address,'content-type':'application/json','X-CodeAtlas-Session':branch.stats.serverId},body:'{}'
     })
     if(first){
@@ -158,11 +166,19 @@ async function run({primary,head},first){
       for(const privateValue of ['private-fixture-error','Fixture/Game',file,head,primary,'CodeAtlas PR fetch'])assert(!output.includes(privateValue))
       rmSync(env.FIXTURE_DENY)
     }
+    // First open is an earlier commit outside the local clone. Fetch the PR
+    // ref once, validate its head, then index only the selected commit.
+    assert.deepEqual(await open({id:early,pullHead:head}),{status:200,data:{sha:early}})
+    const selected=await ready(early)
+    assert.equal(selected.sha,early)
+    assert.equal(selected.stats.timings.fetchedObjects,first)
+    assert.equal(selected.stats.monitor.items.find(x=>x.sha===early).number,null)
+    assert.match((await get('file',{sha:early,path:file})).data.lines[0],/class Intermediate/)
     assert.deepEqual(await open(),{status:200,data:{sha:head}})
     const pr=await ready(head)
     assert.equal(pr.sha,head)
     assert.equal(pr.stats.review,true)
-    assert.equal(pr.stats.timings.fetchedObjects,first)
+    assert.equal(pr.stats.timings.fetchedObjects,false)
     if(!first)assert.equal(pr.stats.cache.state,'hit')
     assert.deepEqual((await get('documents',{sha:head})).data,['Review.asmdef'])
     assert.deepEqual((await get('documents',{sha:primary})).data,[])
@@ -191,6 +207,7 @@ try{
   assert.equal(dirs.length,1)
   assert.equal(git(join(root,dirs[0]),'rev-parse','refs/codeatlas/pull/7'),refs.head)
   assert.throws(()=>git(repo,'cat-file','-e',refs.head))
+  assert.throws(()=>git(repo,'cat-file','-e',refs.early))
   assert.equal(git(repo,'show-ref'),before)
   assert.equal(git(repo,'remote','get-url','origin'),remote)
   assert.equal(read(join(repo,file)),draft)

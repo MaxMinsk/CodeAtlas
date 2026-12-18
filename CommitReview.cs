@@ -2,7 +2,12 @@ using System.Globalization;
 using System.Text;
 
 record CommitDetails(string Sha, string Author, string Date, string Message, string? Parent,
-    ReviewFile[] Files, bool Truncated);
+    ReviewFile[] Files, bool Truncated, long? AvatarId=null);
+record PullCommit(string Sha,string Author,string Date,string Message,long? AvatarId=null);
+record PullCommitPage(PullCommit[] Items,bool More,bool Truncated=false)
+{
+    public const int Size=100;
+}
 
 static class CommitReview
 {
@@ -45,6 +50,27 @@ static class CommitReview
         var commit = ReadCommit(git, hash);
         var (files, truncated) = ChangedFiles(git, hash, commit.Parent, null);
         return commit with { Files = files, Truncated = truncated || commit.Truncated };
+    }
+
+    // Oldest first, like GitHub. Count the range before applying --skip:
+    // Git limits the result *before* reversing it.
+    public static PullCommitPage PullHistory(GitSource git,string from,string to,int page)
+    {
+        ValidateSnapshot(from);
+        ValidateSnapshot(to);
+        string range=from+".."+to;
+        int total=Count(git.Run("rev-list","--count",range,"--").Trim());
+        long offset=(long)(page-1)*PullCommitPage.Size;
+        if (offset>=total) return new([],false);
+        int take=Math.Min(total-(int)offset,PullCommitPage.Size);
+        int skip=total-(int)offset-take;
+        using var fields=git.ReadNulFields("log","--reverse","--no-patch","--no-notes","--no-show-signature",
+            "--encoding=UTF-8","-z","-"+take.ToString(CultureInfo.InvariantCulture),
+            "--skip="+skip.ToString(CultureInfo.InvariantCulture),"--format=%H%x00%an%x00%aI%x00%s",range,"--").GetEnumerator();
+        var commits=new List<PullCommit>(take);
+        while (fields.MoveNext())
+            commits.Add(new(fields.Current.Value,Clean(Next(fields).Value),Next(fields).Value,Clean(Next(fields).Value)));
+        return new(commits.ToArray(),skip>0);
     }
 
     public static ReviewFile Patch(GitSource git, string sha, string id, string path)

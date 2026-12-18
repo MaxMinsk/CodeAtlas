@@ -2,6 +2,13 @@
 .rd-diff{background:var(--bg);container:rd-panel / inline-size}
 .rd-header{display:flex;align-items:center;gap:14px;min-height:40px;flex:none;padding:5px 15px;background:var(--bar);border-bottom:1px solid var(--border)}
 .rd-file-path{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px var(--mono);color:var(--text)}
+.rd-file-toggle{justify-content:center;width:25px;height:25px;margin-inline:-7px -9px;padding:0;color:#b6bcc8}
+.rd-file-toggle::before,button.rd-hunk::before{content:'';width:7px;height:7px;border-right:2px solid;border-bottom:2px solid;transform:translateY(-2px) rotate(45deg)}
+.rd-file-toggle[aria-expanded=false]::before,button.rd-hunk[aria-expanded=false]::before{transform:translateX(-1px) rotate(-45deg)}
+.rd-diff:has(.rd-scroll[inert]){display:grid;grid-template: auto auto minmax(0,1fr) / minmax(0,1fr)}
+.rd-scroll[inert],.rd-reveal-file{grid-area:3 / 1}
+.rd-scroll[inert]{visibility:hidden}
+.rd-reveal-file{place-self:center;padding:6px 12px;border:1px solid var(--border);color:#a9c8ff;background:var(--bar)}
 .rd-stats{display:flex;flex:none;gap:8px;font:11px var(--mono)}
 .rd-stat-add{color:#89c6a0}
 .rd-stat-remove{color:#e59292}
@@ -23,6 +30,7 @@
 }
 @container rd-panel (max-width:640px){
  .rd-header{flex-wrap:wrap;gap:4px 9px}
+ .rd-file-toggle{margin-inline:-3px 0}
  .rd-file-path{flex:1}
  .rd-view-controls{flex:1 0 100%;margin-left:0;flex-wrap:wrap}
  .rd-view-controls .rd-open{margin-left:auto}
@@ -61,6 +69,13 @@
 .rd-split .rd-hunk,.rd-split .rd-meta{padding-left:calc(var(--rd-number-width) + 30px)}
 .rd-hunk,.rd-meta{padding:3px 12px 3px calc(2 * var(--rd-number-width) + 30px);white-space:pre}
 .rd-hunk{background:#272f3d;color:#a6bce4;border-top:1px solid #323c51;border-bottom:1px solid #323c51}
+.rd-hunk-body{display:contents}
+.rd-hunk-body[hidden]{display:none}
+button.rd-hunk{display:block;position:relative;border-radius:0;text-align:left;width:100%;font:inherit}
+button.rd-hunk::before{position:absolute;left:calc(var(--rd-number-width) - 21px);top:10px}
+.rv-diff button.rd-hunk[aria-expanded=false]{position:relative;color:#9cb2d5;background:#222935}
+button.rd-hunk[aria-expanded=false]::after{content:attr(data-fold-label);font:12px 'Segoe UI',system-ui,sans-serif}
+.rv-diff button.rd-hunk:hover,.rv-diff button.rd-hunk:focus-visible{background:#323e51;color:#c2d8ff}
 .rd-meta{font-style:italic;color:var(--muted);background:#24262a}
 .rd-syntax-comment{color:#8c9b8e}
 .rd-syntax-string{color:#acd09b}

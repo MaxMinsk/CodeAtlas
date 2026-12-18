@@ -17,7 +17,7 @@ const cache=join(temp,'cache')
 const gitTrace=join(temp,'git-trace.log')
 const repository='Fixture/Game'
 const atlas=process.argv.slice(2).find(arg=>arg!=='--follow')??'bin/Release/net10.0/CodeAtlas.dll'
-let primary,head,onDemandHead,updatedHead
+let primary,head,onDemandFirst,onDemandHead,updatedHead
 const follow=process.argv.includes('--follow')
 const env=Object.fromEntries(Object.keys(process.env)
   .filter(key=>!/^(GH_|GITHUB_|GIT_CONFIG|GIT_DIR$|GIT_WORK_TREE$|HTTP_PROXY$|HTTPS_PROXY$|ALL_PROXY$|NO_PROXY$)/i.test(key))
@@ -51,10 +51,15 @@ function prepareFixture(){
   writeFileSync(join(repo,'Game.cs'),'public class Game { int HighScore; }\n')
   updatedHead=commit('Push another commit to the monitored PR')
   git('switch','-c','fixture-on-demand','develop')
+  writeFileSync(join(repo,'Game.cs'),'public class Game { int Coins; int Points() => Coins; }\n')
+  onDemandFirst=commit('Introduce coins')
   writeFileSync(join(repo,'Game.cs'),'public class Game { int Bonus; int Points() => Bonus; }\n')
   writeFileSync(join(repo,'Settings.json'),'{"version":"PR"}')
   onDemandHead=commit('On-demand PR')
   git('switch','develop')
+  git('update-ref','refs/pull/8/head',onDemandHead)
+  env.REVIEW_FIXTURE_PRIMARY=primary
+  env.REVIEW_FIXTURE_FIRST=onDemandFirst
   env.REVIEW_FIXTURE_HEAD=head
   env.REVIEW_FIXTURE_UPDATE=join(temp,'pushed.sha')
   env.REVIEW_FIXTURE_ON_DEMAND_HEAD=onDemandHead
@@ -84,6 +89,7 @@ if(args.Contains("--json") && args.Contains("hosts")){
 if (args.SequenceEqual(new[] {"auth", "status", "--hostname", "github.com", "--active"}))
 {
     Log("auth");
+    if(Environment.GetEnvironmentVariable("REVIEW_FIXTURE_ANONYMOUS")=="1")return 1;
     return 0;
 }
 if (args.Length < 7 || args[0] != "api" || args[2] != "--hostname" || args[3] != "github.com") return 2;
@@ -91,6 +97,8 @@ if (args.Length < 7 || args[0] != "api" || args[2] != "--hostname" || args[3] !=
 const string repo = "repos/Fixture/Game";
 const string url = "https://github.com/Fixture/Game/pull/7";
 string sha = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_HEAD")!;
+string primary = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_PRIMARY")!;
+string first = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_FIRST")!;
 string onDemandSha = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_ON_DEMAND_HEAD")!;
 string update = Environment.GetEnvironmentVariable("REVIEW_FIXTURE_UPDATE")!;
 if (File.Exists(update)) sha = File.ReadAllText(update);
@@ -99,7 +107,12 @@ string method = args[6];
 if (!endpoint.Contains("/comments?")) Log(method + " " + endpoint);
 var user = new { login = "octocat", id = 583231, avatar_url = "https://example.invalid/ignore-me" };
 var updated_at = "2026-12-16T12:00:00Z";
+var firstCommit = new { sha=first, author=user, parents=new[]{new { sha=primary }},
+    commit=new { message="Introduce coins", author=new { name="Fixture",date=updated_at } } };
+var lastCommit = new { sha=onDemandSha, author=user, parents=new[]{new { sha=first }},
+    commit=new { message="On-demand PR", author=new { name="Fixture",date=updated_at } } };
 var pull = new { number = 7, title = "Update Game", state = "open", draft = true, user, updated_at, html_url = url,
+    requested_reviewers=new[]{new {login="OctoCat"}},
     body = "Review Game", changed_files = 2, head = new { sha, @ref = "feature" }, @base = new { sha=new string('c',40), @ref = "develop" } };
 var comment = new { id = 11, user, body = "Fixture comment", path = "Game.cs", line = 1, side = "RIGHT",
     created_at = updated_at, html_url = url + "#discussion-diff-11" };
@@ -107,7 +120,7 @@ var comment = new { id = 11, user, body = "Fixture comment", path = "Game.cs", l
 object result;
 bool more = false;
 int status = 200;
-if (method == "GET" && endpoint=="user") result=user;
+if (method == "GET" && endpoint=="user") result=File.Exists(update+".switch") ? new { login="reviewer" } : user;
 else if (method == "GET" && endpoint==repo+"/pulls?state=open&per_page=1") result=new[]{pull};
 else if (method=="GET" && endpoint.StartsWith(repo+"/pulls/comments/"))
 {
@@ -138,13 +151,21 @@ else if (method == "GET" && endpoint.StartsWith("search/issues?"))
     bool merged = endpoint.Contains("is:merged");
     bool closed = endpoint.Contains("is:closed is:unmerged");
     bool match = !endpoint.Contains("author:") || endpoint.Contains("author:octocat");
+    if(endpoint.Contains("review-requested:@me") && endpoint.Contains("denied"))status=403;
     object item = new { pull.number, pull.title, state = closed || merged ? "closed" : "open",
         pull.draft, pull.user, pull.updated_at, pull.html_url, repository_url = "https://api.github.com/" + repo,
         pull_request = new { merged_at = merged ? updated_at : null } };
     result = new { items = match ? new[] { item } : Array.Empty<object>(), total_count = match ? 1 : 0 };
 }
 else if (method == "GET" && endpoint == repo + "/pulls/7") result = pull;
-else if (method == "GET" && endpoint == repo + "/pulls/8") result = new { head = new { sha = onDemandSha } };
+else if (method == "GET" && endpoint == repo + "/pulls/8")
+    result = new { number=8, head = new { sha = onDemandSha }, @base = new { sha=primary }, commits=2 };
+else if (method == "GET" && endpoint == repo + "/pulls/8/commits?per_page=100&page=1")
+    result = new[]{firstCommit,lastCommit};
+else if (method == "GET" && endpoint == repo + "/commits/" + first)
+    result = new { firstCommit.sha, firstCommit.author, firstCommit.parents, firstCommit.commit,
+        files=new[]{ new { filename="Game.cs", status="modified", additions=1, deletions=1,
+            patch="@@ -1 +1 @@\n-public class Game { }\n+public class Game { int Coins; int Points() => Coins; }" } } };
 else if (method == "GET" && endpoint == repo + "/pulls/9") result = new {
     number = 9, locked = true, pull.title, pull.state, pull.user, pull.head, pull.@base, pull.updated_at };
 else if (method == "GET" && endpoint.StartsWith(repo + "/pulls/9/")) result = Array.Empty<object>();
@@ -223,6 +244,65 @@ async function withServer(options, task){
 }
 
 const readCalls=()=>readFileSync(calls,'utf8').replaceAll('\r\n','\n')
+
+async function checkPullCommits({request,address,session},source){
+  const params={source,number:8,head:onDemandHead}
+  const detail={...params,id:onDemandFirst}
+  const stale={...detail,head:onDemandFirst}
+  const open=(id,pullHead=onDemandHead,expected=200)=>request('revision',{source,number:8,id,pullHead},expected,{
+    method:'POST',headers:{origin:address,'X-CodeAtlas-Session':session,'content-type':'application/json'},body:'{}'
+  })
+  const page=await request('pull/commits',{...params,page:1})
+  assert.equal(page.more,false)
+  assert.deepEqual(page.items.map(c=>c.sha),[onDemandFirst,onDemandHead])
+  await request('pull/commits',{...params,page:0},400)
+  await request('pull/commit',{...detail,id:onDemandFirst.slice(0,8)},400)
+  if(source==='github')await request('pull/commits',{...params,page:4},400)
+  else assert.deepEqual((await request('pull/commits',{...params,page:2})).items,[])
+  const first=page.items.find(c=>c.sha===onDemandFirst)
+  assert.equal(first.message,'Introduce coins')
+  assert(first.author&&first.date)
+  const commit=await request('pull/commit',detail)
+  assert.equal(commit.sha,onDemandFirst)
+  assert.equal(commit.parent,primary)
+  assert.deepEqual(commit.files.map(f=>f.path),['Game.cs'])
+  const file=source==='github'?commit.files[0]:await request('pull/commit/file',{...detail,path:'Game.cs'})
+  assert.match(file.patch,/\+public class Game .*int Coins/)
+  assert.doesNotMatch(file.patch,/Bonus/)
+  await request('pull/commits',{...stale,page:1},409)
+  await request('pull/commit',stale,409)
+  await open(onDemandFirst,onDemandFirst,409)
+  // Neither the base commit nor another PR's SHA is part of PR #8.
+  for(const id of [primary,head]){
+    await request('pull/commit',{...detail,id},404)
+    if(source==='git')await request('pull/commit/file',{...detail,id,path:'Game.cs'},404)
+    await open(id,onDemandHead,404)
+  }
+  if(source==='github'){
+    assert(!readCalls().includes('GET repos/Fixture/Game/commits/'+head))
+    assert(!readCalls().includes('GET repos/Fixture/Game/commits/'+primary))
+  }
+  assert.deepEqual(await open(onDemandFirst),{sha:onDemandFirst})
+  let index
+  for(let attempt=0;attempt<160;attempt++){
+    index=await request('status',{revision:onDemandFirst})
+    if(index.ready)break
+    assert.equal(index.stats.error,null)
+    await pause(50)
+  }
+  assert(index.ready)
+  assert.equal(index.sha,onDemandFirst)
+  const data=await request('file',{sha:onDemandFirst,path:'Game.cs'})
+  assert.match(data.lines[0],/int Coins/)
+  const use=data.tokens[0].find(t=>!t.declaration&&data.lines[0].slice(t.start,t.start+t.length)==='Coins')
+  const symbol=await request('symbol/'+use.id,{sha:onDemandFirst})
+  assert.equal(symbol.name,'Coins')
+  assert.equal(symbol.usages.length,1)
+  assert.equal(symbol.usages[0].column,use.start+1)
+  assert.equal((await request('file',{path:'Game.cs'})).lines[0],'public class Game { }')
+  console.log('PASS: '+source+' PR commit list, individual diff, membership, stale head and exact Open in Code navigation')
+}
+
 const commentBody='Fixture comment'
 const post=(headers,body={})=>({
   method:'POST',headers:{'content-type':'application/json',...headers},
@@ -252,7 +332,23 @@ try{
     assert.equal((await request('pulls',{q:'#7'})).list.items[0].number,7)
     assert.equal((await request('pulls',{q:'#7',state:'merged'})).list.items.length,0)
     assert.match(readCalls(),/is:open author:octocat in:title,body "Update Game"/)
+    const mine={requested:true,state:'open',author:'octocat',q:'Update Game'}
+    const requested=await request('pulls',mine)
+    assert.equal(requested.source,'github')
+    assert.equal(requested.list.items[0].number,7)
+    await request('pulls',{...mine,page:2})
+    assert.match(readCalls(),/is:open review-requested:@me author:octocat in:title,body "Update Game".*per_page=30&page=2/)
+    assert.equal((await request('pulls',{...mine,author:'another'})).list.total,0)
+    assert.equal((await request('pulls',{...mine,q:'#7'})).list.items[0].number,7)
+    assert.equal((await request('pulls',{...mine,q:'#7',state:'merged'})).list.total,0)
+    assert.equal((await request('pulls',{...mine,q:'#9'})).list.total,0)
+    await request('pulls',{requested:true,q:'denied'},403)
+    assert.equal((await request('pulls',{requested:false,q:'denied'})).source,'github')
+    writeFileSync(env.REVIEW_FIXTURE_UPDATE+'.switch','')
+    assert.match((await request('pulls',mine,409)).error,/user changed/)
+    rmSync(env.REVIEW_FIXTURE_UPDATE+'.switch')
     const pull=await request('pull',{number:7,source:'github'})
+    assert.equal(requested.accountId,pull.accountId)
     assert.equal(pull.headSha,head)
     assert.equal(pull.pull.avatarId,583231)
     assert.equal(pull.reviewerAvatarId,583231)
@@ -358,9 +454,15 @@ try{
     assert.equal(tools.accountHealth.environmentOverride,true)
     assert.equal(tools.accountHealth.ghAccountCount,3)
     assert.equal(tools.accountHealth.access,'unauthorized')
+    await request('pulls',{requested:true},401)
   })
   delete env.GH_TOKEN
   delete env.GITHUB_TOKEN
+  env.REVIEW_FIXTURE_ANONYMOUS='1'
+  await withServer([],async ({request})=>{
+    assert.match((await request('pulls',{requested:true},401)).error,/Sign in to GitHub/)
+  })
+  delete env.REVIEW_FIXTURE_ANONYMOUS
   const beforeOffline=readCalls()
   await withServer(['--offline'],async ({request,address,session})=>{
     const config=await request('reviews')
@@ -369,7 +471,10 @@ try{
     assert.deepEqual(config.repositories,[])
     await request('reviews/avatar/583231',{},404)
     await request('pulls',{},404)
+    await request('pulls',{requested:true},400)
     await request('pull',{number:7,source:'github'},404)
+    await request('pull/commits',{number:8,source:'github',head:onDemandHead,page:1},404)
+    await request('pull/commit',{number:8,source:'github',head:onDemandHead,id:onDemandFirst},404)
     await request('pull/comment',{number:7},404,post({origin:address,'X-CodeAtlas-Session':session}))
   })
   assert.equal(readCalls(),beforeOffline)
@@ -454,6 +559,13 @@ try{
   })
   assert.equal(existsSync(join(cache,'review-objects')),false,'Local PR heads should not use the fetch object cache.')
   assert.doesNotMatch(readFileSync(gitTrace,'utf8'),/\bgit (?:fetch|ls-remote)\b/)
+  await withServer([],ctx=>checkPullCommits(ctx,'github'))
+  await withServer([],async ctx=>{
+    // The server knows the repository slug. Only allow ls-remote against
+    // this fixture, whose pull ref points at a commit outside develop.
+    execFileSync('git',['remote','set-url','origin',repo],{cwd:repo,env})
+    await checkPullCommits(ctx,'git')
+  })
   console.log('PASS: pull filters, diffs, comment guards and simulated POST, offline mode, PR monitor and exact on-demand revisions')
 }finally{
   rmSync(temp,{recursive:true,force:true,maxRetries:3})

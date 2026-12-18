@@ -46,7 +46,16 @@ try{
    const url=new URL(req.url()),path=url.pathname,params=url.searchParams
    if(mode==='old'&&/\.(css|js)$/.test(path))return route.fulfill({path:resolve(baseline,path.slice(1))})
    if(path==='/api/reviews')return route.fulfill({json:{repositories:[repo],origin:repo}})
-   if(path==='/api/pulls')return route.fulfill({json:{repository:repo,accountId,source:'github',list:{items,total:4,authors:['Demo']}}})
+   if(path==='/api/pulls'){
+     const filtered=params.get('requested')==='true'?[items[1]]:items
+     return route.fulfill({json:{repository:repo,accountId,source:'github',list:{items:filtered,total:filtered.length,authors:['Demo']}}})
+   }
+   if(path==='/api/pull/commits')return route.fulfill({json:{items:[
+     {sha:sha(6),message:'First change',author:'Reviewer',date:'2026-01-11'},
+     {sha:sha(2),message:'Second change',author:'Demo',date:'2026-01-12'}],more:false}})
+   if(path==='/api/pull/commit')return route.fulfill({json:{
+     sha:params.get('id'),message:'First change',author:'Reviewer',date:'2026-01-11',parent:sha(5),
+     files:[{path:'Early.cs',status:'added',patch:'@@ -0,0 +1 @@\n+class Early {}',additions:1,deletions:0}]}})
    if(path==='/api/pull'){
      requests++
      const n=Number(params.get('number'))
@@ -58,6 +67,10 @@ try{
      const ext=n>2?'cs':'txt'
      const data={pull:items[n-1],head:'feature#'+n,base:'develop',headSha,diffKey,filesReused,body:'Hello',canComment:true,reviewer:'editor',accountId,comments:[],
        files:filesReused?[]:['Foo','Bar'].map(path=>({path:path+name+'.'+ext,status:'modified',patch:'@@ -1 +1 @@\n-// old\n+class F'+name+' {}',additions:1,deletions:1}))}
+     if(!filesReused&&n===2){
+       data.files[1].patch+='\n@@ -20,0 +20,100 @@\n'+Array.from({length:100},(_,i)=>'+row '+i).join('\n')
+       data.files[1].additions+=100
+     }
      await wait(350)
      return route.fulfill({json:data}).catch(()=>{})
    }
@@ -131,6 +144,69 @@ try{
  assert.equal(posts,0)
  assert.deepEqual(errors,[])
  console.log('PASS queue release, in-flight cancellation, pending navigation sharing')
+ const action=name=>page.locator('[data-rv="'+name+'"]')
+ const diff=path=>page.locator('.rd-header',{hasText:path}).waitFor()
+ const scroll=page.locator('.rd-scroll')
+ await action('requested').click()
+ await diff('Foo2.txt')
+ assert.equal(await page.locator('.rv-row').count(),1)
+ await page.locator('[data-viewed="0"]').click()
+ await action('hide-viewed').click()
+ assert.equal(await page.locator('[data-rvfile]').count(),1)
+ await page.locator('[data-rvfile="1"]').click()
+ await diff('Bar2.txt')
+ await page.locator('button.rd-hunk').first().click()
+ await scroll.evaluate(el=>el.scrollTop=570)
+ await page.locator('.rv-compact').waitFor()
+ await action('pr-commits').click()
+ await page.locator('[data-commit-id="'+sha(6)+'"]').click()
+ await diff('Early.cs')
+ assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('prCommit'),sha(6))
+ assert.equal(await action('viewed').count(),0)
+ assert.equal(await page.locator('.rd-add-comment').count(),0)
+ await page.locator('.rd-nav-status',{hasText:'Queued'}).waitFor()
+ assert.equal(calls.at(-1).id,sha(6))
+ assert.equal(calls.at(-1).pullHead,sha(2))
+ assert.equal(calls.at(-1).number,'2')
+ assert(!await page.locator('.rv-index').evaluate(el=>el.textContent.includes('Queued')))
+ await page.reload()
+ await diff('Early.cs')
+ await action('all-changes').click()
+ await diff('Bar2.txt')
+ assert.equal(await scroll.evaluate(el=>el.scrollTop),570)
+ assert.equal(await page.locator('.rd-hunk-body[hidden]').count(),1)
+ assert.equal(await page.locator('[data-viewed="0"]').getAttribute('aria-pressed'),'true')
+ assert(!page.url().includes('prCommit='))
+ assert.equal(posts,0)
+ assert.deepEqual(errors,[])
+ console.log('PASS requested reviews, per-file progress, commit selection, exact navigation, links, scroll and folds')
  }
+ // Run the real Git-ref path too, including a full navigation to and from the editor.
+ page=await browser.newPage({viewport:{width:1280,height:800}})
+ page.setDefaultTimeout(9000)
+ page.on('pageerror',error=>errors.push(error))
+ await page.goto(base)
+ await page.locator('#code span').first().waitFor()
+ await page.locator('#pulls').click()
+ await page.locator('[data-row="1"]').click()
+ await page.locator('[data-rv="pr-commits"]').click()
+ const entry=page.locator('[data-commit-id]').first()
+ const id=await entry.getAttribute('data-commit-id')
+ await entry.click()
+ await page.locator('[data-rv="all-changes"]').waitFor()
+ await page.locator('.rd-open').click()
+ await page.waitForURL(url=>url.searchParams.get('revision')===id)
+ await page.locator('#reviewBack').click()
+ await page.locator('.rd-header').waitFor()
+ assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('prCommit'),id)
+ await page.locator('[data-rv="all-changes"]').click()
+ await page.locator('[data-rv="viewed"]').waitFor()
+ await page.locator('.rd-file-toggle').click()
+ await page.locator('.rv-top [data-rv="close"]').first().click()
+ await page.locator('#pulls').click()
+ await page.locator('.rd-reveal-file').waitFor()
+ assert.equal(await page.locator('.rv-number').textContent(),'#102')
+ assert.deepEqual(errors,[])
+ console.log('PASS demo Git commit → Open in code → Review → All changes')
 }catch(e){console.error((await page.locator('body').innerText()).slice(-1800));throw e}
 finally{server.kill();await browser.close()}

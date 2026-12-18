@@ -9,6 +9,11 @@ const btn = (action, title, img, text='', cls='') => `<button data-action="${act
 const cs = '<b class="cs">C#</b>'
 const isCs = path => /\.cs$/i.test(path)
 const isMarkdown=path=>/\.(md|markdown)$/i.test(path)
+function firstDocument(paths){
+  return paths.find(p=>/^readme\.(md|markdown)$/i.test(p))||
+    paths.find(p=>/^(?:docs\/)?index\.(md|markdown)$/i.test(p))||
+    paths.find(isMarkdown)||paths[0]
+}
 const isJson=path=>/\.(json|asmdef|asmref)$/i.test(path)
 const fileIcon = path => isCs(path)?cs:isMarkdown(path)?icon('book-open'):icon(isJson(path)?'braces':'text')
 const badge = kind => kind==='File'?cs:`<b class="badge ${kind}">${kind[0]}</b>`
@@ -154,9 +159,12 @@ function toast(msg){
 async function api(route, params={}) {
   if(status?.sha && !Object.hasOwn(params,'sha')) params.sha=status.sha
   if(revision&&route==='status')params.revision=revision
-  const response=await fetch('/api/'+route+'?'+new URLSearchParams(params),{cache:'no-store'})
+  const response=await fetch('/api/'+route+'?'+new URLSearchParams(params),{
+    cache:'no-store',signal:route==='status'?AbortSignal.timeout?.(15000):undefined
+  })
   if(response.status===410&&revision){
     expired=true
+    $('#retryIndex').hidden=true
     if(reviews.active())reviews.outdated()
     else{
       $('#startup').hidden=false
@@ -651,7 +659,7 @@ function branches(){
   void load().then(()=>{if(active())input.focus()})
 }
 function renderSearchScopes(){
-  const groups=status.preview?['files']:['all','symbols','files','text']
+  const groups=status.preview?['files']:status.stats.documentsOnly?['all','files','text']:['all','symbols','files','text']
   if(status.preview)scope='files'
   $('#searchScopes').innerHTML=groups.map(s=>`<button class="scope ${s===scope?'active':''}" data-scope="${s}">${s[0].toUpperCase()+s.slice(1)}</button>`).join('')+
     spacer+btn('dismiss','Close','x')
@@ -683,7 +691,7 @@ async function updateSearch(){
   if(serial!==searchSerial||!$('#suggest'))return
   suggestions=data
   choice=0
-  $('#suggest').innerHTML=data.map((h,i)=>`<button class="item ${i===0?'sel':''}" data-choice="${i}">${h.kind==='Text'?cs:h.kind==='File'?fileIcon(h.file):badge(h.kind)}<span class="clip">${h.kind==='Text'?snippet(h):esc(h.label)}</span><small>${esc(h.file)}${h.kind==='File'?'':':'+h.line}</small></button>`).join('')+
+  $('#suggest').innerHTML=data.map((h,i)=>`<button class="item ${i===0?'sel':''}" data-choice="${i}">${h.kind==='Text'||h.kind==='File'?fileIcon(h.file):badge(h.kind)}<span class="clip">${h.kind==='Text'?snippet(h):esc(h.label)}</span><small>${esc(h.file)}${h.kind==='File'?'':':'+h.line}</small></button>`).join('')+
     (!data.length?'<div class="pad muted">'+(!q.trim()?'Start typing to search the codebase':'No matches')+'</div>':'')
 }
 async function menu(id,x,y){
@@ -995,11 +1003,13 @@ Object.assign(actions,{
   dismiss:()=>dialog.close(),
   assemblies:()=>status?.stats.unityMode?showAssemblies(file?.assembly):toast('Assembly graph requires Unity mode'),
   saveReport,
+  retryIndex,
   status:async()=>{
     if(!status?.stats)return
-    modal('Backend · Index status','<div id="liveStats">'+statsPanel()+'</div><div class="settingsFooter">'+diagnosticsButton()+'</div>')
+    const retry=status.stats.error&&!revision?btn('retryIndex','Retry indexing','refresh-cw','Retry'):''
+    modal('Backend · Index status','<div id="liveStats">'+statsPanel()+'</div><div class="settingsFooter">'+diagnosticsButton()+retry+'</div>')
     const update=await api('status',{details:true})
-    if(status.sha===update.sha&&update.stats.target===status.stats.target){
+    if(status&&status.sha===update.sha&&update.stats.target===status.stats.target){
       status.stats.diagnostics=update.stats.diagnostics
       showStats()
     }
@@ -1047,7 +1057,12 @@ Object.assign(handlers,{
     $('#overlay .query input').focus()
     return updateSearch()
   },
-  choice:i=>{if(!suggestions[i])return;dialog.close();return openFile(suggestions[i])}
+  choice:i=>{
+    const hit=suggestions[i]
+    if(!hit)return
+    dialog.close()
+    return openFile(hit.kind==='Text'&&isMarkdown(hit.file)?{...hit,source:true}:hit)
+  }
 })
 
 async function handle(e){
@@ -1072,7 +1087,7 @@ async function handle(e){
     for(const key of Object.keys(node.dataset||{})){
       if(Object.hasOwn(handlers,key)){
         if(key==='action'&&!file&&!['status','dismiss','search','text','solution','structure','history','branches','reviews','commits','fileHistory','assemblies',
-          'hideSide','saveReport','settings','keys','smaller','bigger','resetFont'].includes(node.dataset[key]))return
+          'hideSide','saveReport','retryIndex','settings','keys','smaller','bigger','resetFont'].includes(node.dataset[key]))return
         return handlers[key](node.dataset[key])
       }
     }
@@ -1171,14 +1186,14 @@ function statsPanel(compactView=false){
   const steps=stages.map((name,i)=>`<span class="${i===p.number?'active':i<p.number?'done':''}">${i<p.number?'✓':i+1} ${name}</span>`).join('')
   const metric=(name,value)=>'<div><span>'+name+'</span><strong>'+value+'</strong></div>'
   const waiting=p.number===-1, loading=c.state==='hit'
-  const title=s.error?'Index failed':waiting?'Opening snapshot…':p.number===4?'Saving snapshot…':s.busy?'Indexing…':s.textOnly?'Text index ready':p.errors||p.skipped?'Partial index':'Index ready'
+  const title=s.error?'Index failed':waiting||s.busy?esc(p.label)+'…':s.documentsOnly?'Document index ready':s.textOnly?'Text index ready':p.errors||p.skipped?'Partial index':'Index ready'
   const phase=p.number===3?'Indexed':p.label
   const ratio=p.total?Math.floor(p.done*1000/p.total)/10:0
   const detail=p.number===3?number(p.total)+' files':p.number===4?'Saving to disk':p.total?
     phase+' · '+number(p.done)+' / '+number(p.total)+' files ('+number(ratio)+'%)':'Scanning Git tree'
   const summary=`<div class="teleTitle">${icon('layers')}<strong>${esc(s.name)}</strong><span>${esc(s.branch)} · ${s.target.slice(0,7)}</span></div>
     <div class="flexStats"><h2>${title}</h2><strong>${duration(s.elapsed)}</strong></div>
-    ${waiting||loading?'':`<div class="stages">${steps}</div>
+    ${waiting||loading||s.error?'':`<div class="stages">${steps}</div>
     <progress aria-label="Overall file passes" max="100" value="${s.overall}"></progress>
     <div class="flexStats"><span>${detail}</span><strong>Overall · ${number(s.overall)}%</strong></div>`}
     ${s.error?'<div class="warn">'+esc(s.error)+'</div>':''}
@@ -1202,7 +1217,7 @@ function statsPanel(compactView=false){
     ${unityHealthView(s.unityHealth)}
     ${unityView(s.unity)}
     ${updateView(s.incremental)}
-    <div class="flexStats"><span>${s.textOnly?'Text only':s.unityMode?'Unity · Git'+(s.unityPack?' + reference pack':s.unity?.editorRefs?' + Editor DLLs':''):'Roslyn · single assembly'} · ${s.watch?'Checks every '+s.watch+'s':'Static snapshot'}</span><span>Uptime ${duration(s.uptime)}</span></div>
+    <div class="flexStats"><span>${s.documentsOnly?'Documents':s.textOnly?'Text only':s.unityMode?'Unity · Git'+(s.unityPack?' + reference pack':s.unity?.editorRefs?' + Editor DLLs':''):'Roslyn · single assembly'} · ${s.watch?'Checks every '+s.watch+'s':'Static snapshot'}</span><span>Uptime ${duration(s.uptime)}</span></div>
     ${s.autoFetch?'<div class="flexStats"><span>Fetch origin · '+number(s.autoFetch)+'s</span><span>'+(s.autoFetchAt?
       (s.autoFetchError?'Failed · ':'Updated · ')+new Date(s.autoFetchAt).toLocaleTimeString():'Waiting for first fetch')+'</span></div>':''}
     ${s.autoFetchError?'<div class="warn">'+esc(s.autoFetchError)+'</div>':''}
@@ -1234,10 +1249,13 @@ function showStats(){
   $('#indexed').title='Backend statistics · '+s.memory+' MiB'
   $('#indexed').className=warning?'attention':status.preview?'previewStatus':s.busy?'pending':''
   $('#indexed').innerHTML=icon(s.busy?'refresh-cw':warning?'circle-dot':'circle-check')+
-    (s.error?'Index failed':status.preview?'Indexing '+number(s.overall)+'%':s.busy?(file?'Updating…':p.number<0?'Opening…':'Indexing '+number(s.overall)+'%'):s.cache.warning?'Cache issue':s.autoFetchError?'Fetch failed':warning?'Partial index':s.textOnly?'Text only':'Indexed')
+    (s.error?'Index failed':status.preview||s.busy||p.number<0?esc(p.label)+(p.number<0?'…':' '+number(s.overall)+'%'):s.cache.warning?'Cache issue':s.autoFetchError?'Fetch failed':warning?'Partial index':s.documentsOnly?'Documents':s.textOnly?'Text only':'Indexed')
   $('#sha').innerHTML=icon('git-commit-horizontal')+(status.sha||s.target).slice(0,7)
   for(const button of $$('nav [data-action="graph"],nav [data-action="find"]'))button.disabled=!semanticReady()
-  if(!file)$('#initialStats').innerHTML=statsPanel(true)
+  if(!$('#startup').hidden){
+    $('#initialStats').innerHTML=statsPanel(true)
+    $('#retryIndex').hidden=!s.error||!!revision
+  }
   if(dialog.open&&$('#liveStats'))$('#liveStats').innerHTML=statsPanel()
   if(reopenBranches&&status.files&&!dialog.open&&!reviews.active()){
     reopenBranches=false
@@ -1249,7 +1267,39 @@ function showStats(){
     showAssemblies(name||file?.assembly).catch(error=>toast(error.message))
   }
 }
-let lastLog='', offline=false
+let lastLog='', offline=false, refreshTimer, retrying=false
+const backToProjects=$('#backToProjects')
+if(setProjectName){
+  backToProjects.hidden=false
+  backToProjects.onclick=async()=>{
+    backToProjects.disabled=true
+    try{await window.__TAURI__.core.invoke('show_projects',{action:'projects',closeEditor:true})}
+    catch{toast('Could not return to Projects. Close this project window to return to the launcher.')}
+    finally{backToProjects.disabled=false}
+  }
+}
+$('#retryIndex').onclick=retryIndex
+async function retryIndex(){
+  if(retrying||expired)return
+  retrying=true
+  $('#retryIndex').disabled=true
+  try{
+    if(status?.stats.error&&!revision){
+      const response=await fetch('/api/index/retry',{
+        method:'POST',headers:{'Content-Type':'application/json','X-CodeAtlas-Session':status.stats.serverId},
+        body:'{}',signal:AbortSignal.timeout?.(15000)
+      })
+      if(!response.ok)throw Error()
+      toast('Retry requested')
+    }
+    if(dialog.open&&$('#liveStats'))dialog.close()
+    if(refreshTimer){
+      clearTimeout(refreshTimer)
+      await refresh()
+    }
+  }catch{toast('Could not retry. Check the local backend and try again.')}
+  finally{retrying=false;$('#retryIndex').disabled=false}
+}
 async function logProgress(s){
   const p=s.progress
   const bucket=p.total?Math.floor(p.done*10/p.total):0
@@ -1273,6 +1323,7 @@ async function logProgress(s){
   }catch{console.warn(tag+' · Diagnostics unavailable')}
 }
 async function refresh(){
+  refreshTimer=undefined
   try {
     const path=status?.preview?file?.path:undefined
     const update=await api('status',{
@@ -1287,7 +1338,11 @@ async function refresh(){
       return
     }
     void logProgress(update.stats)
-    if(!status?.files&&update.files){
+    if(!status?.files&&!update.ready&&update.stats.error){
+      // A failed preview can still include file names. Keep recovery actions
+      // visible and request the full file list again on the next attempt.
+      status={stats:update.stats}
+    }else if(!status?.files&&update.files){
       status=update
       await start()
     }else if(status?.preview&&update.ready){
@@ -1307,14 +1362,16 @@ async function refresh(){
     $('#indexed').textContent='Offline'
     if(!file){
       if(!status?.files){
-        $('#initialStats').innerHTML=esc(error.message)+' · Retrying…'+(window.__TAURI__?'<div class="settingsFooter">'+diagnosticsButton()+'</div>':'')
+        $('#initialStats').innerHTML='<div class="telemetry"><h2>Connection lost</h2>Waiting for the local backend. Reconnecting automatically…'+
+          (setProjectName?diagnosticsButton():'')+'</div>'
+        $('#retryIndex').hidden=false
         status=null
       }
     }
     if(!offline)console.error('[CodeAtlas] Refresh failed. Retrying…',error)
     offline=true
   }finally{
-    if(!expired)setTimeout(refresh,!status?.files||status?.preview||status?.stats?.busy?650:dialog.open?1500:4000)
+    if(!expired)refreshTimer=setTimeout(refresh,offline?3000:!status?.files||status?.preview||status?.stats?.busy?650:dialog.open?1500:4000)
   }
 }
 function editorMessage(message){
@@ -1331,12 +1388,16 @@ async function start(){
   tabs=status.stats.demo?['DamageService.cs','Character.cs','CombatSystem.cs'].map(pathOf).filter(Boolean):[]
   renderSide()
   const hash=new URLSearchParams(location.hash.slice(1))
-  const catalog=loadDocumentPaths(status.sha)
+  const catalog=status.stats.documentsOnly?null:loadDocumentPaths(status.sha)
   if(!status.files.length)await catalog
-  const initial=tabs[0]||status.files[0]
+  const initial=tabs[0]||(status.stats.documentsOnly?firstDocument(status.files):status.files[0])
   const requested=hash.get('file')
   const direct=requested&&(!isCs(requested)||status.files.includes(requested))
-  if(!initial&&!direct)return editorMessage(status.preview?'Waiting for indexable files…':'No files in this snapshot')
+  if(!initial&&!direct){
+    editorMessage(status.preview?'Waiting for indexable files…':'No readable C#, Markdown or assembly files in this snapshot. Try another branch or open Git history.')
+    if(hash.has('pr')||hash.has('commit'))void reviews.fromLink(hash)
+    return
+  }
   editorMessage('Opening file…')
   const seq=request
   try{
@@ -1354,7 +1415,7 @@ async function start(){
   }
 }
 async function finishPreview(update){
-  const extra=status.files.filter(path=>!isCs(path))
+  const extra=status.stats.documentsOnly?[]:status.files.filter(path=>!isCs(path))
   status={...status,...update,preview:false}
   status.files.push(...extra)
   documents.clear()
@@ -1380,7 +1441,7 @@ async function finishPreview(update){
       $('#cursor').textContent=''
     }
     renderSide()
-    const initial=tabs[0]||status.files[0]
+    const initial=tabs[0]||(status.stats.documentsOnly?firstDocument(status.files):status.files[0])
     if(initial){
       try{await openFile({file:initial},true,true)}
       catch{if(!file)editorMessage('Could not open the file. Select another file in Solution.')}

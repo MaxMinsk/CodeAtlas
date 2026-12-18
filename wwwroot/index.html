@@ -31,7 +31,15 @@
   <i></i>
   <button data-action="settings" title="Project settings" aria-label="Project settings" aria-haspopup="dialog"><b data-icon="settings"></b></button>
 </header>
-<div id="startup"><div id="initialStats" role="status">Connecting to CodeAtlas…</div></div>
+<div id="startup">
+  <div class="startupCard">
+    <div id="initialStats" role="status"><div class="telemetry">Connecting to CodeAtlas…</div></div>
+    <div class="startupActions">
+      <button id="backToProjects" title="Close this project and return to Projects" hidden><b data-icon="arrow-left"></b>Back to Projects</button>
+      <button id="retryIndex" hidden><b data-icon="refresh-cw"></b>Retry</button>
+    </div>
+  </div>
+</div>
 <div id="workspace" hidden>
   <nav>
     <button data-action="solution" title="Solution (Alt+1)"><b data-icon="folder"></b></button>

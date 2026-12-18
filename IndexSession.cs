@@ -19,7 +19,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
     public long PeakMiB => Volatile.Read(ref peak);
     public bool FetchFailed => Volatile.Read(ref fetch).Error!=null;
     public DateTimeOffset? FetchTime => Volatile.Read(ref fetch).At;
-    public double Percent => ProgressStage.Overall(options.TextOnly);
+    public double Percent => ProgressStage.Overall(options.TextOnly || Preview?.DocumentsOnly==true || Current?.DocumentsOnly==true);
     public void Fail(string? message)
     {
         elapsed.Stop();
@@ -34,13 +34,15 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         var error = Volatile.Read(ref failed);
         var progress = Volatile.Read(ref stage);
         var fetchState=Volatile.Read(ref fetch);
+        bool documentsOnly=data?.DocumentsOnly??pending?.DocumentsOnly??false;
+        bool textOnly=options.TextOnly||documentsOnly;
         var stats = new {
-            progress, overall=progress.Overall(options.TextOnly), target=Volatile.Read(ref target), busy=elapsed.IsRunning,
+            progress, overall=progress.Overall(textOnly), target=Volatile.Read(ref target), busy=elapsed.IsRunning,
             elapsed=Math.Round(elapsed.Elapsed.TotalSeconds,1), uptime,
             memory=SampleMemory(), peak=Volatile.Read(ref peak), managed=GC.GetTotalMemory(false)/1048576,
             serverId, repositoryKey=git.RepositoryKey, monitor, review, incremental=data?.Incremental, unityMode=options.Unity, unityPack=data?.Unity?.UsesPack, unity=data?.Unity?.Summary,
             autoFetch=review?0:options.AutoFetch, autoFetchAt=fetchState.At, autoFetchError=fetchState.Error,
-            fileScanned=path!=null && pending?.Scanned(path)==true, name=git.Name, branch, watch=review?0:options.Watch, options.TextOnly, options.Demo,
+            fileScanned=path!=null && pending?.Scanned(path)==true, name=git.Name, branch, watch=review?0:options.Watch, textOnly, documentsOnly, options.Demo,
             lastIndexed=data?.Indexed, indexedFiles=data?.Files.Count, indexedSeconds=data?.Seconds,
             references=data?.References, error, cache=Volatile.Read(ref disk),
             unityHealth=UnityStatus,diagnostics=details==true ? ErrorGroups : null

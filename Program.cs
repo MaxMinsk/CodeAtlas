@@ -116,10 +116,19 @@ if (options.WatchPrs>0 && reviews.Origin==null)
     return;
 }
 var builds = new SemaphoreSlim(1);
+var retryIndex = new SemaphoreSlim(0,1);
 var revisions = new ReviewIndex(git,options,main,address,builds,reviews.Origin,app.Lifetime.ApplicationStopping);
 var diagnostics=new DiagnosticReport(options,main,revisions,uptime,reviews);
 revisions.ObjectsChecked+=()=>diagnostics.Record(DiagnosticReport.EventKind.ReviewObjectsChecked);
 app.MapGet("/api/diagnostics.zip",()=>Results.File(diagnostics.Zip(),"application/zip","codeatlas-diagnostics.zip"));
+app.MapPost("/api/index/retry",(HttpRequest request)=>
+{
+    if (!LocalSession.Valid(request,serverId)) return Results.StatusCode(403);
+    // Wake the existing watcher. Repeated clicks must not start parallel builds.
+    lock (retryIndex)
+        if (main.Failure!=null && retryIndex.CurrentCount==0) retryIndex.Release();
+    return Results.NoContent();
+});
 IndexSession? ForSha(string sha) => main.Sha==sha ? main : revisions.Get(sha);
 app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? preview, string? revision) =>
 {
@@ -172,6 +181,13 @@ async Task<IResult> ReviewText(string sha,string path,bool withBlame,bool blameO
 {
     if (path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase) || !options.InScope(path))
         return Results.NotFound();
+    if (ForSha(sha)?.Current is { DocumentsOnly:true } docs && docs.Files.TryGetValue(path,out var document))
+    {
+        var annotations=withBlame ? await Blame(sha,path,token) : [];
+        if (blameOnly) return Results.Ok(annotations);
+        return Results.Ok(new { path, plainText=true, lines=document.Lines, blame=annotations,
+            tokens=Array.Empty<object>(), members=Array.Empty<object>() });
+    }
     (int Status,string? Text) result;
     await slots.WaitAsync(token);
     try { result=await Task.Run(()=>git.ReviewText(sha,path,options.MaxKiB),token); }
@@ -236,7 +252,7 @@ app.MapGet("/api/search", async (string q, string scope, string sha,Cancellation
     if (sha!=(data?.Sha??pending?.Sha)) return Results.Conflict();
     var hits=(data?.Search(q,scope)??pending!.Search(q,scope)).Take(100).ToList();
     q=q.Trim();
-    if (q.Length>0 && scope is "all" or "files")
+    if (q.Length>0 && !(data?.DocumentsOnly??pending?.DocumentsOnly??false) && scope is "all" or "files")
     {
         bool preferDocs=GitSource.IsAssemblyFile(q)||GitSource.IsMarkdown(q)||
             q.Contains("readme",StringComparison.OrdinalIgnoreCase)||q.Contains('/');
@@ -298,10 +314,10 @@ async Task Watch(CancellationToken token)
             diagnostics.Record(DiagnosticReport.EventKind.IndexFailed,ex);
             app.Logger.LogError(ex,"Indexing failed");
         }
-        if (options.Watch==0 && interval==0) break;
-        long watch=options.Watch==0?int.MaxValue:options.Watch*1000L;
+        if (options.Watch==0 && interval==0 && main.Failure==null) break;
+        long watch=options.Watch==0?long.MaxValue:options.Watch*1000L;
         long delay=Math.Max(1,Math.Min(watch,nextFetch-Environment.TickCount64));
-        await Task.Delay(TimeSpan.FromMilliseconds(delay),token);
+        await retryIndex.WaitAsync(options.Watch==0 && interval==0 ? Timeout.Infinite : (int)delay,token);
     } while (!token.IsCancellationRequested);
 }
 app.Lifetime.ApplicationStarted.Register(() =>
@@ -327,6 +343,13 @@ catch (Exception ex) when (options.Desktop && ex is not OutOfMemoryException)
 {
     diagnostics.Record(DiagnosticReport.EventKind.ServerFailed,ex);
     throw;
+}
+
+static class LocalSession
+{
+    public static bool Valid(HttpRequest request,string serverId) =>
+        request.HasJsonContentType() && request.Headers["X-CodeAtlas-Session"]==serverId &&
+        request.Headers.Origin==$"{request.Scheme}://{request.Host}";
 }
 
 record Stage(int Number, int Done, int Total, int Lines, int Symbols, int Errors, int Skipped, long Links=0)

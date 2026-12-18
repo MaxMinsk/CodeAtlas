@@ -95,6 +95,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
             Add(NewEvent(EventKind.StatusChanged,state,null));
         }
         var health=main.UnityStatus;
+        bool documentsOnly=data?.DocumentsOnly??main.Preview?.DocumentsOnly??false;
         var groups=main.ErrorGroups.Where(g=>g.Code.Length is >=4 and <=7 && g.Code.StartsWith("CS",StringComparison.Ordinal)
             && g.Code.AsSpan(2).IndexOfAnyExceptInRange('0','9')<0).Take(100).ToArray();
         var summary=new List<string>{
@@ -102,6 +103,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
             $"Index {(state.Failed?"failed":state.Busy?"running":state.Ready?"ready":"starting")} | stage {stage.Number} | {stage.Done}/{stage.Total} | skipped {stage.Skipped} | cache {state.Cache}",
             $"Roslyn errors {stage.Errors}"
         };
+        if (documentsOnly) summary.Add("Documents only | No C# files in scope | Roslyn off");
         if (health!=null)
         {
             summary.Add($"Unity {health.EditorVersion??"unknown"} | source {health.Source} | {(options.UnityRefs==null?"automatic or Git only":"explicit folder")}");
@@ -136,9 +138,9 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
                 peakWorkingSetMiB=main.PeakMiB,uptimeSeconds=(long)uptime.Elapsed.TotalSeconds
             },
             index=new {
-                state.Ready,state.Busy,state.Failed,preview=main.Preview!=null,
+                state.Ready,state.Busy,state.Failed,documentsOnly,preview=main.Preview!=null,
                 progress=new { stage.Number,stage.Done,stage.Total,stage.Lines,stage.Symbols,stage.Errors,stage.Skipped,stage.Links,
-                    percent=stage.Overall(options.TextOnly) },
+                    percent=stage.Overall(options.TextOnly||documentsOnly) },
                 files=data?.Files.Count,lines=data?.LineCount,symbols=data?.Symbols.Count,references=data?.References,
                 skipped=data?.Skipped,errors=data?.Errors,indexedAt=data?.Indexed,indexedSeconds=data?.Seconds,
                 incremental=update==null?null:new {

@@ -22,6 +22,7 @@ sealed partial class CodeIndex
     public static CodeIndex? Update(GitSource git, string sha, Options options, UnityGraph graph,
         CodeIndex previous, Action<Stage> progress, ErrorSummary diagnostics, IndexPreview? preview)
     {
+        if (previous.DocumentsOnly || preview?.DocumentsOnly==true) return null;
         var timer = System.Diagnostics.Stopwatch.StartNew();
         var paths = git.ChangedPaths(previous.Sha,sha);
         if (paths.Any(Configuration)) return null;

@@ -26,6 +26,7 @@ sealed partial class CodeIndex(string sha)
     public UnityGraph? Unity { get; set; }
     public IndexPreview? Preview { private get; set; }
     public Dictionary<string,SourceFile> Files { get; private init; } = [];
+    public bool DocumentsOnly => files.Count==0 || !files[0].Path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase);
     public List<SymbolEntry> Symbols { get; private init; } = [];
     public Revision[] History { get; private set; } = [];
     public DateTimeOffset Indexed { get; private set; }
@@ -68,20 +69,22 @@ sealed partial class CodeIndex(string sha)
         var trees = new List<SyntaxTree>();
         var parse = new CSharpParseOptions(preprocessorSymbols:options.Defines);
         int total = 0, read = 0;
-        var blobs=preview?.Blobs ?? git.Blobs(sha,options.Accepts);
+        var blobs=preview?.Blobs ?? git.IndexBlobs(sha,options);
+        bool documentsOnly=blobs.Count==0 || !options.Accepts(blobs.Keys.First());
         total=blobs.Count;
-        foreach (var (file,code) in git.ReadBlobs(blobs,options.MaxKiB))
+        foreach (var (file,code) in git.ReadBlobs(blobs,options.MaxKiB,strictText:documentsOnly))
         {
             if (read % 25 == 0) progress(new(0,read,total,index.LineCount,0,0,index.Skipped));
             read++;
             if (code == null) { index.Skipped++; continue; }
             index.AddFile(new SourceFile(file,code.Split('\n')));
+            if (documentsOnly) continue;
             var settings = unity == null ? parse : unity.ParseOptions(file);
             if (!options.TextOnly && settings != null) trees.Add(CSharpSyntaxTree.ParseText(code, settings, path:file));
         }
-        if (index.Files.Count == 0)
-            throw new InvalidOperationException($"No C# files in {sha[..7]} for the selected paths ({index.Skipped} skipped). Check --ref and --include.");
-        if (!options.TextOnly)
+        if (!documentsOnly && index.Files.Count == 0)
+            throw new InvalidOperationException($"Could not read any of the {index.Skipped} C# files in {sha[..7]}. Check file sizes and --max-kib ({options.MaxKiB} KiB).");
+        if (!documentsOnly && !options.TextOnly)
         {
             progress(new(1,0,trees.Count,index.LineCount,0,0,index.Skipped));
             unity?.CountFiles(index.Files.Keys);

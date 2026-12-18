@@ -136,8 +136,7 @@ sealed class ReviewHub
             Execute(async ()=>await LocalProvider(repo).File(Snapshot(sha),number,head,path,token),token));
         void RequireSession(HttpRequest request)
         {
-            if (!request.HasJsonContentType() || request.Headers["X-CodeAtlas-Session"]!=serverId ||
-                request.Headers.Origin!=$"{request.Scheme}://{request.Host}")
+            if (!LocalSession.Valid(request,serverId))
                 throw new ReviewException(403,"Open this review in CodeAtlas to continue.");
         }
         app.MapGet("/api/tools",(string sha,CancellationToken token)=>Execute(async ()=>{

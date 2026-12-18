@@ -62,6 +62,7 @@ jobs:
           host=desktop/backend/CodeAtlas
           if [[ "$RUNNER_OS" == Windows ]]; then host="$host.exe"; fi
           node tests/desktop.mjs "$host"
+          node tests/documents-only.mjs "$host"
           node tests/diagnostics.mjs "$host"
           cargo test --locked --release --manifest-path desktop/Cargo.toml --features custom-protocol
 

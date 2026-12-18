@@ -268,7 +268,13 @@ footer svg{width:13px;height:13px}
 @media(max-width:700px){.assemblyBtn span{display:none}.assemblyGraph .muted{display:block}}
 @media(max-width:700px){.graph{display:flex;flex-direction:column}.graph svg{transform:rotate(90deg)}.graph div{width:100%}}
 #startup{display:grid;place-items:center;overflow:auto;flex:1;padding:15px}
-#initialStats{border:1px solid var(--border);background:var(--side);border-radius:10px;width:min(565px,100%);min-width:0}
+.startupCard{border:1px solid var(--border);background:var(--side);border-radius:10px;width:min(565px,100%);min-width:0}
+.startupActions{display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end;padding:12px 16px;border-top:1px solid var(--border);font-size:13px}
+.startupActions:not(:has(button:not([hidden]))){display:none}
+#backToProjects{margin-right:auto}
+#retryIndex{background:var(--select);padding:6px 14px;color:#dbeaff}
+#retryIndex:hover{background:#3d5884}
+#initialStats .warn{user-select:text}
 .loading header button,.loading footer{pointer-events:none}
 .telemetry{padding:22px;color:#adb2be;font-size:13px;line-height:1.7;overflow-wrap:anywhere}
 .teleTitle,.flexStats,.stages{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -291,7 +297,7 @@ footer svg{width:13px;height:13px}
 .warn{margin-bottom:12px}
 #branch{overflow:hidden;text-overflow:ellipsis;max-width:15vw}
 #tree .row{min-width:max-content}
-.loading header #indexed{pointer-events:auto}
+.loading header #indexed,.loading header .projectPicker{pointer-events:auto}
 .telemetry .warn{margin:12px 0}
 .telemetry .detailsButton{color:var(--blue);margin-top:14px;padding-left:0}
 .diagnostics{margin-top:18px;border-top:1px solid var(--border);padding-top:14px}

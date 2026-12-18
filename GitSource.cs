@@ -93,6 +93,16 @@ sealed class GitSource(string directory)
     public static bool IsAssemblyFile(string path) => path.EndsWith(".asmdef",StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(".asmref",StringComparison.OrdinalIgnoreCase);
 
+    // Preserve the C# index in mixed repositories. A docs-only snapshot gets a
+    // plain-text index from this same Git tree, including for historical SHAs.
+    public Dictionary<string,string> IndexBlobs(string sha,Options options)
+    {
+        var entries=Blobs(sha,p=>options.Accepts(p)||((IsMarkdown(p)||IsAssemblyFile(p))&&options.InScope(p)),out var docs);
+        if (entries.Keys.Any(options.Accepts))
+            foreach (var path in docs) entries.Remove(path);
+        return entries;
+    }
+
     public Dictionary<string,string> Blobs(string sha, Func<string,bool> select) => Blobs(sha,select,out _);
     private Dictionary<string,string> Blobs(string sha, Func<string,bool> select,out string[] paths)
     {

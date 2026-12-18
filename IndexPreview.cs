@@ -7,7 +7,8 @@ using System.Collections.Concurrent;
 sealed class IndexPreview(GitSource git, Options options, string sha, UnityGraph? unity)
 {
     public string Sha => sha;
-    public Dictionary<string,string> Blobs { get; } = git.Blobs(sha,options.Accepts);
+    public Dictionary<string,string> Blobs { get; } = git.IndexBlobs(sha,options);
+    public bool DocumentsOnly => Blobs.Count==0 || !options.Accepts(Blobs.Keys.First());
     public Revision[] History { get; } = git.History(sha);
     private readonly ConcurrentDictionary<string,SourceFile> scanned = new();
     public bool Scanned(string path) => scanned.ContainsKey(path);

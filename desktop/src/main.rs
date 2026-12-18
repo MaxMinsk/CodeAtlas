@@ -259,7 +259,12 @@ enum LauncherAction {
 }
 
 #[tauri::command]
-fn show_projects(app: AppHandle, action: LauncherAction) -> Reply<()> {
+fn show_projects(
+    window: WebviewWindow,
+    action: LauncherAction,
+    close_editor: Option<bool>,
+) -> Reply<()> {
+    let app = window.app_handle();
     let launcher = app
         .get_webview_window("main")
         .ok_or("Project launcher unavailable.")?;
@@ -267,7 +272,12 @@ fn show_projects(app: AppHandle, action: LauncherAction) -> Reply<()> {
     launcher.unminimize().map_err(|e| e.to_string())?;
     launcher.set_focus().map_err(|e| e.to_string())?;
     app.emit_to("main", "project-launcher-action", action)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if close_editor == Some(true) {
+        // Close only the invoking editor. Destroyed releases its backend.
+        window.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn show_launcher(app: &AppHandle) {

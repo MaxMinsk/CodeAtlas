@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
-record Annotation(string Sha, string Author, string Date, string Message, string FullSha);
+record Annotation(string Sha, string Author, string Date, string Message, string FullSha, long AuthorTime);
 record Revision(string Sha, string Author, string Date, string Message);
 
 sealed class GitSource(string directory)
@@ -447,12 +447,16 @@ sealed class GitSource(string directory)
     {
         List<Annotation> rows = [];
         string id = "", author = "", date = "", message = "";
+        long authorTime = 0;
         foreach (var line in Run("--literal-pathspecs","blame", "--line-porcelain", sha, "--", file).Split('\n'))
         {
-            if (line.StartsWith('\t')) rows.Add(new(id[..Math.Min(7,id.Length)], author, date, message,id));
+            if (line.StartsWith('\t')) rows.Add(new(id[..Math.Min(7,id.Length)], author, date, message,id,authorTime));
             else if (line.StartsWith("author ")) author = line[7..];
             else if (line.StartsWith("author-time "))
-                date = DateTimeOffset.FromUnixTimeSeconds(long.Parse(line[12..])).ToString("dd MMM", CultureInfo.InvariantCulture);
+            {
+                authorTime = long.Parse(line.AsSpan(12), CultureInfo.InvariantCulture);
+                date = DateTimeOffset.FromUnixTimeSeconds(authorTime).ToString("dd MMM", CultureInfo.InvariantCulture);
+            }
             else if (line.StartsWith("summary ")) message = line[8..];
             else if (line.IndexOf(' ') == sha.Length && Uri.IsHexDigit(line[0])) id = line[..sha.Length];
         }

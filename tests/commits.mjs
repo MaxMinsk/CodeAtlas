@@ -132,6 +132,8 @@ try{
     assert.equal((await request('commit/file',{id:side,path:'extra-519.txt'})).additions,2)
 
     const blame=await request('blame',{path:'Game.cs'})
+    assert.equal(blame[0].authorTime,Date.parse(env.GIT_AUTHOR_DATE)/1000)
+    assert.equal(blame[0].date,'16 Dec')
     assert.equal((await request('commit',{id:blame[0].sha})).sha,root)
     await request('commit',{id:unrelated},404)
     await request('commit',{id:'--help'},400)

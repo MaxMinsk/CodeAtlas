@@ -37,5 +37,5 @@
 ## Подробнее
 
 - [Настройки Desktop и диагностика](docs/desktop.md) · [Git, ревью и горячие клавиши](docs/git.md)
-- [Unity, сборки и кэш](docs/indexing.md) · [Замеры 0.2.0 и проверка связей](PERFORMANCE.md)
+- [Unity, сборки и кэш](docs/indexing.md) · [Замеры скорости и проверка связей](PERFORMANCE.md)
 - [Запуск из исходников и демопроект](docs/development.md) · [Сборка Desktop](desktop/DISTRIBUTION.md) · [План сервиса для студии](STUDIO.md)

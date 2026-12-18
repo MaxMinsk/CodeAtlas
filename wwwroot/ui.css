@@ -109,9 +109,16 @@ main{flex:1;min-width:0;display:flex;flex-direction:column}
 .fold{width:19px;justify-content:center}
 .fold svg{color:#777e89;width:13px}
 .lineno:hover,.current .lineno,.fold:hover svg{color:#dddfe5}
-.blame{width:158px;font:12px 'Segoe UI',sans-serif;justify-content:space-between;padding:0 10px 0 12px;margin-right:1px;border-right:1px solid var(--border);color:#969eab;box-shadow:inset 2px 0 var(--author)}
-.blame:hover,.blame.same{background:#30343b;color:white}
-.blame small{font-size:11px;color:#848b97}
+.blame{width:158px;font:12px 'Segoe UI',sans-serif;justify-content:space-between;gap:5px;padding:0 9px 0 10px;margin-right:1px;border-right:1px solid var(--border);color:#c8d3e2;text-align:left;white-space:nowrap}
+.blame[data-commit],.lens.annotated::before{
+  background-color:hsl(214 calc(9% + 32% * var(--recency,.25)) calc(16% + 17% * var(--recency,.25)));
+  box-shadow:inset 2px 0 hsl(213 calc(13% + 67% * var(--recency,.25)) calc(29% + 40% * var(--recency,.25)))
+}
+#code.wrapLines .line>.blame{align-self:stretch}
+.blame[data-commit]:hover{background-image:linear-gradient(#ffffff14,#ffffff14);color:white}
+.blame small{font-size:11px;opacity:.86;font-variant-numeric:tabular-nums}
+.lens.annotated{position:relative}
+.lens.annotated::before{content:'';position:absolute;inset:0 auto 0 0;width:calc(var(--blame) - 2px);border-right:1px solid var(--border)}
 .lens{user-select:none;padding-left:79px;gap:10px;height:20px}
 .lens button{font:12px 'Segoe UI',sans-serif;color:#888f9b;padding:0}
 .lens button:hover{color:var(--blue);background:none;text-decoration:underline}

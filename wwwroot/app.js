@@ -278,7 +278,7 @@ function renderPath(){
       btn('mdPreview','Preview Markdown','book-open','Preview',previewing()?'on':'')+
       btn('mdSource','View source','code-xml','Source',previewing()?'':'on')+'</div>':'')+
     btn('fileFind','Find in file (Ctrl / ⌘ F)','search')+
-    btn('blame','Toggle Git Blame (Alt+B)','git-commit-horizontal',blame&&file.loading?'Blame…':'Blame',blame&&!previewing()?'on':'')+'<i></i>'+btn('share',previewing()?'Copy link to document':'Copy link to line (Ctrl+Shift+L)','link')
+    btn('blame','Git Blame (Alt+B) · Brighter blue means newer changes in this file','git-commit-horizontal',blame&&file.loading?'Blame…':'Blame',blame&&!previewing()?'on':'')+'<i></i>'+btn('share',previewing()?'Copy link to document':'Copy link to line (Ctrl+Shift+L)','link')
   $('#location').innerHTML=icon('boxes')+esc(status.stats.name)+icon('chevron-right','small')+(crumb?crumb+icon('chevron-right','small'):'')+fileIcon(file.path)+esc(base(file.path))
   $('#language').textContent=isMarkdown(file.path)?'Markdown':isJson(file.path)?'JSON':file.plainText?'Plain text':'C#'
   $('#cursor').textContent=previewing()?'':line+':'+col
@@ -315,25 +315,40 @@ function foldBlocks(lines){
   })
   return ends
 }
+// Rank distinct author timestamps across the entire file. A lone old commit
+// must not wash out the differences between recent edits. Folds keep the scale.
+function blameScale(rows){
+  const times=[...new Set(rows.map(a=>a.authorTime).filter(Number.isFinite))].sort((a,b)=>a-b)
+  return new Map(times.map((time,i)=>[time,{
+    tone:times.length>1?(i/(times.length-1)).toFixed(4):'0.25',
+    date:new Date(time*1000).toISOString().slice(0,19).replace('T',' ')+' UTC'
+  }]))
+}
 function renderCode(){
   let html='', hiddenTo=-1
   const blocks=foldBlocks(file.lines)
   const members=new Map(file.members.map(m=>[m.declaration.line,m]))
-  const authors=[...new Set(file.blame.map(b=>b.author))]
-  const colors=['#6582b1','#8b70a9','#599a8b','#bc9255']
+  const scale=blame?blameScale(file.blame):null
+  let previousCommit
   file.lines.forEach((s,i)=>{
     if(i<=hiddenTo) return
-    const a=file.blame[i], start=a&&file.blame[i-1]?.sha!==a.sha
+    const a=blame&&file.blame[i], commit=a&&(a.fullSha||a.sha)
+    const age=a&&scale.get(a.authorTime)
+    const tint=age?` style="--recency:${age.tone}"`:''
     const m=members.get(i+1)
     const indent=s.length-s.trimStart().length
     if(!file.pending && m && !['Field','Property','Event'].includes(m.declaration.kind)){
       const usages=m.count+' usage'+(m.count===1?'':'s')
-      html+=`<div class="lens"><span style="width:calc(${indent}ch + ${blame?'var(--blame)':'0px'});margin-right:-10px"></span><button data-lens="${m.declaration.id}">${usages}</button>${m.implementations?`<button data-impl="${m.declaration.id}">${m.implementations} implementation${m.implementations>1?'s':''}</button>`:''}</div>`
+      html+=`<div class="lens${age?' annotated':''}"${tint}><span style="width:calc(${indent}ch + ${blame?'var(--blame)':'0px'});margin-right:-10px"></span><button data-lens="${m.declaration.id}">${usages}</button>${m.implementations?`<button data-impl="${m.declaration.id}">${m.implementations} implementation${m.implementations>1?'s':''}</button>`:''}</div>`
     }
     const folded=folds.has(i)
     if(folded)hiddenTo=blocks[i]
     html+=`<div class="line" data-line="${i+1}">`
-    if(blame)html+=a?`<span class="blame" data-commit="${esc(a.fullSha||a.sha)}" title="${esc(a.author+' · '+a.sha+' · '+a.message)}" style="--author:${colors[authors.indexOf(a.author)%4]}">${start?esc(a.author)+'<small>'+a.date+'</small>':''}</span>`:'<span class="blame"></span>'
+    if(blame){
+      const label=a&&commit!==previousCommit?'<span class="clip">'+esc(a.author)+'</span><small>'+esc(a.date)+'</small>':''
+      html+=a?`<span class="blame" data-commit="${esc(commit)}" title="${esc(a.author+' · '+(age?.date||a.date)+' · '+a.sha+' · '+a.message)}"${tint}>${label}</span>`:'<span class="blame"></span>'
+      previousCommit=commit
+    }
     html+=`<span class="lineno" data-number="${i+1}" title="Select line">${i+1}</span><span class="fold" ${blocks[i]?'data-fold="'+i+'"':''}>${blocks[i]?icon(folded?'chevron-right':'chevron-down'):''}</span>`
     html+='<pre>'+highlighted(s,file.tokens[i]||[])+(folded?' <span class="comment">… }</span>':'')+'</pre></div>'
   })

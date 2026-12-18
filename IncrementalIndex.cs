@@ -1,7 +1,8 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-record IndexUpdate(string Mode, int Rebuilt, int Reused, string? BaseSha=null, int ChangedFiles=0, int ContextAssemblies=0);
+record IndexUpdate(string Mode, int Rebuilt, int Reused, string? BaseSha=null, int ChangedFiles=0, int ContextAssemblies=0,
+    int ApiReused=0);
 
 sealed partial class CodeIndex
 {
@@ -33,6 +34,7 @@ sealed partial class CodeIndex
                 LineCount=previous.LineCount, Skipped=skipped, Errors=previous.Errors,
                 References=previous.References, Diagnostics=previous.Diagnostics, assemblyErrors=previous.assemblyErrors,
                 implementationOrigins=previous.implementationOrigins, grams=previous.grams,
+                CacheIdentity=previous.CacheIdentity,
                 Indexed=DateTimeOffset.UtcNow, Seconds=Math.Round(timer.Elapsed.TotalSeconds,2),
                 Incremental=new("unchanged",0,graph.ActiveNames.Length,previous.Sha)
             };
@@ -60,13 +62,31 @@ sealed partial class CodeIndex
         var owners = previous.Files.Keys.ToDictionary(p=>p,graph.Owner);
         var oldNames = owners.Values.OfType<string>().ToHashSet();
         if (!oldNames.SetEquals(graph.ActiveNames)) return null;
-        var affected = graph.Dependents(changed.Select(graph.Owner).OfType<string>());
-        affected.IntersectWith(oldNames);
-        if (affected.Count==oldNames.Count || graph.HasCycles) return null;
-        var reuse = new Reuse(previous,index,graph,owners,affected);
+        if (graph.HasCycles) return null;
+        var direct=changed.Select(graph.Owner).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var all=graph.Dependents(direct);
+        var affected=new HashSet<string>(direct,StringComparer.Ordinal);
+        var moves=new Dictionary<string,Dictionary<(int,int),(int,int)>>(StringComparer.Ordinal);
+        if (all.Count>direct.Count)
+        {
+            // A consumer can only be skipped when every changed file of every upstream
+            // assembly it uses keeps its declaration surface. Mixed edits take the union.
+            var apiChanges=new HashSet<string>(StringComparer.Ordinal);
+            foreach (var path in changed)
+            {
+                if (graph.Owner(path) is not {} owner || apiChanges.Contains(owner)) continue;
+                if (!previous.Files.TryGetValue(path,out var old) || !updated.TryGetValue(path,out var current) ||
+                    !AssemblyApi.Same(path,old.Lines,current,graph,moves[path]=[],allowHelpers:previous.Errors==0))
+                    apiChanges.Add(owner);
+            }
+            affected.UnionWith(graph.Dependents(apiChanges));
+        }
+        if (affected.Count==oldNames.Count) return null;
+        int avoided=all.Count-affected.Count;
+        var reuse = new Reuse(previous,index,graph,owners,affected,avoided>0 ? graph.Dependencies(oldNames.Except(affected)).Intersect(affected).ToHashSet() : [],moves);
         index.Incremental = new("partial",affected.Count,oldNames.Count-affected.Count,previous.Sha,
-            changed.Count,reuse.Required.Count-affected.Count);
-        Console.WriteLine($"Unity · {affected.Count} assemblies affected · {index.Incremental.Reused} reused");
+            changed.Count,reuse.Required.Count-affected.Count,avoided);
+        Console.WriteLine($"Unity · {affected.Count} assemblies affected · {index.Incremental.Reused} reused · {avoided} saved by API comparison");
         var trees = new List<SyntaxTree>();
         int done = 0;
         foreach (var path in files)
@@ -88,7 +108,8 @@ sealed partial class CodeIndex
     // A snapshot has dense IDs. Keep the previous graph immutable while translating
     // retained IDs into the same declaration order a fresh build would use.
     private sealed class Reuse(CodeIndex previous, CodeIndex next, UnityGraph graph,
-        Dictionary<string,string?> owners, HashSet<string> rebuild)
+        Dictionary<string,string?> owners, HashSet<string> rebuild, HashSet<string> boundary,
+        Dictionary<string,Dictionary<(int,int),(int,int)>> moves)
     {
         public CodeIndex Previous => previous;
         public UnityGraph Graph => graph;
@@ -113,8 +134,33 @@ sealed partial class CodeIndex
         private Hit Translate(Hit hit) =>
             hit.Id is int old && Map(old)!=old ? hit with { Id=Map(old) } : hit;
 
+        // Reconnect unchanged callers to newly bound declarations. The syntax comparison
+        // supplies exact declaration positions even when locals or entire bodies moved.
+        private void Reconnect()
+        {
+            if (boundary.Count==0) return;
+            var declarations=new Dictionary<(string,int,int),SymbolEntry>();
+            foreach (var entry in next.Symbols)
+            {
+                var d=entry.Declaration;
+                if (owners.GetValueOrDefault(d.File) is {} owner && boundary.Contains(owner))
+                    declarations.Add((d.File,d.Line,d.Column),entry);
+            }
+            foreach (string name in boundary)
+            foreach (var old in groups[name])
+            {
+                var d=old.Declaration;
+                var position=(d.Line,d.Column);
+                if (moves.TryGetValue(d.File,out var changed) && !changed.TryGetValue(position,out position)) continue;
+                if (!declarations.TryGetValue((d.File,position.Line,position.Column),out var entry) ||
+                    old.Name!=entry.Name || old.Kind!=entry.Kind || old.Signature!=entry.Signature) continue;
+                ids[old.Id]=entry.Id+1;
+            }
+        }
+
         public void RestoreEdges()
         {
+            Reconnect();
             foreach (var source in previous.files)
             {
                 if (!Retained(source.Path)) continue;
@@ -137,20 +183,24 @@ sealed partial class CodeIndex
             }
             foreach (var symbol in previous.Symbols)
             {
-                if (ids[symbol.Id]==0) continue;
-                var target=next.Symbols[Map(symbol.Id)];
+                bool retained=Retained(symbol.Declaration.File);
+                if (!retained && !boundary.Contains(owners[symbol.Declaration.File]!)) continue;
+                // Unmapped body-local declarations are intentionally dropped. Any retained
+                // edge to one must invalidate reuse rather than silently break navigation.
+                SymbolEntry Target() => next.Symbols[Map(symbol.Id)];
                 foreach (var hit in symbol.Usages)
-                    if (Retained(hit.File)) target.Usages.Add(Translate(hit));
-                foreach (var hit in symbol.Calls) target.Calls.Add(Translate(hit));
+                    if (Retained(hit.File)) Target().Usages.Add(Translate(hit));
+                if (retained) foreach (var hit in symbol.Calls) Target().Calls.Add(Translate(hit));
                 for (int j=0;j<symbol.Implementations.Count;j++)
                 {
                     var hit=symbol.Implementations[j];
                     string origin=previous.implementationOrigins.GetValueOrDefault((symbol.Id,j),hit.File);
                     if (!Retained(origin)) continue;
+                    var target=Target();
                     if (origin!=hit.File) next.implementationOrigins[(target.Id,target.Implementations.Count)]=origin;
-                    target.Implementations.Add(Translate(hit));
+                    target.Implementations.Add(next.Symbols[Map(hit.Id!.Value)].Declaration);
                 }
-                next.References+=target.Usages.Count;
+                if (ids[symbol.Id]!=0) next.References+=Target().Usages.Count;
             }
         }
 

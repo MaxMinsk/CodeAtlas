@@ -8,19 +8,26 @@ sealed partial class CodeIndex
 {
     private static readonly string[] Styles = ["", "kw", "num", "str", "type", "method", "field", "prop", "param", "comment"];
 
-    public void WriteSnapshot(Stream destination, string key)
+    public void WriteSnapshot(Stream destination, string key, CodeIndex? parent=null)
     {
         using var pack = new BrotliStream(destination, CompressionLevel.Fastest,leaveOpen:true);
         using var w = new BinaryWriter(new BufferedStream(pack,128*1024), Encoding.UTF8);
         w.Write(key);
         w.Write(Sha);
+        var delta=parent==null ? null : ReviewDelta.Prepare(parent,this);
+        delta?.Write(w);
         w.Write(Indexed.UtcTicks);
         w.Write(Seconds);
         w.Write(Skipped);
         w.Write(Errors);
         w.Write(References);
-        w.Write(JsonSerializer.Serialize(Diagnostics));
-        w.Write(JsonSerializer.Serialize(assemblyErrors));
+        void WriteMetadata<T>(T value,T? original)
+        {
+            string json=JsonSerializer.Serialize(value);
+            w.Write(delta!=null && json==JsonSerializer.Serialize(original) ? "" : json);
+        }
+        WriteMetadata(Diagnostics,parent?.Diagnostics);
+        WriteMetadata(assemblyErrors,parent?.assemblyErrors);
         w.Write(implementationOrigins.Count);
         foreach (var (keyPair,origin) in implementationOrigins)
         {
@@ -31,14 +38,36 @@ sealed partial class CodeIndex
 
         var fileIds = new Dictionary<string,int>(files.Count);
         w.Write(files.Count);
-        foreach (var file in files)
+        for (int index=0;index<files.Count;index++)
         {
-            fileIds.Add(file.Path,fileIds.Count);
+            var file=files[index];
+            fileIds.Add(file.Path,index);
+            if (delta!=null)
+            {
+                int old=delta.FileMatch(file,out var mapped);
+                // Encode equal consecutive file positions as the same byte even
+                // when a preceding file was inserted or removed.
+                int offset=old-index;
+                w.Write7BitEncodedInt(old<0 ? 0 : 1+((offset<<1)^(offset>>31)));
+                if (old>=0)
+                {
+                    files[index]=Files[file.Path]=mapped!;
+                    continue;
+                }
+                bool sameText=parent!.Files.TryGetValue(file.Path,out var source) &&
+                    (ReferenceEquals(source.Lines,file.Lines)||source.Lines.SequenceEqual(file.Lines));
+                w.Write(sameText);
+                WriteFile(file,sameText);
+            }
+            else WriteFile(file,false);
+        }
+        void WriteFile(SourceFile file,bool sameText)
+        {
             w.Write(file.Path);
             w.Write(file.Lines.Length);
             for (int i=0; i<file.Lines.Length; i++)
             {
-                w.Write(file.Lines[i]);
+                if (!sameText) w.Write(file.Lines[i]);
                 var row = file.Tokens[i];
                 w.Write7BitEncodedInt(row == null ? 0 : row.Length + 1);
                 if (row == null) continue;
@@ -72,14 +101,26 @@ sealed partial class CodeIndex
             foreach (var hit in edges) HitData(hit);
         }
         w.Write(Symbols.Count);
-        foreach (var s in Symbols)
+        for (int id=0;id<Symbols.Count;id++)
         {
+            var s=Symbols[id];
+            if (delta!=null)
+            {
+                bool copy=delta.SymbolMatch(s,out var mapped);
+                w.Write(copy);
+                if (copy)
+                {
+                    Symbols[id]=mapped!;
+                    continue;
+                }
+            }
             w.Write(s.Name);
             HitData(s.Declaration);
             Edges(s.Usages);
             Edges(s.Implementations);
             Edges(s.Calls);
         }
+        if (delta!=null) return;
         w.Write(grams.Count);
         foreach (var (gram,ids) in grams)
         {
@@ -94,31 +135,46 @@ sealed partial class CodeIndex
         }
     }
 
-    public static CodeIndex ReadSnapshot(Stream source, string key, string sha, GitSource git)
+    public static CodeIndex ReadSnapshot(Stream source, string key, string sha, GitSource git,CodeIndex? parent=null)
     {
         using var pack = new BrotliStream(source,CompressionMode.Decompress,leaveOpen:true);
         using var r = new BinaryReader(new BufferedStream(pack,128*1024),Encoding.UTF8);
         if (r.ReadString()!=key || r.ReadString()!=sha) throw new InvalidDataException("Snapshot key mismatch");
+        var delta=parent==null ? null : ReviewDelta.Read(r,parent);
         var index = new CodeIndex(sha)
         {
             Indexed=new DateTimeOffset(r.ReadInt64(),TimeSpan.Zero),
             Seconds=r.ReadDouble(), Skipped=r.ReadInt32(), Errors=r.ReadInt32(),
-            References=r.ReadInt64(), Diagnostics=JsonSerializer.Deserialize<ErrorGroup[]>(r.ReadString())!,
+            References=r.ReadInt64(),
             History=git.History(sha)
         };
-        foreach (var (name,groups) in JsonSerializer.Deserialize<Dictionary<string,ErrorGroup[]>>(r.ReadString())!)
-            index.assemblyErrors.Add(name,groups);
+        string diagnostics=r.ReadString(), errors=r.ReadString();
+        index.Diagnostics=diagnostics.Length>0 ? JsonSerializer.Deserialize<ErrorGroup[]>(diagnostics)! : parent!.Diagnostics;
+        var groupsByName=errors.Length>0 ? JsonSerializer.Deserialize<Dictionary<string,ErrorGroup[]>>(errors)! : parent!.assemblyErrors;
+        foreach (var (name,groups) in groupsByName) index.assemblyErrors.Add(name,groups);
         int origins=r.ReadInt32();
         for (int i=0;i<origins;i++)
             index.implementationOrigins.Add((r.ReadInt32(),r.ReadInt32()),r.ReadString());
+        HashSet<string> changed=new(StringComparer.Ordinal);
         int fileCount=r.ReadInt32();
         for (int n=0; n<fileCount; n++)
         {
+            int code=delta==null ? 0 : r.Read7BitEncodedInt();
+            if (code!=0)
+            {
+                int relative=code-1;
+                int old=n+((relative>>1)^-(relative&1));
+                index.AddFile(delta!.File(old) ?? throw new InvalidDataException("Missing base file"),false);
+                continue;
+            }
+            bool sameText=delta!=null && r.ReadBoolean();
             string path=r.ReadString();
-            var file=new SourceFile(path,new string[r.ReadInt32()]);
+            int lineCount=r.ReadInt32();
+            var file=new SourceFile(path,sameText ? parent!.Files[path].Lines : new string[lineCount]);
+            if (!sameText && delta!=null) changed.Add(path);
             for (int i=0; i<file.Lines.Length; i++)
             {
-                file.Lines[i]=r.ReadString();
+                if (!sameText) file.Lines[i]=r.ReadString();
                 int count=r.Read7BitEncodedInt()-1;
                 if (count<0) continue;
                 var row=file.Tokens[i]=count==0 ? [] : new Piece[count];
@@ -131,9 +187,7 @@ sealed partial class CodeIndex
             }
             int members=r.ReadInt32();
             for (int j=0; j<members; j++) file.Members.Add(r.Read7BitEncodedInt());
-            index.files.Add(file);
-            index.Files.Add(path,file);
-            index.LineCount+=file.Lines.Length;
+            index.AddFile(file,false);
         }
 
         var kinds = new Dictionary<string,string>();
@@ -155,6 +209,11 @@ sealed partial class CodeIndex
         int symbols=r.ReadInt32();
         for (int id=0; id<symbols; id++)
         {
+            if (delta!=null && r.ReadBoolean())
+            {
+                index.Symbols.Add(delta.Symbol(id) ?? throw new InvalidDataException("Missing base declaration"));
+                continue;
+            }
             string name=r.ReadString();
             var d=ReadHit();
             var entry=new SymbolEntry(id,name,d.Kind,d.Label,d);
@@ -164,6 +223,11 @@ sealed partial class CodeIndex
             index.Symbols.Add(entry);
         }
 
+        if (delta!=null)
+        {
+            index.UpdateTextIndex(parent!,changed);
+            return index;
+        }
         int gramCount=r.ReadInt32();
         for (int i=0; i<gramCount; i++)
         {

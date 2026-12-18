@@ -119,6 +119,7 @@ sealed class ReviewIndex
     public async Task Watch(ReviewHub hub)
     {
         var warmed=new HashSet<string>();
+        string? warmedBase=null;
         while (!stop.IsCancellationRequested)
         {
             if (main.Current is not {} branch)
@@ -131,6 +132,11 @@ sealed class ReviewIndex
                 var (heads,source)=await hub.OpenHeads(branch.Sha,stop);
                 Volatile.Write(ref poll,new(source,DateTimeOffset.UtcNow,heads.Length,null));
                 var recent=heads.Take(2).ToArray();
+                if (warmedBase!=branch.Sha)
+                {
+                    warmed.Clear();
+                    warmedBase=branch.Sha;
+                }
                 warmed.IntersectWith(recent.Select(h=>h.Sha));
                 foreach (var head in recent.Reverse())
                 {

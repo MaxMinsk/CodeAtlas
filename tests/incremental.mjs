@@ -161,11 +161,17 @@ try{
   asmdef('Feature',['Shared'])
   asmdef('Leaf',['Feature','Shared'])
   asmdef('Independent')
-  write('Assets/Shared/Shared.cs',`
+  const sharedPath='Assets/Shared/Shared.cs'
+  const workerPath='Assets/Feature/Worker.cs'
+  write(sharedPath,`
 public interface IWorker { int Run(); }
-public static class SharedValue { public static int Number() => 42; }
+public static class SharedValue {
+    public const int Offset = 3;
+    public static int Number(int seed = 1) => Calculate(seed);
+    private static int Calculate(int value) => value + 41;
+}
 `)
-  write('Assets/Feature/Worker.cs','public class Worker : IWorker { public int Run() => SharedValue.Number(); }')
+  write(workerPath,'public class Worker : IWorker { public int Run() => SharedValue.Number() + SharedValue.Offset; }')
   write('Assets/Feature/Obsolete.cs','public class Obsolete { public static int One() => 1; }')
   write('Assets/Leaf/Consumer.cs','public class Consumer { public int Use() => new Worker().Run(); }')
   write('Assets/Independent/Unrelated.cs','public class Unrelated { public int Other() => 9; }')
@@ -200,16 +206,76 @@ public static class SharedValue { public static int Number() => 42; }
     const other=await compare(watch,'retain errors in unaffected assembly',commit('independent edit'),'partial',1,3)
     assert.deepEqual(other.diagnostics,leaf.diagnostics)
 
-    write('Assets/Shared/Shared.cs',`
+    write(sharedPath,`
 public interface IWorker { int Run(); }
 public static class SharedValue {
-    public static int Number() => 43;
+    public const int Offset = 3;
+    public static int Number(int seed = 1) => Calculate(seed);
+    private static int Calculate(int value) => value + 41;
     public static int Bonus() => 7;
 }
 `)
     const shared=await compare(watch,'shared dependency change',commit('shared dependency'),'partial',3,1)
     assert.equal(shared.diagnostics.length,0)
     assert(shared.symbols.find(s=>s.name==='Bonus').usages.some(hit=>hit.file==='Assets/Leaf/Consumer.cs'))
+
+    const implementationSource=`
+
+public interface IWorker { int Run(); }
+
+public static class SharedValue {
+    public const int Offset = 3;
+
+    public static int Number(int seed = 1) {
+        int adjustment = seed * 2;
+        return Calculate(adjustment) + 1;
+    }
+
+    private static int Calculate(int value) {
+        int shifted = value + 40;
+        int doubled = shifted * 2;
+        return doubled;
+    }
+
+    public static int Bonus() => 7;
+}
+`
+    write(sharedPath,implementationSource)
+    const implementation=await compare(watch,'shared implementation change',commit('shared implementation'),'partial',1,3)
+    const sharedSymbol=(snapshot,name)=>snapshot.symbols.find(symbol=>symbol.name===name && symbol.declaration.file===sharedPath)
+    const number=sharedSymbol(implementation,'Number')
+    assert.notEqual(number.declaration.line,sharedSymbol(shared,'Number').declaration.line)
+    const worker=implementation.symbols.find(symbol=>symbol.name==='Run' && symbol.declaration.file===workerPath)
+    assert(worker.calls.some(call=>call.id===number.id),'The reused caller must target the rebuilt declaration')
+    assert(number.usages.some(hit=>hit.file===workerPath),'The rebuilt declaration must retain usages in reused assemblies')
+    assert(number.calls.some(call=>call.id===sharedSymbol(implementation,'Calculate').id))
+    const locals=snapshot=>snapshot.symbols.filter(symbol=>symbol.kind==='Local' && symbol.declaration.file===sharedPath)
+    assert.equal(locals(implementation).length,locals(shared).length+3)
+    assert.equal(implementation.diagnostics.length,0)
+
+    assert.equal((await watch.ready(latest.sha)).stats.incremental.apiReused,2)
+    const sealedSource=implementationSource+'\npublic sealed class Camera : IWorker { public int Run() => 0; }'
+    write(sharedPath,sealedSource)
+    await compare(watch,'new sealed type',commit('sealed type'),'partial',3,1)
+    write(sharedPath,sealedSource.replace('public int Run()', 'int Clamp(int n) => n + 2; public int Run()'))
+    const helper=await compare(watch,'implicit private helper in sealed class',commit('add private helper'),'partial',1,3)
+    assert(sharedSymbol(helper,'Clamp'))
+    write(sharedPath,sealedSource)
+    await compare(watch,'remove private helper',commit('remove private helper'),'partial',1,3)
+    write(sharedPath,implementationSource)
+    await compare(watch,'removed public type',commit('remove sealed type'),'partial',3,1)
+    const signatureSource=implementationSource.replace('Number(int seed = 1)','Number(long seed = 1)')
+      .replace('int adjustment = seed * 2;','int adjustment = (int)seed * 2;')
+    write(sharedPath,signatureSource)
+    const signature=await compare(watch,'shared signature change',commit('shared signature'),'partial',3,1)
+    assert.match(sharedSymbol(signature,'Number').signature,/long seed/)
+    assert.equal(signature.diagnostics.length,0)
+
+    write(sharedPath,signatureSource.replace('Offset = 3','Offset = 19'))
+    const constant=await compare(watch,'shared constant value change',commit('shared constant'),'partial',3,1)
+    assert(sharedSymbol(constant,'Offset').usages.some(hit=>hit.file===workerPath))
+    assert(constant.files.find(file=>file.path===sharedPath).lines.some(line=>line.includes('Offset = 19')))
+    assert.equal(constant.diagnostics.length,0)
 
     git('mv','Assets/Feature/Worker.cs','Assets/Feature/MovedWorker.cs')
     git('rm','Assets/Feature/Obsolete.cs')

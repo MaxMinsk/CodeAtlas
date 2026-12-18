@@ -44,6 +44,10 @@ aside{background:var(--side);width:var(--panel);position:relative;display:flex;f
 .bar strong{font-weight:600}
 .bar button{padding:4px}
 #sideTitle{gap:3px;border-color:transparent;height:41px}
+#assemblyGraphLink{flex:none;margin:0 8px 6px;padding:7px 8px;font-size:13px;color:#b9b1ec;background:#302e3b;border:1px solid #413c55}
+#assemblyGraphLink:hover{background:#3b3750;color:#ded9ff}
+#assemblyGraphLink span{margin-left:auto;color:#aea8c5;font-size:12px}
+#assemblyGraphLink:disabled{opacity:.6}
 #tree{overflow:auto;padding:2px 7px 12px;flex:1}
 .row{height:27px;width:100%;gap:6px;cursor:pointer;padding:0 6px;border-radius:4px;font-size:13.5px;flex-shrink:0}
 .row span,.clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

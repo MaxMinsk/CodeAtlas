@@ -51,7 +51,7 @@ const labels = {usages:'Find Usages',implementations:'Implementations',calls:'Ou
 const actions = {}
 const handlers = {}
 const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc})
-const keys = {'Pull requests':'Alt 9','Git history':'Alt 8','Search Everywhere':'Ctrl K','Find in Files':'Ctrl Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
+const keys = {'Pull requests':'Alt 9','Git history':'Alt 8','Search Everywhere':'Ctrl K','Find in Files':'Ctrl Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
 function toast(msg){
   clearTimeout(timer)
@@ -112,6 +112,10 @@ function renderSide(){
   $('aside').hidden=!visible
   $$('nav button').forEach(b=>b.classList.toggle('active',b.dataset.action==='find'?!panel.hidden:visible&&mode===b.dataset.action))
   if(!visible) return
+  const graphLink=$('#assemblyGraphLink')
+  graphLink.hidden=mode!=='solution'||!status.stats.unityMode
+  graphLink.disabled=!status.ready
+  graphLink.querySelector('span').textContent=status.stats.unity?.assemblies??''
   const heading={solution:'Solution',structure:'Structure',history:'Git · '+esc(status.stats.branch)}[mode]
   $('#sideTitle').innerHTML='<strong>'+heading+'</strong>'+spacer+(mode==='solution'?
     btn('locate','Select Opened File','locate-fixed')+btn('collapse','Collapse / Expand All','chevrons-down-up'):'')+btn('hideSide','Hide','minus')
@@ -431,7 +435,7 @@ async function diagram(id){
     '<div><span class="muted">Declaration</span>'+node(s.declaration,true)+'</div>'+
     icon('arrow-right')+group('Outgoing calls',s.calls)+'</div>')
 }
-let assemblyData
+let assemblyData, requestedAssembly=new URLSearchParams(location.hash.slice(1)).get('assemblies')
 async function showAssemblies(name){
   if(!status?.ready)return toast('Assembly dependencies are available after indexing')
   assemblyData??=await api('assemblies')
@@ -486,7 +490,7 @@ Object.assign(actions,{
   share:async()=>{await navigator.clipboard.writeText(location.href);toast('Link to line '+line+' copied')},
   search:()=>search(),text:()=>search('text'),
   dismiss:()=>dialog.close(),
-  assemblies:()=>showAssemblies(file?.assembly),
+  assemblies:()=>status?.stats.unityMode?showAssemblies(file?.assembly):toast('Assembly graph requires Unity mode'),
   status:async()=>{
     if(!status?.stats)return
     modal('Backend · Index status','<div id="liveStats">'+statsPanel()+'</div>')
@@ -562,7 +566,7 @@ async function handle(e){
   for(let node=e.target;node&&node!==document;node=node.parentElement){
     for(const key of Object.keys(node.dataset||{})){
       if(Object.hasOwn(handlers,key)){
-        if(key==='action'&&!file&&!['status','dismiss','search','text','solution','structure','history','reviews','commits','fileHistory',
+        if(key==='action'&&!file&&!['status','dismiss','search','text','solution','structure','history','reviews','commits','fileHistory','assemblies',
           'hideSide','settings','keys','smaller','bigger'].includes(node.dataset[key]))return
         return handlers[key](node.dataset[key])
       }
@@ -594,8 +598,8 @@ document.addEventListener('keydown',e=>{
   if(!status?.files)return
   const key=(e.ctrlKey||e.metaKey?'Ctrl':'')+(e.altKey?'Alt':'')+(e.shiftKey?'Shift':'')+e.code.replace(/^(Key|Digit)/,'')
   const action={Alt9:'reviews',Alt8:'commits',CtrlK:'search',CtrlShiftF:'text',CtrlF:'text',CtrlB:'definition',F12:'definition',AltF7:'usages',ShiftF12:'usages',
-    CtrlAltB:'implementations',Alt1:'solution',Alt7:'structure',Alt3:'find',AltB:'blame',CtrlShiftL:'share',AltArrowLeft:'back',AltArrowRight:'next'}[key]
-  if(action&&(file||['search','text','solution','structure'].includes(action))){
+    CtrlAltB:'implementations',Alt1:'solution',Alt6:'assemblies',Alt7:'structure',Alt3:'find',AltB:'blame',CtrlShiftL:'share',AltArrowLeft:'back',AltArrowRight:'next'}[key]
+  if(action&&(file||['search','text','solution','structure','assemblies'].includes(action))){
     e.preventDefault();popup.hidden=true;actions[action]()
   }
 })
@@ -629,11 +633,12 @@ function diagnosticsView(s){
 }
 function updateView(update){
   if(!update)return ''
-  const {mode,rebuilt,reused,baseSha,changedFiles,contextAssemblies}=update
+  const {mode,rebuilt,reused,baseSha,changedFiles,contextAssemblies,apiReused}=update
   const label={full:'Full index',partial:'Incremental index',unchanged:'Code unchanged',hit:'Cached index'}[mode]
   const base=baseSha?' · from '+esc(baseSha.slice(0,7)):''
   const info=mode==='partial'?'<div>'+number(changedFiles)+' changed C# paths · '+number(contextAssemblies)+' dependencies loaded for binding</div>':''
-  return '<div>'+label+base+' · '+number(rebuilt)+' rebuilt · '+number(reused)+' reused</div>'+info
+  const avoided=apiReused?'<div>API unchanged · '+number(apiReused)+' dependent '+(apiReused===1?'assembly':'assemblies')+' skipped</div>':''
+  return '<div>'+label+base+' · '+number(rebuilt)+' rebuilt · '+number(reused)+' reused</div>'+info+avoided
 }
 function unityView(u){
   if(!u)return ''
@@ -670,9 +675,10 @@ function statsPanel(compactView=false){
       ${metric('Peak RSS · sampled',number(s.peak)+' MiB')}
       ${metric('Managed heap',number(s.managed)+' MiB')}
       ${metric('Disk cache',esc(c.state))}
-      ${metric('Snapshot size',c.bytes?(c.bytes<1048576?number(Math.ceil(c.bytes/1024))+' KiB':(c.bytes/1048576).toFixed(1)+' MiB'):'—')}
+      ${metric(c.baseSha?'Review delta':'Snapshot size',c.bytes?(c.bytes<1024?number(c.bytes)+' B':c.bytes<1048576?number(Math.ceil(c.bytes/1024))+' KiB':(c.bytes/1048576).toFixed(1)+' MiB'):'—')}
       ${metric('Original build',s.indexedSeconds==null?'—':duration(s.indexedSeconds))}
     </div>
+    ${c.baseSha?'<div>Review based on '+esc(c.baseSha.slice(0,8))+' · '+(c.state==='reused'?'no code changes':'shared branch index')+'</div>':''}
     ${c.warning?'<div class="warn">'+esc(c.warning)+'</div>':''}
     ${s.lastIndexed?'<div>Serving '+status.sha.slice(0,7)+' · '+number(s.indexedFiles)+' files · '+new Date(s.lastIndexed).toLocaleString()+'</div>':''}
     ${unityView(s.unity)}
@@ -707,6 +713,11 @@ function showStats(){
   for(const button of $$('nav [data-action="graph"],nav [data-action="find"]'))button.disabled=!semanticReady()
   if(!file)$('#initialStats').innerHTML=statsPanel(true)
   if(dialog.open&&$('#liveStats'))$('#liveStats').innerHTML=statsPanel()
+  if(requestedAssembly!==null&&status.ready&&s.unityMode&&!dialog.open&&!reviews.active()){
+    const name=requestedAssembly
+    requestedAssembly=null
+    showAssemblies(name||file?.assembly).catch(error=>toast(error.message))
+  }
 }
 let lastLog='', offline=false
 async function logProgress(s){

@@ -14,14 +14,15 @@ sealed class SourceFile(string path, string[] lines)
 }
 record SymbolEntry(int Id, string Name, string Kind, string Signature, Hit Declaration)
 {
-    public List<Hit> Usages { get; } = [];
-    public List<Hit> Implementations { get; } = [];
-    public List<Hit> Calls { get; } = [];
+    public List<Hit> Usages { get; init; } = [];
+    public List<Hit> Implementations { get; init; } = [];
+    public List<Hit> Calls { get; init; } = [];
 }
 
 sealed partial class CodeIndex(string sha)
 {
     public string Sha => sha;
+    public string? CacheIdentity { get; set; }
     public UnityGraph? Unity { get; set; }
     public IndexPreview? Preview { private get; set; }
     public Dictionary<string,SourceFile> Files { get; private init; } = [];

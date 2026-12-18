@@ -2,13 +2,15 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.CodeAnalysis.CSharp;
 
-record CacheStatus(string State, long Bytes=0, string? Warning=null);
+record CacheStatus(string State, long Bytes=0, string? Warning=null, string? BaseSha=null);
 
 // One directory per clone and analysis profile. Branches can share identical commits.
 sealed class SnapshotStore
 {
     private const int Schema = 3;
     private const int Keep = 3;
+    private readonly CodeIndex? parent;
+    private readonly string extension;
     private readonly string folder;
     private readonly string key;
     private readonly GitSource git;
@@ -30,7 +32,7 @@ sealed class SnapshotStore
         return options.CacheDir ?? Path.Combine(cache,"CodeAtlas");
     }
 
-    public SnapshotStore(GitSource git, Options options, string sha, UnityGraph? unity, bool review=false)
+    public SnapshotStore(GitSource git, Options options, string sha, UnityGraph? unity, CodeIndex? parent=null)
     {
         this.git=git;
         this.sha=sha;
@@ -44,8 +46,10 @@ sealed class SnapshotStore
             compiler=typeof(CSharpCompilation).Module.ModuleVersionId,
             runtime=typeof(object).Module.ModuleVersionId
         }));
-        folder=Path.Combine(root,review?"review-snapshots":"snapshots",key);
-        path=Path.Combine(folder,sha+".atlas");
+        this.parent=parent;
+        folder=Path.Combine(root,parent!=null?"review-deltas":"snapshots",key);
+        extension=parent!=null?".delta":".atlas";
+        path=Path.Combine(folder,sha+extension);
         Console.WriteLine($"Snapshot: {path}");
     }
 
@@ -54,7 +58,7 @@ sealed class SnapshotStore
 
     public CodeIndex? Previous()
     {
-        if (!Directory.Exists(folder)) return null;
+        if (parent!=null || !Directory.Exists(folder)) return null;
         foreach (var f in new DirectoryInfo(folder).EnumerateFiles("*.atlas").OrderByDescending(f=>f.LastWriteTimeUtc))
         {
             string id=Path.GetFileNameWithoutExtension(f.Name);
@@ -80,7 +84,9 @@ sealed class SnapshotStore
         if (!expected.SequenceEqual(SHA256.HashData(input)))
             throw new InvalidDataException("Snapshot checksum mismatch");
         input.Position=expected.Length;
-        return CodeIndex.ReadSnapshot(input,key,sha,git);
+        var index=CodeIndex.ReadSnapshot(input,key,sha,git,parent);
+        index.CacheIdentity=Convert.ToHexStringLower(expected);
+        return index;
     }
 
     public long Save(CodeIndex data)
@@ -96,10 +102,11 @@ sealed class SnapshotStore
                 output.Position=SHA256.HashSizeInBytes;
                 using var hash=SHA256.Create();
                 using (var stream=new CryptoStream(output,hash,CryptoStreamMode.Write,leaveOpen:true))
-                    data.WriteSnapshot(stream,key);
+                    data.WriteSnapshot(stream,key,parent);
                 bytes=output.Position;
                 output.Position=0;
                 output.Write(hash.Hash!);
+                data.CacheIdentity=Convert.ToHexStringLower(hash.Hash!);
                 output.Flush(flushToDisk:true);
             }
             File.Move(temp,path,overwrite:true);
@@ -110,8 +117,8 @@ sealed class SnapshotStore
         }
         try
         {
-            var previous=new DirectoryInfo(folder).EnumerateFiles("*.atlas")
-                .Where(f=>f.FullName!=path && f.Name.Length==sha.Length+6 && f.Name[..sha.Length].All(Uri.IsHexDigit))
+            var previous=new DirectoryInfo(folder).EnumerateFiles("*"+extension)
+                .Where(f=>f.FullName!=path && f.Name.Length==sha.Length+extension.Length && f.Name[..sha.Length].All(Uri.IsHexDigit))
                 .OrderByDescending(f=>f.LastWriteTimeUtc).Skip(Keep-1).ToList();
             foreach (var file in previous) file.Delete();
         }

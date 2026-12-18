@@ -87,15 +87,20 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             preview=new IndexPreview(git,options,sha,unity);
             if (preview.Blobs.Count>0) Volatile.Write(ref browsing,preview);
         }
+        // Review artifacts always refer to the selected branch, never to another
+        // PR. If it could not be cached, keep this review in memory only.
+        var parent=review ? baseline : null;
         SnapshotStore? store = null;
         CodeIndex? next = null;
-        if (!options.NoCache)
+        if (!options.NoCache && review && parent?.CacheIdentity==null)
+            Volatile.Write(ref disk,new CacheStatus("unavailable",0,"The branch snapshot is unavailable. Review kept in memory."));
+        else if (!options.NoCache)
         {
             try
             {
-                store = new SnapshotStore(git,options,sha,unity,review);
+                store = new SnapshotStore(git,options,sha,unity,parent);
                 next = store.Load(out long bytes);
-                Volatile.Write(ref disk,next == null ? new CacheStatus("miss") : new CacheStatus("hit",bytes));
+                Volatile.Write(ref disk,next == null ? new CacheStatus("miss") : new CacheStatus("hit",bytes,BaseSha:parent?.Sha));
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or FormatException)
             {
@@ -128,13 +133,13 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             next ??= CodeIndex.Build(git,sha,options,unity,Progress,diagnostics,preview);
             if (unity!=null) next.Incremental ??= new("full",unity.ActiveNames.Length,0);
             if (store!=null && next.Incremental?.Mode=="unchanged")
-                Volatile.Write(ref disk,new CacheStatus("reused"));
+                Volatile.Write(ref disk,new CacheStatus("reused",BaseSha:parent?.Sha));
             else if (store != null)
             {
                 Progress(new(4,next.Files.Count,next.Files.Count,next.LineCount,next.Symbols.Count,next.Errors,next.Skipped,next.References));
                 try
                 {
-                    Volatile.Write(ref disk,new CacheStatus("saved",store.Save(next)));
+                    Volatile.Write(ref disk,new CacheStatus("saved",store.Save(next),BaseSha:parent?.Sha));
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
                 {
@@ -146,7 +151,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         else if (unity != null)
         {
             unity.CountFiles(next.Files.Keys);
-            next.Incremental=new("hit",0,unity.ActiveNames.Length);
+            next.Incremental=new("hit",0,unity.ActiveNames.Length,parent?.Sha);
         }
         next.Preview = null;
         next.Profile = store?.Profile;

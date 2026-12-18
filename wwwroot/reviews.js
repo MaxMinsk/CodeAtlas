@@ -1,4 +1,5 @@
 import {renderDiff} from './diff.js'
+import {githubDiffLinks} from './line-menu.js'
 import {renderCommentBody,commentPreview} from './comment-markdown.js'
 import {createDiffPreferences} from './diff-preferences.js'
 import {avatar} from './avatars.js'
@@ -933,6 +934,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         if(seq!==fileId)return
         data.files[i]=file
       }
+      const githubLink=await githubDiffLinks(config.demo?null:row.number?row.repo:config.origin,data,file)
+      if(seq!==fileId)return
       const revision=localRevision()
       const csharp=/\.cs$/i.test(path)
       const canOpen=revision&&!file.binary&&file.status!=='removed'&&
@@ -940,7 +943,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const onOpen=canOpen?line=>browse(line):null
       const current=()=>active()&&!obsolete&&seq===fileId&&dest.isConnected
       const navigation=canOpen&&csharp&&file.patch&&!getStatus().stats.textOnly
-        ?reviewNavigation({params:revisionParams(revision,row),path,current,getStatus,
+        ?reviewNavigation({params:revisionParams(revision,row),path,current,getStatus,githubLink,
             request:(route,params,body)=>request(route,params,body,signal),queue:revisions,onMonitor:monitor,
             jump:hit=>browse(null,hit),esc,icon,snippet}):null
       if(navigation)updateBadges(revision)
@@ -978,7 +981,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const draftStore=(github||demo)&&blockedAccount!==data?githubDrafts({...draftScope,path}):null
       const saved=row.number&&!position&&!focusDraft?positions.get(positionKey(),path):null
       diffView=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,
-        locations:commentLocations(),viewMode:diffPreferences(rowKey(row)),folds:saved?.folds,
+        locations:commentLocations(),githubLink,viewMode:diffPreferences(rowKey(row)),folds:saved?.folds,
         onComment:submitComment,onReply:github?input=>submitComment(input,true):null,draftStore,
         focusDraft,onDraftChange:message=>{
           if(seq!==fileId)return

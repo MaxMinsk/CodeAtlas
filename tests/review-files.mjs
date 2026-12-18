@@ -1,5 +1,6 @@
 // Optional browser test. Use the Playwright setup from tests/review-switch.mjs.
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import {createRequire} from 'node:module'
 import {resolve} from 'node:path'
 import {reviewFileLayout} from '../wwwroot/review-files.js'
@@ -66,6 +67,13 @@ try{
   await open()
   assert.equal(await layout('tree').getAttribute('aria-pressed'),'true')
   await active(1)
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}}))
+  const anchor=createHash('sha256').update(paths[1]).digest('hex')
+  for(const [kind,side] of [['remove','L'],['add','R']]){
+    await loc('.rd-'+kind+' .rd-code').click({button:'right'})
+    await page.getByRole('button',{name:'Copy GitHub Link'}).click()
+    assert.equal(await page.evaluate(()=>window.copied),'https://github.com/'+repo+'/pull/123/files#diff-'+anchor+side+'1')
+  }
   await loc('.rv-comments > summary').click()
   const preview=loc('[data-rvcomment="0"]')
   assert.equal(await preview.locator('.rc-severity').textContent(),'Medium Severity')

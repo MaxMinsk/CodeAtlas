@@ -2,7 +2,7 @@ import {projectMenu} from './projects.js'
 import {createFileFind} from './file-find.js'
 import {createReviews} from './reviews.js'
 import {indexLabel} from './review-navigation.js'
-import {addCopyLocation,placeMenu} from './line-menu.js'
+import {addLineActions,githubFileLink,placeMenu} from './line-menu.js'
 const $ = s => document.querySelector(s)
 const $$ = s => [...document.querySelectorAll(s)]
 const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -721,6 +721,7 @@ async function updateSearch(){
   $('#suggest').innerHTML=data.map((h,i)=>`<button class="item ${i===0?'sel':''}" data-choice="${i}">${h.kind==='Text'||h.kind==='File'?fileIcon(h.file):badge(h.kind)}<span class="clip">${h.kind==='Text'?snippet(h):esc(h.label)}</span><small>${esc(h.file)}${h.kind==='File'?'':':'+h.line}</small></button>`).join('')+
     (!data.length?'<div class="pad muted">'+(!q.trim()?'Start typing to search the codebase':'No matches')+'</div>':'')
 }
+let menuScroll
 async function menu(id,x,y){
   const doc=file, n=line
   const s=id==null?null:await symbol(id).catch(()=>null)
@@ -731,7 +732,8 @@ async function menu(id,x,y){
     btn('implementations','Implementations','list-tree','Implementations ('+s.implementations.length+')')+
     btn('calls','Outgoing Calls','network','Outgoing Calls ('+s.calls.length+')')+
     (['Method','Constructor'].includes(s.kind)?btn('diagram','Call Hierarchy','git-fork','Call Hierarchy'):'')
-  addCopyLocation(popup,doc.path,n)
+  addLineActions(popup,doc.path,n,githubFileLink(status.stats.githubRepository,status.sha,doc.path,n))
+  menuScroll={top:code.scrollTop,left:code.scrollLeft}
   popup.hidden=false
   placeMenu(popup,x,y+5)
 }
@@ -1137,7 +1139,10 @@ code.addEventListener('contextmenu',e=>{
   highlight()
   menu(token?selected:null,e.clientX,e.clientY)
 })
-code.addEventListener('scroll',()=>popup.hidden=true)
+code.addEventListener('scroll',()=>{
+  // A queued scroll event from revealing the line can arrive after the right click.
+  if(menuScroll&&(code.scrollTop!==menuScroll.top||code.scrollLeft!==menuScroll.left))popup.hidden=true
+})
 document.addEventListener('keydown',e=>{
   if(reviews.active())return
   if(e.key==='Escape')popup.hidden=true

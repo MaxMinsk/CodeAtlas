@@ -86,20 +86,23 @@ try {
 }finally{await browser.close()}
 
 async function checkLocations(page){
-  await page.evaluate(()=>{
+  await page.evaluate(async()=>{
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
+    const {githubDiffLinks}=await import('/line-menu.js')
     const link=(repo,range)=>'https://github.com/'+repo+'/blob/'+'b'.repeat(40)+'/Foo%20Bar/First%23Test.cs'+range
     const body='<details open><summary>Additional Locations</summary>\n\n'+
       '[Inside]('+link('Example/App','#L7')+') [Outside]('+link('Other/App','#L7')+')\n\n</details>'
-    window.render({file:{path:'New/Name.cs',previousPath:'Old/Name.cs',patch:'@@ -5,2 +9,2 @@\n-old\n+new\n same'},
+    const file={path:'New/Name.cs',previousPath:'Old/Name.cs',patch:'@@ -5,2 +9,2 @@\n-old\n+new\n same'}
+    const githubLink=await githubDiffLinks('Example/App',{parent:'a'.repeat(40),sha:'b'.repeat(40)},file)
+    window.render({file,githubLink,
       comments:[{id:1,line:9,body}],navigation:null,locations:{repo:'example/app',open:hit=>window.hit=hit}})
   })
   await page.locator('button.rc-location').click()
   assert.deepEqual(await page.evaluate(()=>window.hit),{file:'Foo Bar/First#Test.cs',line:7,endLine:7,commit:'b'.repeat(40)})
   assert.equal(await page.locator('a.rc-location').textContent(),'Outside')
-  async function copy(selector,expected){
+  async function copy(selector,expected,action='.copy-location'){
     await page.locator(selector).click({button:'right'})
-    await page.locator('.rv-symbols .copy-location').click()
+    await page.locator('.rv-symbols '+action).click()
     assert.equal(await page.evaluate(()=>window.copied),expected)
   }
   await copy('.rd-remove .rd-code','Old/Name.cs:5')
@@ -108,6 +111,13 @@ async function checkLocations(page){
   await page.locator('.rd-split-button').click()
   await copy('.rd-left .rd-context .rd-code','Old/Name.cs:6')
   await copy('.rd-right .rd-context .rd-code','New/Name.cs:10')
+  await copy('.rd-left .rd-context .rd-code','https://github.com/Example/App/blob/'+'a'.repeat(40)+'/Old/Name.cs#L6','.copy-github')
+  await copy('.rd-right .rd-context .rd-code','https://github.com/Example/App/blob/'+'b'.repeat(40)+'/New/Name.cs#L10','.copy-github')
+  const encoded=await page.evaluate(async()=>{
+    const {githubFileLink}=await import('/line-menu.js')
+    return githubFileLink('Example/App','a'.repeat(40),'Assets/Ёж #1/100%.cs',42)
+  })
+  assert.equal(encoded,'https://github.com/Example/App/blob/'+'a'.repeat(40)+'/Assets/%D0%81%D0%B6%20%231/100%25.cs#L42')
 }
 
 async function checkReviewMarkdown(page){

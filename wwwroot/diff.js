@@ -1,6 +1,6 @@
 import {avatar} from './avatars.js'
 import {renderCommentBody} from './comment-markdown.js'
-import {addCopyLocation,placeMenu,reviewMenu} from './line-menu.js'
+import {addLineActions,placeMenu,reviewMenu} from './line-menu.js'
 
 const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 const keywords = new Set((
@@ -263,7 +263,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
 
 let nextHintId = 0
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, locations, commentHint, viewMode, folds }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, locations, githubLink, commentHint, viewMode, folds }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -628,7 +628,8 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       const left = oldSide(event)
       select(row, left ? 'LEFT' : 'RIGHT')
       const menu = reviewMenu('Line actions')
-      addCopyLocation(menu, left ? file.previousPath || file.path : file.path, left ? row.left : row.right)
+      const line = left ? row.left : row.right
+      addLineActions(menu, left && file.previousPath ? file.previousPath : file.path, line, githubLink?.(line, left))
       document.body.append(menu)
       menu.showModal()
       placeMenu(menu, event.clientX, event.clientY)

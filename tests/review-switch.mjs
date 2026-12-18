@@ -32,6 +32,9 @@ try{
  for(let i=0;i<80;i++){try{if((await fetch(base)).ok)break}catch{}await wait(200)}
  for(const mode of (baseline?['old','new']:['new'])){
  page=await browser.newPage({viewport:{width:1160,height:768}})
+ await page.addInitScript(()=>{
+   Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
+ })
  page.setDefaultTimeout(5000)
  page.on('pageerror',error=>{console.log('error',error.message);errors.push(error)})
  let requests=0,files=0,aborted=0,calls=[],posts=0,rev=0
@@ -79,6 +82,11 @@ try{
      if(sha!==active)return route.fulfill({status:410,json:{}})
      return route.fulfill({json:{ready:false,stats:{monitor:monitor(sha),serverId,overall:0}}})
    }
+   if(path==='/api/status'&&mode==='new'){
+     const status=await (await route.fetch()).json()
+     status.stats.githubRepository=repo
+     return route.fulfill({json:status})
+   }
    if(path==='/api/revision'){
      calls.push({route:'open',...Object.fromEntries(params)})
      active=params.get('id')
@@ -96,6 +104,15 @@ try{
  page.on('requestfailed',req=>{if(req.url().includes('/api/pull?'))aborted++})
  await page.goto(base)
  await page.locator('#code span').first().waitFor()
+ if(mode==='new'){
+   const status=await (await fetch(base+'/api/status')).json()
+   const path=new URLSearchParams(new URL(page.url()).hash.slice(1)).get('file')
+   const line=page.locator('#code [data-line="2"] .lineno')
+   await line.scrollIntoViewIfNeeded()
+   await line.click({button:'right'})
+   await page.locator('#popup .copy-github').click()
+   assert.equal(await page.evaluate(()=>window.copied),'https://github.com/'+repo+'/blob/'+status.sha+'/'+path+'#L2')
+ }
  await page.locator('#pulls').click()
  await page.locator('.rd-header').waitFor()
  const visit=async i=>page.evaluate(async n=>{
@@ -168,6 +185,9 @@ try{
  assert.equal(calls.at(-1).id,sha(6))
  assert.equal(calls.at(-1).pullHead,sha(2))
  assert.equal(calls.at(-1).number,'2')
+ await page.locator('.rd-add .rd-code').click({button:'right'})
+ await page.locator('.rv-symbols .copy-github').click()
+ assert.equal(await page.evaluate(()=>window.copied),'https://github.com/'+repo+'/blob/'+sha(6)+'/Early.cs#L1')
  assert(!await page.locator('.rv-index').evaluate(el=>el.textContent.includes('Queued')))
  await page.reload()
  await diff('Early.cs')
@@ -216,6 +236,7 @@ try{
  const symbol=page.locator('.rd-symbol').first()
  const symbolLine=await symbol.evaluate(el=>el.closest('.rd-row').children[1].textContent)
  await symbol.click({button:'right'})
+ assert.equal(await page.locator('.rv-symbols .copy-github').count(),0,'Demo commits have no GitHub URL')
  await page.locator('.rv-symbols .copy-location').click()
  assert.equal(await page.evaluate(()=>window.copied),diffFile+':'+symbolLine)
  const target='Starfall.Core/World/Arena.cs'

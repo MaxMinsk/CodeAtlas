@@ -316,6 +316,7 @@ try{
   await withServer([],async ({request,address,session})=>{
     assert.match(session,/^[a-f0-9]{32}$/)
     assert.deepEqual((await request('reviews')).repositories,[repository])
+    assert.equal((await request('status')).stats.githubRepository,repository)
     await request('reviews/avatar/583231',{},404) // Not yet seen in any GitHub review.
     for(const state of ['open','merged','closed','all']){
       const page=await request('pulls',{state,author:'octocat',q:'Update Game'})
@@ -496,6 +497,7 @@ try{
     assert.equal(status.stats.monitor.target,head)
     assert.match(readCalls(),/GET repos\/Fixture\/Game\/pulls\?state=open&sort=updated&direction=desc&per_page=100/)
     const watched=await request('status',{revision:head})
+    assert.equal(watched.stats.githubRepository,repository)
     assert.equal(watched.ready,true)
     assert.equal(watched.sha,head)
     assert.equal(watched.stats.review,true)

@@ -1,4 +1,4 @@
-import {addCopyLocation,placeMenu,reviewMenu} from './line-menu.js'
+import {addLineActions,placeMenu,reviewMenu} from './line-menu.js'
 
 export function indexLabel(item){
   if(!item)return ''
@@ -50,7 +50,7 @@ export function reviewQueue(request,client=Array.from(crypto.getRandomValues(new
 
 // The editor behind the review can be on a different commit. Never resolve a
 // token through its symbol cache: numeric IDs only belong to one snapshot.
-export function reviewNavigation({params,path,current,request,getStatus,jump,esc,icon,snippet,queue,onMonitor}){
+export function reviewNavigation({params,path,current,request,getStatus,jump,esc,icon,snippet,queue,onMonitor,githubLink}){
   const sha=params.id
   const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
   const check=()=>{
@@ -129,7 +129,7 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
     function show(html,list=false){
       popup.classList.toggle('rv-matches',list)
       popup.innerHTML=html
-      if(!list)addCopyLocation(popup,path,line)
+      if(!list)addLineActions(popup,path,line,githubLink?.(line,false))
       if(!popup.open){
         document.body.append(popup)
         popup.showModal()

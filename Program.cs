@@ -135,7 +135,8 @@ app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? previ
     var snapshot=string.IsNullOrEmpty(revision) ? main : ForSha(revision);
     if (snapshot==null) return Results.StatusCode(410);
     diagnostics.Observe();
-    return snapshot.Status(sha,details,path,preview,serverId,(int)uptime.Elapsed.TotalSeconds,revisions.Monitor);
+    return snapshot.Status(sha,details,path,preview,serverId,(int)uptime.Elapsed.TotalSeconds,revisions.Monitor,
+        options.Demo ? null : reviews.Origin);
 });
 
 using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit=80_000 });

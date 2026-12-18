@@ -56,7 +56,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
     }
     public void ReportFetch(string? error) => Volatile.Write(ref fetch,new(DateTimeOffset.UtcNow,error));
 
-    public IResult Status(string? sha,bool? details,string? path,bool? preview,string serverId,int uptime,object? monitor)
+    public IResult Status(string? sha,bool? details,string? path,bool? preview,string serverId,int uptime,object? monitor,string? githubRepository)
     {
         var pending=Volatile.Read(ref browsing);
         var data = Volatile.Read(ref current);
@@ -70,7 +70,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             timings=Timings,overlay=data?.IsOverlay,FullReason,Changes,
             elapsed=Math.Round(elapsed.Elapsed.TotalSeconds,1), uptime,
             memory=SampleMemory(), peak=Volatile.Read(ref peak), managed=GC.GetTotalMemory(false)/1048576,
-            serverId, repositoryKey=git.RepositoryKey, monitor, review, incremental=data?.Incremental, unityMode=options.Unity, unityPack=data?.Unity?.UsesPack, unity=data?.Unity?.Summary,
+            serverId, repositoryKey=git.RepositoryKey, githubRepository, monitor, review, incremental=data?.Incremental, unityMode=options.Unity, unityPack=data?.Unity?.UsesPack, unity=data?.Unity?.Summary,
             autoFetch=review?0:options.AutoFetch, autoFetchAt=fetchState.At, autoFetchError=fetchState.Error,
             fileScanned=path!=null && pending?.Scanned(path)==true, name=git.Name, branch, watch=review?0:options.Watch, textOnly, documentsOnly, options.Demo,
             lastIndexed=data?.Indexed, indexedFiles=data?.Files.Count, indexedSeconds=data?.Seconds,

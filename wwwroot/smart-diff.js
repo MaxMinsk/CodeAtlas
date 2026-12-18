@@ -81,7 +81,7 @@ function contextGaps(hunks, data) {
 }
 
 export function smartDiff({panel, scroller, lines, rows, hunks, comparison, select, revealRow,
-  buildContext, contextChanged, previewCode, isSplit, syncTabStop, restoreFull, showAllHunks, refreshHunks}) {
+  buildContext, contextChanged, previewCode, isSplit, syncTabStop, restoreFull, showAllHunks, refreshHunks, sourceReady, contextSelection}) {
   const groups = changeGroups(rows)
   if (!groups.length) return
   const tools = el('div','sd-tools')
@@ -89,7 +89,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   const previous = action('↑','Previous change (Shift+F7)',()=>step(-1),'sd-step')
   const next = action('↓','Next change (F7)',()=>step(1),'sd-step')
   const state = el('span','sd-status','Reading context…')
-  const toggle = el('button','rd-view sd-full','Full file')
+  const toggle = el('button','rd-view sd-full','Changes only')
   toggle.type='button'
   toggle.disabled=true
   toggle.title='Reading full file…'
@@ -182,8 +182,9 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   function setFull(value) {
     full=value
     panel.classList.toggle('sd-entire',full)
-    toggle.textContent=full?'Changes only':'Full file'
-    toggle.title=full?'Return to the diff for this file':'Show the entire file inline with changes highlighted'
+    toggle.textContent=full?'Full file':'Changes only'
+    toggle.title=full?'Full file · Show only the changes':'Changes only · Show the entire file inline with changes highlighted'
+    toggle.setAttribute('aria-label',toggle.title)
     toggle.setAttribute('aria-expanded',String(full))
     showAllHunks(full)
   }
@@ -202,17 +203,48 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       if (!anchor || Math.abs(rect.top-edge)<Math.abs(top-edge)) { anchor=group; top=rect.top }
       if (rect.top>=edge) break
     }
-    setFull(!full)
-    chunks?.disconnect()
-    for (const gap of gaps) fillGap(gap)
-    refreshHunks()
-    applyFilters()
+    layoutGaps(!full)
     const rect=anchor && bounds(anchor)
     if (rect?.height) {
       const start=panel.getBoundingClientRect().top-scroller.getBoundingClientRect().top
       const target=Math.min(Math.max(edge+40,top),edge+scroller.clientHeight*.6)
       scroller.scrollTop+=Math.max(Math.min(0,start),rect.top-target)
     }
+  }
+
+  function layoutGaps(entire) {
+    setFull(entire)
+    chunks?.disconnect()
+    for (const gap of gaps) fillGap(gap)
+    refreshHunks()
+    applyFilters()
+  }
+
+  // Context imported from the comparison has no patch row. Resolve the two
+  // sides using the verified gap offsets, including lazy chunks in big files.
+  function contextLine(line,side) {
+    const left=side==='LEFT'
+    const gap=gaps.find(g=>{
+      const first=left?g.old:g.start
+      return line>=first && line<=first+g.end-g.start
+    })
+    if (!gap) return
+    const right=left ? gap.start+line-gap.old : line
+    const selector='.sd-extra[data-right="'+right+'"]'
+    if (!full && (!gap.node.querySelector(selector) || gap.node.hidden)) layoutGaps(true)
+    const start=gap.start+Math.floor((right-gap.start)/96)*96
+    const chunk=gap.node.querySelector('.sd-chunk[data-start="'+start+'"]')
+    if (chunk) mountChunk(chunk)
+    return gap.node.querySelector(selector)
+  }
+
+  function mountChunk(target) {
+    chunks.unobserve(target)
+    const part=document.createDocumentFragment()
+    for (let n=+target.dataset.start;n<=+target.dataset.end;n++)
+      part.append(buildContext(n+Number(target.dataset.offset),n,data.after[n-1]))
+    target.replaceWith(part)
+    contextChanged(+target.dataset.start,+target.dataset.end)
   }
 
   // Keep a large generated file scrollable without building both columns of
@@ -225,16 +257,16 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
     chunks??=new IntersectionObserver(entries=>{
       for (const {target,isIntersecting} of entries) {
         if (!isIntersecting || !target.isConnected || !full) continue
-        chunks.unobserve(target)
-        const part=document.createDocumentFragment()
-        for (let n=+target.dataset.start;n<=+target.dataset.end;n++)
-          part.append(buildContext(n+Number(target.dataset.offset),n,data.after[n-1]))
-        target.replaceWith(part)
-        contextChanged(+target.dataset.start,+target.dataset.end)
+        mountChunk(target)
       }
     },{root:scroller,rootMargin:'1200px 0px'})
+    const active=contextSelection()
     for (let start=gap.start;start<=gap.end;start+=96) {
       const end=Math.min(start+95,gap.end)
+      if (active>=start && active<=end) {
+        for (let n=start;n<=end;n++) fragment.append(line(n))
+        continue
+      }
       const chunk=el('div','sd-chunk')
       Object.assign(chunk.dataset,{start,end,offset:gap.old-gap.start})
       chunk.style.height='calc('+ (end-start+1) +' * max(22px, 1lh))'
@@ -561,6 +593,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       toggle.disabled=false
       setFull(restoreFull && !toggle.hidden)
       decorate()
+      sourceReady()
     } catch (error) {
       if (!comparison.current()) return
       state.textContent='Text diff · context unavailable'
@@ -569,14 +602,28 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       const retry=action('Retry','Retry source comparison',()=>{
         retry.remove()
         state.textContent='Reading context…'
-        load()
+        loading=load()
       })
       tools.append(retry)
     }
   }
   counter()
   // Most quick hops in the file list never require a second source read.
-  const restoring=restoreFull ? load() : null
-  if (!restoring) setTimeout(load,120)
-  return {decorate, jump, reveal, applyFilters, step, restoring, full:()=>full || (!data && restoreFull)}
+  let loading
+  const ready=()=>loading??=load()
+  const restoring=restoreFull ? ready() : null
+  if (!restoring) setTimeout(ready,120)
+  // Reconstruct the previous side only on demand. Patch rows supply removed
+  // text, while unchanged gaps share strings with the verified current side.
+  let previousLines
+  function source(side) {
+    if (!data) return
+    if (side==='RIGHT') return data.after
+    if (previousLines) return previousLines
+    previousLines=[]
+    for (const row of rows) if (row.left) previousLines[row.left-1]=row.text
+    for (const gap of gaps) for (let n=gap.start;n<=gap.end;n++) previousLines[gap.old+n-gap.start-1]=data.after[n-1]
+    return previousLines
+  }
+  return {decorate, jump, reveal, applyFilters, step, restoring, ready, contextLine, source, full:()=>full || (!data && restoreFull)}
 }

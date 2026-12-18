@@ -32,6 +32,24 @@ header .nav{margin-left:auto}
 #reviews{width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;color:var(--text);background:var(--bg);font-size:13px}
 #reviews[open]{display:flex;flex-direction:column}
 #reviews button{outline-offset:-2px}
+#reviews :focus-visible{outline:2px solid #92bcff;outline-offset:-2px}
+.rv-announcement,.rv-list [data-rv=skip]:not(:focus){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;white-space:nowrap}
+.rv-list [data-rv=skip]:focus{position:fixed;top:8px;left:12px;z-index:20;padding:7px 12px;background:#334e76;color:white}
+.rv-draft-exit{width:min(406px,94vw);padding:19px;background:var(--bar);color:var(--text);border:1px solid #515563;border-radius:10px;box-shadow:0 12px 40px #0009}
+.rv-draft-exit::backdrop{background:#0b0c1088}
+.rv-draft-exit strong{font-size:15px}
+.rv-draft-exit p{color:#bdc5d2;line-height:1.5}
+.rv-draft-exit div{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+.rv-draft-exit button{padding:7px 11px;background:#3b3d44}
+.rv-draft-exit button[data-rv=keep]{background:#385a90;color:#fff}
+.rv-draft-exit button:hover{filter:brightness(1.2)}
+.rv-trail,.rv-filterbar{display:flex;flex:none;align-items:center;gap:6px;padding:3px 9px;background:var(--bar);border-top:1px solid var(--line);color:#c7d1df;font-size:12px}
+.rv-filterbar{flex-wrap:wrap}
+.rv-filterbar button,.rv-trail button{max-width:46%;padding:3px 7px;gap:5px;color:#aacbff}
+.rv-filterbar :is([data-rv=clear-query],[data-rv=show-viewed]){background:#34445f;color:#d5e5ff;border-radius:10px}
+.rv-filterbar button:hover,.rv-trail button:hover{background:#414b60}
+.rv-diff.rv-no-match>*{display:none!important}
+.rv-diff.rv-no-match:before{content:"No matching files";display:block;text-align:center;margin-top:15vh;color:var(--muted)}
 .rv-top,.rv-tabs,.rv-toggle,.rv-summary-top,.rv-filesbar,.rv-fields,.rv-scope{display:flex;align-items:center;gap:8px}
 .rv-top{height:49px;flex:none;padding:0 14px;background:var(--bar);border-bottom:1px solid var(--line)}
 .rv-top>button,.rv-filesbar button{gap:6px;padding:6px 8px}
@@ -130,7 +148,9 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .rv-summary-top [aria-expanded=true][data-rv=summary] svg{transform:rotate(180deg)}
 .rv-summary-top [aria-expanded=true][data-rv=summary] span,.rv-summary:not(.rv-compact) .rv-brief{display:none}
 .rv-summary.rv-compact{padding-block:4px}
-.rv-compact #rv-description,.rv-compact .rv-summary-top :is(.rv-state,.rv-by,a,[data-rv=copy],[data-rv=browse]){display:none}
+.rv-compact #rv-description,.rv-compact .rv-summary-top :is(.rv-state,.rv-by,a,[data-rv=browse]){display:none}
+.rv-compact .rv-summary-top{flex-wrap:wrap}
+.rv-summary-top [data-rv=copy]{white-space:nowrap}
 .rv-compact .rv-brief{font:12px var(--mono);color:#bdc5d2}
 .rv-compact .rv-number{font-weight:600;color:#e0e5ee}
 .rv-compact .rv-number:before{content:"PR ";white-space:pre}
@@ -153,7 +173,7 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .rv-comment-list>*>small{font-size:11px;color:var(--muted)}
 .rv-comment-unmatched>a{color:#a2bce6;font-size:12px}
 .rv-warn{display:block;color:#edbd83;font-size:12px;margin-top:9px}
-.rv-filesbar{height:37px;flex:none;background:var(--bar);border-block:1px solid var(--border);padding:0 9px}
+.rv-filesbar{min-height:37px;flex:none;flex-wrap:wrap;background:var(--bar);border-block:1px solid var(--border);padding:3px 9px}
 .rv-filesbar button{padding:4px 6px}
 .rv-filesbar [data-rv=toggle-files][aria-expanded=true]{background:#394456;color:#d5e5ff}
 .rv-counter{font-variant-numeric:tabular-nums}
@@ -260,7 +280,7 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 @container review (max-width:660px){
   .rv-compact .rv-summary-top{flex-wrap:wrap}
   .rv-compact .rv-summary-top .rv-brief{display:none}
-  .rv-filesbar [data-rv=unread],.rv-filesbar:has(.rv-counter) :is(.rv-green,.rv-red){display:none}
+  .rv-filesbar:has(.rv-counter) :is(.rv-green,.rv-red){display:none}
   .rv-filesbar{font-size:12px;gap:3px;padding-inline:5px}
   .rv-filesbar button{padding-inline:4px}
 }

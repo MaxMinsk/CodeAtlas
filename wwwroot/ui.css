@@ -97,6 +97,8 @@ main{flex:1;min-width:0;display:flex;flex-direction:column}
 .on svg{color:#b9d5ff}
 #viewport{flex:1;min-height:0;display:flex;position:relative}
 #code{overflow:auto;flex:1;outline:none;padding:10px 0 45px;font:var(--size)/var(--lh) var(--mono);font-variant-ligatures:none;tab-size:4;user-select:text}
+#code:focus-visible{outline:2px solid #87b3ff;outline-offset:-2px}
+#code:focus-visible .current{box-shadow:inset 3px 0 #87b3ff}
 .line,.lens{display:flex;width:max-content;min-width:100%}
 .line.current{background:#292f3a}
 .line.linked-line{background:#29384d;box-shadow:inset 3px 0 var(--blue)}
@@ -107,7 +109,7 @@ main{flex:1;min-width:0;display:flex;flex-direction:column}
 #code.wrapLines .line>:not(pre){flex:none;min-height:calc(var(--size) * var(--lh))}
 #code.wrapLines .lens{width:100%;overflow:hidden}
 .lineno,.fold,.blame{font-size:.9em;text-align:right;user-select:none;color:#727782;display:flex;align-items:center;justify-content:flex-end;cursor:pointer}
-.lineno{width:49px;padding-right:8px;margin-left:5px}
+.lineno{width:49px;padding-right:8px;margin-left:5px;color:#888f9b}
 .fold{width:19px;justify-content:center}
 .fold svg{color:#777e89;width:13px}
 .lineno:hover,.current .lineno,.fold:hover svg{color:#dddfe5}
@@ -139,6 +141,13 @@ pre .related{background:#303d50}
 #resultTitle strong{font-size:14px;margin-right:4px}
 #resultTitle button{padding:3px}
 #resultTitle .active{color:#dbe5fb}
+#resultTabs{display:flex;gap:3px;align-items:center;min-width:0;overflow:auto;scrollbar-width:thin}
+#resultTabs button{gap:6px;padding:4px 7px;max-width:min(190px,100%);border:1px solid transparent;color:#bfc6d0}
+#resultTabs button[aria-pressed=true]{background:#334665;border-color:#5374a3;color:white}
+#resultTabs small{font:11px var(--mono);color:#bfccdf}
+#resultTitle .muted{white-space:nowrap}
+@media(max-width:970px){#resultTitle .muted{display:none}}
+@media(max-width:540px){#resultTitle strong,#resultTabs .badge{display:none}}
 #hits{overflow:auto;flex:1;padding:5px 7px}
 .item{width:100%;text-align:left;padding:0 10px;height:29px;border-radius:4px;cursor:pointer;gap:8px;font-size:13px}
 .item .file{width:clamp(155px,16vw,250px);flex:none;display:flex;align-items:center;gap:7px}
@@ -161,10 +170,14 @@ footer svg{width:13px;height:13px}
 .query input{flex:1;min-width:0;height:47px;font-size:16px}
 #suggest{padding:5px;max-height:49vh;overflow:auto}
 #suggest .item{height:34px}
+#suggest .item.sel{box-shadow:inset 3px 0 #9bc2ff}
+#suggest .item.sel:after{content:"↵";color:#d0e2ff;font-size:16px}
+#searchCount{font-size:12px;color:#b8bec9;padding:8px 15px;border-top:1px solid var(--border)}
+#searchCount:empty{padding:0;border:none}
 #suggest .item small{margin-left:auto;max-width:38%;overflow:hidden;text-overflow:ellipsis}
 .scope{border-radius:0;height:100%;padding:0 10px!important}
 .scope.active{box-shadow:inset 0 -2px var(--accent)}
-#popup{position:fixed;padding:5px;z-index:10;min-width:232px;max-width:94vw}
+#popup{position:fixed;padding:5px;z-index:10;min-width:232px;max-width:94vw;max-height:96vh;overflow:auto}
 #popup button,.opt{width:100%;padding:7px 10px;display:flex;gap:10px;align-items:center}
 #popup>.clip{font:12px var(--mono);color:#9ba3b1;max-width:420px;margin:6px 10px 10px}
 button:is(.copy-location,.copy-github) .clip{margin-left:auto;max-width:min(180px,34vw);font:11px var(--mono);color:#abb5c7;direction:rtl;text-align:left}

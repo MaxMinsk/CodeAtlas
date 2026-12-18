@@ -1,5 +1,6 @@
 import {projectMenu} from './projects.js'
 import {createFileFind} from './file-find.js'
+import {editorKeys,shortcut} from './editor-keys.js'
 import {createReviews} from './reviews.js'
 import {indexLabel} from './review-navigation.js'
 import {addLineActions,githubFileLink,placeMenu,selectedCode} from './line-menu.js'
@@ -7,7 +8,7 @@ const $ = s => document.querySelector(s)
 const $$ = s => [...document.querySelectorAll(s)]
 const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const icon = (name,cls='') => `<svg class="${cls}" aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`
-const btn = (action, title, img, text='', cls='') => `<button data-action="${action}" class="${cls}" title="${esc(title)}">${img?icon(img):''}${text}</button>`
+const btn = (action, title, img, text='', cls='') => `<button data-action="${action}" class="${cls}" title="${esc(shortcut(title))}">${img?icon(img):''}${text}</button>`
 const cs = '<b class="cs">C#</b>'
 const isCs = path => /\.cs$/i.test(path)
 const isMarkdown=path=>/\.(md|markdown)$/i.test(path)
@@ -151,6 +152,11 @@ const keys = {'Pull requests':'Alt 9','Next / previous file in review':'J / K','
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
 const setProjectName=projectMenu({icon,esc})
 if(setProjectName)keys['Open or switch projects']='Ctrl / ⌘ O'
+keys['Move by line / symbol']='↑ ↓ / ← →'
+keys['Line and symbol actions']='Enter / Shift F10'
+for(const el of $$('[title]'))el.title=shortcut(el.title)
+$('header .search kbd').textContent=shortcut('Ctrl K')
+const symbolHint=shortcut('Click for actions · Ctrl+Click to navigate · Alt+Click for usages')
 code.classList.toggle('wrapLines',!!options.wrap)
 function toast(msg){
   clearTimeout(timer)
@@ -303,7 +309,7 @@ function highlighted(text,tokens){
     cursor+=4
   }
   for(const t of tokens){
-    const attrs=file.pending||t.id==null?'':`data-id="${t.id}" data-col="${t.start+1}" title="Click for actions · Ctrl+Click to navigate"`
+    const attrs=file.pending||t.id==null?'':`data-id="${t.id}" data-col="${t.start+1}" title="${symbolHint}"`
     html+=esc(text.slice(cursor,t.start))+`<span class="${t.style}" ${attrs}>${esc(text.slice(t.start,t.start+t.length))}</span>`
     cursor=t.start+t.length
   }
@@ -341,7 +347,8 @@ function renderCode(){
     const indent=s.length-s.trimStart().length
     if(!file.pending && m && !['Field','Property','Event'].includes(m.declaration.kind)){
       const usages=m.count+' usage'+(m.count===1?'':'s')
-      html+=`<div class="lens${age?' annotated':''}"${tint}><span style="width:calc(${indent}ch + ${blame?'var(--blame)':'0px'});margin-right:-10px"></span><button data-lens="${m.declaration.id}">${usages}</button>${m.implementations?`<button data-impl="${m.declaration.id}">${m.implementations} implementation${m.implementations>1?'s':''}</button>`:''}</div>`
+      // Both actions are also in the declaration's keyboard menu. Keep a single tab stop for Code.
+      html+=`<div class="lens${age?' annotated':''}"${tint}><span style="width:calc(${indent}ch + ${blame?'var(--blame)':'0px'});margin-right:-10px"></span><button tabindex="-1" data-lens="${m.declaration.id}">${usages}</button>${m.implementations?`<button tabindex="-1" data-impl="${m.declaration.id}">${m.implementations} implementation${m.implementations>1?'s':''}</button>`:''}</div>`
     }
     const folded=folds.has(i)
     if(folded)hiddenTo=blocks[i]
@@ -378,7 +385,7 @@ function preserveScroll(render){
 }
 function highlight(){
   $$('#code .focus,#code .related,#code .current,#code .linked-line').forEach(el=>el.classList.remove('focus','related','current','linked-line'))
-  const current=$(`[data-line="${line}"]`)
+  const current=code.querySelector(`[data-line="${line}"]`)
   current?.classList.add('current')
   if(endLine){
     for(let row=current;row;row=row.nextElementSibling){
@@ -391,9 +398,18 @@ function highlight(){
   for(const node of matches)node.classList.add(current?.contains(node)&&+node.dataset.col===col?'focus':'related')
   $('#marks').innerHTML=file.lines.length?[...new Set([line,...matches.map(n=>+n.closest('.line').dataset.line)])].map(n=>`<span style="top:${(n-1)/file.lines.length*100}%" class="${n===line?'here':''}" data-number="${n}"></span>`).join(''):''
   renderPath()
+  announcePosition()
+}
+function announcePosition(){
+  if(document.activeElement!==code||!file)return
+  const focus=code.querySelector('.current .focus')
+  const type=focus?.classList[0]
+  const detail=focus?[{prop:'property',param:'parameter'}[type]||type,focus.textContent].join(' '):
+    file.lines[line-1]?.trim().slice(0,160)||'Blank line'
+  $('#editorPosition').textContent=base(file.path)+', line '+line+', column '+col+', '+detail
 }
 function reveal(center=false){
-  const el=$('[data-line="'+line+'"]')
+  const el=code.querySelector('[data-line="'+line+'"]')
   if(!el)return
   if(center){
     // Align the first visible row with the gutter, including any usage counter.
@@ -406,7 +422,7 @@ function reveal(center=false){
   if(focus)focus.scrollIntoView({block:'nearest',inline:'nearest'})
 }
 function remember(){
-  if(pos>=0)visits[pos]={file:file.path,line,endLine,column:col,scroll:(previewing()?mdPreview:code).scrollTop,source:!previewing()}
+  if(pos>=0)visits[pos]={file:file.path,line,endLine,column:col,scroll:(previewing()?mdPreview:code).scrollTop,source:!previewing(),results:saveResults()}
 }
 function setPosition(n,c=1,autoSelect=true,last=0){
   line=Math.max(1,Math.min(n,file.lines.length))
@@ -458,6 +474,7 @@ async function openFile(hit,record=true,first=false){
   folds.clear()
   if(!tabs.includes(data.path))tabs.push(data.path)
   setPosition(hit.line||1,hit.column||1,true,hit.endLine)
+  if(!record&&hit.results)restoreResults(hit.results)
   if(hit.endLine&&endLine!==hit.endLine)toast('The linked lines are outside this file.')
   expandPath()
   if(compact())visible=false
@@ -501,13 +518,47 @@ function snippet(hit){
   return esc(t.slice(0,start).trimStart()).replace(/^return /,'<span class="kw">return </span>')+
     '<mark>'+esc(t.slice(start,start+length))+'</mark>'+esc(t.slice(start+length))
 }
+// Navigation records keep small pointers, never whole lists of references.
+// Symbol IDs are unique within a snapshot, including overloaded methods.
+const recentResults=[]
+let activeResults,pinnedResults,resultSerial=0
+function saveResults(){
+  if(!activeResults)return
+  activeResults.index=resultIndex
+  if(!panel.hidden)activeResults.scroll=$('#hits').scrollTop
+  return {key:activeResults.key,index:resultIndex,scroll:activeResults.scroll,hidden:panel.hidden}
+}
+function restoreResults(record){
+  const entry=recentResults.find(r=>r.key===record.key&&r.sha===status.sha)
+  if(!entry)return
+  resultSerial++
+  activeResults=entry
+  result=entry.data
+  kind=entry.kind
+  resultIndex=record.index
+  panel.hidden=!!record.hidden
+  renderResults()
+  $('#hits').scrollTop=record.scroll
+}
+function renderResultTabs(){
+  const tabs=recentResults.map((r,i)=>{
+    const active=r===activeResults
+    const title=labels[r.kind]+' · '+r.data.signature+' · '+r.data.declaration.file+':'+r.data.declaration.line
+    return `<button data-result-tab="${i}" aria-pressed="${active}" title="${esc(title)}">${r===pinnedResults?'◆ ':''}${badge(r.data.kind)}<span class="clip">${esc(r.data.name)}</span><small>${r.data[r.kind].length}</small></button>`
+  })
+  return '<div id="resultTabs" role="group" aria-label="Recent results">'+tabs.join('')+'</div>'
+}
 function renderResults(){
   if(!result)return
   const list=result[kind]
   const files=new Set(list.map(h=>h.file)).size
   const description=`${list.length} ${kind==='usages'?'usage':'result'}${list.length===1?'':'s'} in ${files} file${files===1?'':'s'}`
-  $('#resultTitle').innerHTML=`<strong>${labels[kind]}</strong><i></i>${badge(result.kind)}<button data-action="origin" class="clip" title="${esc(result.signature)}">${esc(result.name)}</button><span class="muted">${description}</span>${spacer}`+
+  const pinned=activeResults===pinnedResults
+  $('#resultTitle').innerHTML=`<strong>${labels[kind]}</strong><i></i>${renderResultTabs()}<span class="muted">${description}</span>${spacer}`+
+    btn('pinResult',pinned?'Unpin results':'Keep these results in the last 8 searches','',pinned?'Unpin':'Pin',pinned?'on':'')+
+    btn('origin','Go to declaration · '+result.signature,'locate-fixed')+
     btn('up','Previous result','arrow-up')+btn('down','Next result','arrow-down')+'<i></i>'+btn('maximize','Expand / Restore','maximize-2')+btn('hideResults','Hide results','minus')
+  $('#resultTabs [aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'nearest'})
   $('#hits').innerHTML=list.map((h,i)=>`<button class="item ${i===resultIndex?'sel':''}" data-hit="${i}" title="${esc(h.file+':'+h.line+' · '+h.label)}"><span class="file">${cs}<span class="clip">${esc(base(h.file))}</span><small>:${h.line}</small></span><code>${snippet(h)}</code><span class="caller">${badge(kind==='implementations'?h.kind:'Method')}<span class="clip">${esc(h.label.split('(')[0].split(' ').at(-1))}</span></span></button>`).join('')||
     '<div class="muted empty">No '+labels[kind].toLowerCase().replace('find ','')+' in '+esc(status.stats.name)+'</div>'
   if(resultIndex>=0)$('#hits .sel')?.scrollIntoView({block:'nearest'})
@@ -515,12 +566,19 @@ function renderResults(){
 async function showResults(id,view='usages'){
   if(!semanticReady())return noLinks()
   if(id==null)return toast('Select a symbol in the editor')
-  result=await symbol(id)
-  kind=view
-  resultIndex=-1
-  panel.hidden=false
+  const serial=++resultSerial,sha=status.sha,seq=request
+  const data=await symbol(id)
+  if(serial!==resultSerial||sha!==status.sha||request!==seq)return
+  saveResults()
+  const key=sha+':'+view+':'+id
+  let entry=recentResults.find(r=>r.key===key)
+  if(!entry){
+    if(recentResults.length===8)recentResults.splice(recentResults.findIndex(r=>r!==pinnedResults&&r!==activeResults),1)
+    entry={key,sha,kind:view,data,index:-1,scroll:0}
+    recentResults.push(entry)
+  }
+  restoreResults(entry)
   renderSide()
-  renderResults()
   reveal()
 }
 async function chooseHit(i){
@@ -689,38 +747,77 @@ function branches(){
 function renderSearchScopes(){
   const groups=status.preview?['files']:status.stats.documentsOnly?['all','files','text']:['all','symbols','files','text']
   if(status.preview)scope='files'
-  $('#searchScopes').innerHTML=groups.map(s=>`<button class="scope ${s===scope?'active':''}" data-scope="${s}">${s[0].toUpperCase()+s.slice(1)}</button>`).join('')+
+  $('#searchScopes').innerHTML=groups.map(s=>`<button class="scope ${s===scope?'active':''}" data-scope="${s}" aria-pressed="${s===scope}">${s[0].toUpperCase()+s.slice(1)}</button>`).join('')+
     spacer+btn('dismiss','Close','x')
   const label=status.preview?'Search files while indexing':scope==='text'?'Find in Files':'Search Everywhere'
   const input=$('.query input')
   input.placeholder=label
-  input.setAttribute('aria-label',label)
+  input.setAttribute('aria-label',label+' · '+scope)
 }
 function search(mode='all'){
   const query=mode==='text'?fileFind.query():''
   fileFind.close()
   scope=mode
-  dialog.innerHTML='<div class="bar" id="searchScopes"></div>'+
-    '<div class="query">'+icon('search')+'<input type="text" autocomplete="off"><kbd>Esc</kbd></div><div id="suggest"></div>'
+  dialog.innerHTML='<div class="bar" role="group" aria-label="Search scope" id="searchScopes"></div>'+
+    '<div class="query">'+icon('search')+'<input type="text" role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false" autocomplete="off"><kbd>Esc</kbd></div>'+
+    '<div id="suggest" role="listbox" aria-label="Search results" hidden></div><div id="searchCount" role="status" aria-atomic="true"></div>'
   renderSearchScopes()
   dialog.showModal()
   const input=$('#overlay .query input')
   input.value=query
   input.focus()
   input.select()
-  let debounce
-  input.oninput=()=>{searchSerial++;suggestions=[];clearTimeout(debounce);debounce=setTimeout(()=>{if($('#suggest'))updateSearch()},110)}
+  input.oninput=()=>{
+    resetSearch()
+    const serial=searchSerial
+    searchDebounce=setTimeout(()=>{if(dialog.open&&input.isConnected&&serial===searchSerial)updateSearch()},110)
+  }
   updateSearch()
 }
-async function updateSearch(){
-  const serial=++searchSerial, q=$('#overlay .query input').value
+let searchDebounce
+function resetSearch(){
+  searchSerial++
+  clearTimeout(searchDebounce)
   suggestions=[]
-  const data=await api('search',{q,scope:status.preview?'files':scope})
-  if(serial!==searchSerial||!$('#suggest'))return
-  suggestions=data
   choice=0
-  $('#suggest').innerHTML=data.map((h,i)=>`<button class="item ${i===0?'sel':''}" data-choice="${i}">${h.kind==='Text'||h.kind==='File'?fileIcon(h.file):badge(h.kind)}<span class="clip">${h.kind==='Text'?snippet(h):esc(h.label)}</span><small>${esc(h.file)}${h.kind==='File'?'':':'+h.line}</small></button>`).join('')+
-    (!data.length?'<div class="pad muted">'+(!q.trim()?'Start typing to search the codebase':'No matches')+'</div>':'')
+  const input=$('#overlay .query input')
+  input.removeAttribute('aria-activedescendant')
+  input.setAttribute('aria-expanded','false')
+  $('#suggest').hidden=true
+  $('#suggest').replaceChildren()
+  $('#searchCount').textContent=''
+}
+function selectSearchResult(i){
+  choice=i
+  const item=$('#suggest [data-choice="'+i+'"]')
+  $('#suggest .sel')?.classList.remove('sel')
+  $('#suggest [aria-selected=true]')?.setAttribute('aria-selected','false')
+  item.classList.add('sel')
+  item.setAttribute('aria-selected','true')
+  $('#overlay .query input').setAttribute('aria-activedescendant',item.id)
+  item.scrollIntoView({block:'nearest'})
+}
+async function updateSearch(){
+  resetSearch()
+  const serial=searchSerial, input=$('#overlay .query input'), q=input.value
+  const current=()=>dialog.open&&input.isConnected&&serial===searchSerial
+  let data
+  try{data=await api('search',{q,scope:status.preview?'files':scope})}
+  catch(error){if(current())$('#searchCount').textContent=error.message;return}
+  if(!current())return
+  suggestions=data
+  $('#searchCount').textContent=data.length?data.length+' result'+(data.length===1?'':'s')+' · '+scope:
+    q.trim()?'No matches':'Start typing to search the codebase'
+  if(!data.length)return
+  const list=$('#suggest')
+  list.innerHTML=data.map((h,i)=>{
+    const path=h.file+(h.kind==='File'?'':':'+h.line)
+    const title=h.kind==='Text'?h.text.trim():h.label
+    return `<div class="item" id="choice-${serial}-${i}" role="option" aria-selected="false" aria-label="${esc(h.kind+' '+title+', '+path)}" data-choice="${i}">${h.kind==='Text'||h.kind==='File'?fileIcon(h.file):badge(h.kind)}<span class="clip">${h.kind==='Text'?snippet(h):esc(h.label)}</span><small>${esc(path)}</small></div>`
+  }).join('')
+  list.hidden=false
+  input.setAttribute('aria-expanded','true')
+  selectSearchResult(0)
 }
 function openBlame(sha,doc,n,pullOnly=false){
   pinnedCommit=sha
@@ -729,7 +826,7 @@ function openBlame(sha,doc,n,pullOnly=false){
 }
 function addBlameActions(sha,doc,n){
   const author=doc.blame[n-1]?.author
-  popup.innerHTML='<div class="clip">'+esc([sha.slice(0,8),author].filter(Boolean).join(' · '))+'</div>'
+  popup.insertAdjacentHTML('beforeend','<div class="clip">'+esc([sha.slice(0,8),author].filter(Boolean).join(' · '))+'</div>')
   function option(label,glyph,open){
     const button=document.createElement('button')
     button.type='button'
@@ -746,14 +843,14 @@ function addBlameActions(sha,doc,n){
   option('Open commit',icon('git-commit-horizontal'),()=>handlers.commit(sha))
 }
 let menuScroll,menuId=0
-async function menu(id,x,y,selection,blameSha){
+async function menu(id,x,y,selection,blameSha,keyboard=false){
   const serial=++menuId
   const doc=file, n=line
   const s=id==null?null:await symbol(id).catch(()=>null)
-  if(serial!==menuId||doc!==file||line!==n||(id!=null&&selected!==id)||dialog.open||reviews.active())return
+  if(serial!==menuId||doc!==file||line!==n||(id!=null&&selected!==id)||dialog.open||reviews.active()||keyboard&&document.activeElement!==code)return
   popup.innerHTML=!s?'':'<div class="clip">'+esc(s.signature)+'</div>'+
-    btn('definition','Go to Declaration','corner-down-left','Go to Declaration<kbd>Ctrl B</kbd>')+
-    btn('usages','Find Usages','search','Find Usages ('+s.usages.length+')<kbd>Alt F7</kbd>')+
+    btn('definition','Go to Declaration','corner-down-left','Go to Declaration<kbd>'+shortcut('Ctrl B')+'</kbd>')+
+    btn('usages','Find Usages','search','Find Usages ('+s.usages.length+')<kbd>'+shortcut('Alt F7')+'</kbd>')+
     btn('implementations','Implementations','list-tree','Implementations ('+s.implementations.length+')')+
     btn('calls','Outgoing Calls','network','Outgoing Calls ('+s.calls.length+')')+
     (['Method','Constructor'].includes(s.kind)?btn('diagram','Call Hierarchy','git-fork','Call Hierarchy'):'')
@@ -764,7 +861,35 @@ async function menu(id,x,y,selection,blameSha){
   menuScroll={top:code.scrollTop,left:code.scrollLeft}
   popup.hidden=false
   placeMenu(popup,x,y+5)
+  if(keyboard)popup.querySelector('button')?.focus({preventScroll:true})
 }
+editorKeys(code,{
+  announce:announcePosition,
+  move(n,c){setPosition(n,c);highlight();reveal()},
+  menu(row){
+    reveal()
+    const rect=(row.querySelector('.focus')||row.querySelector('pre')).getBoundingClientRect()
+    const bounds=code.getBoundingClientRect()
+    const x=Math.max(rect.left,bounds.left+10)
+    const y=Math.min(rect.bottom,bounds.bottom)
+    void menu(selected,x,y,selectedCode(code,row,'.line > pre'),row.querySelector('.blame')?.dataset.commit,true)
+  }
+})
+popup.addEventListener('keydown',e=>{
+  if(e.key==='Escape'||e.key==='Tab'){
+    e.preventDefault()
+    popup.hidden=true
+    code.focus({preventScroll:true})
+  }else if(e.target.matches('button')&&['ArrowDown','ArrowUp','Home','End'].includes(e.key)){
+    e.preventDefault()
+    const items=[...popup.querySelectorAll('button')]
+    const next=items.indexOf(e.target)+(e.key==='ArrowUp'?-1:1)
+    items[e.key==='Home'?0:e.key==='End'?items.length-1:(next+items.length)%items.length].focus()
+  }
+})
+popup.addEventListener('click',e=>{
+  if(e.target.closest('button')&&!e.detail)code.focus({preventScroll:true})
+},true)
 let nodes=[]
 async function diagram(id){
   if(!semanticReady())return noLinks()
@@ -1074,8 +1199,14 @@ Object.assign(actions,{
   },
   settings,
   smaller:()=>resizeFont(-1),bigger:()=>resizeFont(1),resetFont:()=>resizeFont(null),
-  keys:()=>modal('Keyboard Shortcuts','<div class="pad">'+Object.entries(keys).map(([k,v])=>'<div class="opt">'+k+'<kbd>'+v+'</kbd></div>').join('')+'</div>'),
+  keys:()=>modal('Keyboard Shortcuts','<div class="pad">'+Object.entries(keys).map(([k,v])=>'<div class="opt">'+k+'<kbd>'+shortcut(v)+'</kbd></div>').join('')+'</div>'),
   up:()=>chooseHit(resultIndex<0?-1:resultIndex-1),down:()=>chooseHit(resultIndex+1),
+  pinResult:()=>{
+    pinnedResults=pinnedResults===activeResults?undefined:activeResults
+    const record=saveResults()
+    restoreResults(record)
+    $('#resultTitle [data-action=pinResult]').focus({preventScroll:true})
+  },
   origin:()=>openFile(result.declaration),
   maximize:()=>{panel.style.height=panel.style.height?'':'55%';reveal()},
   find:()=>{if(!result)return showResults(selected);panel.hidden=!panel.hidden;renderSide();reveal()},
@@ -1105,9 +1236,20 @@ Object.assign(handlers,{
     renderTabs()
   },
   hit:i=>chooseHit(+i),member:i=>openFile(file.members[i].declaration),
+  resultTab:i=>{
+    saveResults()
+    restoreResults(recentResults[i])
+    $('#resultTabs [aria-pressed=true]').focus({preventScroll:true})
+  },
   lens:i=>showResults(+i),impl:i=>showResults(+i,'implementations'),
   commit:sha=>{pinnedCommit=sha;renderSide();return reviews.open('commits',{id:sha,preferred:file?.path})},
-  fold:i=>{if(!folds.delete(+i))folds.add(+i);renderCode()},
+  fold:i=>{
+    if(!folds.delete(+i)){
+      folds.add(+i)
+      if(line>+i+1&&line<=foldBlocks(file.lines)[i]+1)setPosition(+i+1)
+    }
+    renderCode()
+  },
   number:n=>{setPosition(+n);highlight();reveal()},
   scope:s=>{
     scope=s
@@ -1115,11 +1257,12 @@ Object.assign(handlers,{
     $('#overlay .query input').focus()
     return updateSearch()
   },
-  choice:i=>{
+  choice:async i=>{
     const hit=suggestions[i]
     if(!hit)return
     dialog.close()
-    return openFile(hit.kind==='Text'&&isMarkdown(hit.file)?{...hit,source:true}:hit)
+    await openFile(hit.kind==='Text'&&isMarkdown(hit.file)?{...hit,source:true}:hit)
+    if(file?.path===hit.file&&!dialog.open&&!reviews.active())(previewing()?mdPreview:code).focus({preventScroll:true})
   }
 })
 
@@ -1179,14 +1322,13 @@ code.addEventListener('scroll',()=>{
 })
 document.addEventListener('keydown',e=>{
   if(reviews.active())return
-  if(e.key==='Escape')popup.hidden=true
+  if(e.defaultPrevented)return
+  if(e.key==='Escape'){menuId++;popup.hidden=true}
   if(dialog.open){
     if(!$('#suggest')||e.target!==$('#overlay .query input')||e.isComposing)return
     if(['ArrowDown','ArrowUp'].includes(e.key)&&suggestions.length){
       e.preventDefault()
-      choice=(choice+(e.key==='ArrowDown'?1:-1)+suggestions.length)%suggestions.length
-      $$('#suggest .item').forEach((el,i)=>el.classList.toggle('sel',i===choice))
-      $('#suggest .sel').scrollIntoView({block:'nearest'})
+      selectSearchResult((choice+(e.key==='ArrowDown'?1:-1)+suggestions.length)%suggestions.length)
     }
     if(e.key==='Enter'){e.preventDefault();handlers.choice(choice)}
     return
@@ -1357,7 +1499,7 @@ function showStats(){
     reviews.monitor(s.monitor)
     const count=s.monitor.open
     $('#pulls').dataset.open=count==null?'':String(count)+(count>=100?'+':'')
-    $('#pulls').title=s.monitor.error||'Pull requests (Alt+9)'+(count==null?'':' · '+count+' open on origin')
+    $('#pulls').title=s.monitor.error||shortcut('Pull requests (Alt+9)')+(count==null?'':' · '+count+' open on origin')
   }
   $('#indexed').title='Backend statistics · '+s.memory+' MiB'
   $('#indexed').className=warning?'attention':status.preview?'previewStatus':s.busy?'pending':''

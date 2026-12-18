@@ -22,7 +22,7 @@
 @container rd-panel (min-width:641px) and (max-width:850px){
  .rd-header{gap:8px;padding-inline:10px}
  .rd-header .rd-view{padding-inline:5px}
- .rd-header .rd-nav-status{max-width:80px}
+ .rd-header .rd-nav-status{max-width:125px}
 }
 .sd-gap-bar,.sd-hidden,.sd-scope{position:sticky;left:0;width:100cqw;grid-column:1/-1;padding:2px 12px;background:#22262e;color:#b8c8de;border-bottom:1px solid #343840}
 .sd-gap-bar{justify-content:center;background:#22252b}

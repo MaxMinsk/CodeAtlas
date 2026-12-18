@@ -1,4 +1,6 @@
 import {avatar} from './avatars.js'
+import {shortcut} from './editor-keys.js'
+import {diffFind} from './diff-find.js'
 import {smartDiff} from './smart-diff.js'
 import {preparePairs, splitPairs} from './diff-pairing.js'
 import {renderCommentBody} from './comment-markdown.js'
@@ -213,7 +215,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
         span.setAttribute('aria-haspopup', 'menu')
         span.setAttribute('aria-keyshortcuts', 'F12 Control+B Shift+F12 Alt+F7')
         span.tabIndex = -1
-        span.title = 'Symbol actions · Ctrl+Click for declaration · Alt+Click for usages'
+        span.title = shortcut('Symbol actions · Ctrl+Click for declaration · Alt+Click for usages')
         const entry = { row:row.origin || row, id: piece.id, line: row.right, column: piece.start + 1, element: span }
         if (!row.extra) entries.push(entry)
         byToken.set(span, entry)
@@ -313,7 +315,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
 
 let nextHintId = 0
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, onHistory, focusLine, focusSide, onSelect, demo = false, navigation, locations, githubLink, comparison, commentHint, viewMode, folds, viewport }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, onHistory, focusLine, focusSide, onSelect, onMissingLine, onSplit, autoReveal, demo = false, navigation, locations, githubLink, comparison, commentHint, viewMode, folds, viewport }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -324,6 +326,10 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   const fileName = element('div', 'rd-file-path', file?.previousPath && file.previousPath !== file.path
     ? file.previousPath + ' → ' + file.path : file?.path || 'File diff')
   fileName.title = fileName.textContent
+  fileName.tabIndex=0
+  const cut=fileName.title.lastIndexOf('/')+1
+  fileName.replaceChildren(element('span','rd-directory',fileName.title.slice(0,cut)),
+    element('span','rd-basename',fileName.title.slice(cut)))
   toolbar.append(fileName)
   if (file) {
     const stats = element('div', 'rd-stats')
@@ -353,9 +359,16 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   const split = button('Split', 'rd-view rd-split-button')
   wrap.title = 'Wrap long lines'
   split.title = 'Compare versions side by side · insertions and deletions use the full width'
+  if(onSplit)split.title+=' · A panel may temporarily collapse to make room'
   wrap.setAttribute('aria-pressed', 'false')
   split.setAttribute('aria-pressed', 'false')
   if (hasLines) mode.append(wrap, split)
+  const search=button('', 'rd-view rd-find-toggle')
+  search.title=shortcut('Find in this file (Ctrl+F)')
+  search.setAttribute('aria-label',search.title)
+  search.setAttribute('aria-expanded','false')
+  search.innerHTML='<svg aria-hidden="true"><use href="/icons.svg#search"/></svg>'
+  if (hasLines) mode.append(search)
   if (onHistory) {
     const history = button('History', 'rd-view rd-history')
     history.title = 'View file history and compare versions'
@@ -366,6 +379,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   const retry = navigation && button('Retry', 'rd-view rd-nav-retry')
   if (navigation) {
     navStatus.setAttribute('role', 'status')
+    navStatus.tabIndex=0
     retry.hidden = true
     retry.title = 'Retry loading code navigation'
     mode.prepend(navStatus, retry)
@@ -406,7 +420,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   }
   const layout = viewMode?.state ?? {split:false, wrap:false, splitWrap:true}
   let isSplit = layout.split
-  let selected, composer, outsideComments, replyFallback
+  let selected, composer, outsideComments, replyFallback, finder, positionId=0
   let openLine = firstNewLine || 1
   if (open) {
     open.addEventListener('click', () => onOpen(openLine))
@@ -500,6 +514,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   }
 
   function select(row, side = row.right == null ? 'LEFT' : 'RIGHT') {
+    positionId++
     if (selected) displayRow(selected.row, selected.side).classList.remove('rd-selected')
     selected = { row, side }
     if (addHeaderComment) {
@@ -509,7 +524,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     }
     displayRow(row, side).classList.add('rd-selected')
     smart?.jump(row)
-    if (!row.extra) onSelect?.(side === 'LEFT' ? row.left : row.right, side)
+    onSelect?.(side === 'LEFT' ? row.left : row.right, side, !!row.extra)
     openLine = row.right
     if (open) open.disabled = side === 'LEFT' || openLine == null
   }
@@ -562,7 +577,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const error = element('div', 'rd-error')
     error.setAttribute('role', 'alert')
     const actions = element('div', 'rd-composer-actions')
-    const idleHint = demo ? 'Demo · This tab only' : 'Ctrl+Enter to publish'
+    const idleHint = demo ? 'Demo · This tab only' : shortcut('Ctrl+Enter to publish')
     const hint = element('span', 'rd-submit-hint', idleHint)
     hint.setAttribute('role', 'status')
     const cancel = button('Discard draft', 'rd-cancel')
@@ -583,7 +598,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     }
     actions.append(copy, cancel, keep, publish)
     form.append(label, error, actions)
-    const draft = { row, side, node: form, input, trigger, hint, error, publish, target, pending: false, saved: Boolean(restored) }
+    const draft = { row, side, node: form, input, trigger, hint, error, publish, keep, target, pending: false, saved: Boolean(restored) }
     composer = draft
     if (reply) placeReply()
     else (side === 'LEFT' ? row.leftNotes : row.rightNotes).append(form)
@@ -621,7 +636,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
         copy.textContent = 'Copied'
       } catch {
         input.select()
-        copy.textContent = 'Press Ctrl+C'
+        copy.textContent = shortcut('Press Ctrl+C')
       }
     })
     keep.addEventListener('click', () => {
@@ -679,6 +694,12 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
 
   panel.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return
+    if (finder?.visible() && !event.target.closest('textarea')) {
+      event.preventDefault()
+      event.stopPropagation()
+      finder.close(true)
+      return
+    }
     if (hintPanel && !hintPanel.hidden) {
       event.preventDefault()
       event.stopPropagation()
@@ -762,6 +783,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const row = {kind:'context', marker:' ', left, right, text, extra:true}
     row.node = buildRow(row)
     row.node.classList.add('sd-extra')
+    row.node.dataset.right=right
     enhanceContext?.(row)
     if (selected?.row.extra && selected.row.right===right) selected.row=row
     if (!isSplit) return row.node
@@ -1053,6 +1075,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   if (comparison && hasLines && !file.truncated && !file.binary) {
     smart = smartDiff({panel,scroller:vertical,lines,rows,hunks,comparison,select,revealRow,buildContext,contextChanged,previewCode,
       restoreFull:folds?.full===true,showAllHunks,refreshHunks,
+      sourceReady:()=>finder?.update(),contextSelection:()=>selected?.row.extra?selected.row.right:null,
       isSplit:()=>isSplit,syncTabStop:()=>syncTabStop?.()})
   }
   function applyLayout() {
@@ -1079,6 +1102,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const top = previous?.getBoundingClientRect().top
     if (selected) displayRow(selected.row, selected.side).classList.remove('rd-selected')
     layout.split = isSplit = !isSplit
+    onSplit?.(isSplit,panel.clientWidth<740)
     applyLayout()
     viewMode?.save()
     if (selected) select(selected.row, selected.side)
@@ -1086,23 +1110,45 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       vertical.scrollTop += displayRow(anchor.row, anchor.side).getBoundingClientRect().top - top
     scroller.scrollLeft = 0
   })
-  function goToLine(line, requestedSide) {
+  async function goToLine(line, requestedSide, {center=true,find=false}={}) {
     const side = normalizeSide(requestedSide)
-    const focused = byLine.get(side + ':' + Number(line))
-    if (!focused) return
+    line=Number(line)
+    let focused = byLine.get(side + ':' + line)
+    if (!focused && smart) {
+      const id=++positionId
+      await smart.ready()
+      if (positionId!==id || !comparison.current() || !panel.isConnected) return
+      focused=rowData.get(smart.contextLine(line,side))
+    }
+    if (!focused) {
+      if (!find) onMissingLine?.(line,side)
+      return
+    }
     revealRow(focused)
     select(focused, side)
-    const center=()=>requestAnimationFrame(() => {
-      if (root.firstChild === panel && panel.isConnected && selected?.row===focused && (!composer || viewport)) {
+    const bringIntoView=()=>requestAnimationFrame(() => {
+      if (root.firstChild === panel && panel.isConnected && selected?.row===focused && (!composer || viewport || find)) {
         const y=displayRow(focused,side).getBoundingClientRect().top-vertical.getBoundingClientRect().top
         const start=viewport?root.getBoundingClientRect().top-vertical.getBoundingClientRect().top:0
         vertical.scrollTop+=Math.max(start,y-vertical.clientHeight/3)
       }
     })
-    center()
-    // A linked declaration may be selected before the preceding lines load.
-    smart?.restoring?.then(center)
+    if (center) {
+      bringIntoView()
+      // A linked declaration may be selected before the preceding lines load.
+      smart?.restoring?.then(bringIntoView)
+    }
+    return displayRow(focused,side)
   }
+  function find() {
+    if (!hasLines) return false
+    if (scroller.inert) setFileFolded(false)
+    finder??=diffFind({toolbar,scroller,vertical,search,file,rows,smart,goToLine,
+      current:()=>selected,signal:comparison?.signal})
+    finder.open()
+    return true
+  }
+  search.onclick=find
   if(focusLine)goToLine(focusLine,focusSide)
   addHeaderComment?.addEventListener('click', () => {
     const row = selected?.row || byLine.get('RIGHT:' + firstNewLine) || rows.find(row => row.left > 0)
@@ -1130,7 +1176,28 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       if (composer===pending && panel.isConnected) revealComposer(pending)
     })
   }
+  if (autoReveal && !viewport && !focusLine && !focusDraft && !composer && !scroller.inert) {
+    // Initial placement only. A late comparison must not steal the user's
+    // scroll position, selection, search or draft.
+    const abort=new AbortController()
+    for (const type of ['pointerdown','wheel','keydown','scroll'])
+      panel.addEventListener(type,()=>abort.abort(),{capture:true,passive:true,signal:abort.signal})
+    Promise.resolve(smart?.restoring).then(()=>requestAnimationFrame(()=>{
+      if (abort.signal.aborted) return
+      abort.abort()
+      if (!panel.isConnected || composer || positionId || finder?.visible() || scroller.scrollTop) return
+      const row=rows.find(r=>r.kind==='add'||r.kind==='remove')
+      if (!row) return
+      const rect=row.node.getBoundingClientRect(),bounds=scroller.getBoundingClientRect()
+      if (rect.height && rect.bottom>bounds.bottom) scroller.scrollTop=rect.top-bounds.top-scroller.clientHeight/3
+    }))
+  }
   return { updateComments, revealComment, step:smart?.step, focusLine:goToLine, restoring:smart?.restoring,
+    find,closeFind:()=>finder?.close(),
+    keepDraft(){
+      if (composer && !composer.pending) composer.keep.click()
+      return !composer
+    },
     syncLayout(state){
       Object.assign(layout,state)
       if(isSplit!==state.split){isSplit=state.split;applyLayout()}

@@ -261,6 +261,31 @@ try{
  const target='Starfall.Core/World/Arena.cs'
  const url='https://github.com/demo/starfall/blob/'+id+'/'+target+'#L14-L17'
  await page.locator('.rd-comment-action').click()
+ const draft=page.locator('.rd-input')
+ await draft.fill('Check the call site before posting')
+ const draftLine=new URL(page.url()).hash
+ await page.locator('.rd-open').click()
+ await page.locator('.rv-draft-exit [data-rv=edit]').click()
+ await draft.waitFor()
+ assert.equal(await draft.inputValue(),'Check the call site before posting')
+ await page.evaluate(()=>{
+   window.writeStorage=Storage.prototype.setItem
+   Storage.prototype.setItem=function(){throw new Error('No space')}
+ })
+ await page.locator('.rd-open').click()
+ await page.locator('.rv-draft-exit [data-rv=keep]').click()
+ await page.locator('.rd-copy').waitFor()
+ assert.equal(new URL(page.url()).hash,draftLine)
+ await page.evaluate(()=>Storage.prototype.setItem=window.writeStorage)
+ await page.locator('.rd-open').click()
+ await page.locator('.rv-draft-exit [data-rv=keep]').click()
+ await page.waitForURL(url=>url.searchParams.get('revision')===id)
+ await page.locator('#reviewBack').click()
+ await draft.waitFor()
+ assert.equal(await draft.inputValue(),'Check the call site before posting')
+ assert.equal(new URL(page.url()).hash,draftLine)
+ assert.equal(await page.locator('.rd-comment-body').count(),0)
+ console.log('PASS safe draft exit, storage failure and restore after Open in code')
  await page.locator('.rd-input').fill('<details>\n<summary>Additional Locations (1)</summary>\n\n- [Arena]('+url+')\n\n</details>')
  await page.getByRole('button',{name:'Save demo comment'}).click()
  await page.locator('.rd-comment-body summary').click()

@@ -23,7 +23,7 @@ export function findMatches(lines,query,sensitive=false,anchor={line:1,col:1}){
 
 // Walk only text in the source cell. A match can cross several syntax tokens.
 // Ranges leave the original markup, click targets and selections intact.
-function lineRanges(pre,row,length,visit){
+export function lineRanges(pre,row,length,visit){
   const walker=document.createTreeWalker(pre,NodeFilter.SHOW_TEXT)
   let node=walker.nextNode(),offset=0
   function seek(position,start=false){

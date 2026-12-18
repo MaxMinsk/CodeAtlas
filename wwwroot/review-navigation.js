@@ -1,4 +1,5 @@
 import {addLineActions,placeMenu,reviewMenu} from './line-menu.js'
+import {shortcut} from './editor-keys.js'
 
 export function indexLabel(item){
   if(!item)return ''
@@ -189,7 +190,7 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
     if(action!=='menu')return choose(action)
     show(title+actions.map(([key,label,glyph,keys])=>
       '<button data-symbol-action="'+key+'">'+icon(glyph)+label+
-      (key==='definition'?'':' ('+symbol[key].length+')')+'<kbd>'+keys+'</kbd></button>').join(''))
+      (key==='definition'?'':' ('+symbol[key].length+')')+'<kbd>'+shortcut(keys)+'</kbd></button>').join(''))
     popup.querySelectorAll('[data-symbol-action]').forEach(button=>{
       button.onclick=()=>choose(button.dataset.symbolAction)
     })

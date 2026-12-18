@@ -181,14 +181,15 @@ export function reviewStream(port,files,{render,activate,remember,compact}){
     select(slot,true)
     const view=await mount(slot,position,draft)
     if(slot!==active||closed||!view)return
-    if(position && !draft)view.focusLine(position.line,position.side)
-    else if(restore&&!draft){
+    if(position?.line&&!draft)view.focusLine(position.line,position.side,{center:!position.saved})
+    if((position?.saved||restore)&&!draft){
       // Wait for the original full-file height before clamping a saved offset.
       if(view.restoring){
         await view.restoring
         if(slot!==active||closed||slot.view!==view)return
       }
       port.scrollTop=slot.node.offsetTop+Math.min(restore,Math.max(0,slot.node.offsetHeight-1))
+      if(position?.saved)slot.node.querySelector('.rd-scroll').scrollLeft=position.saved.left
     }
     schedule()
   }

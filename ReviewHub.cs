@@ -125,11 +125,11 @@ sealed class ReviewHub
         app.MapGet("/api/pulls",(string sha,string repo,string? state,string? author,string? q,int? page,
             bool? refresh,CancellationToken token)=>Execute(()=>List(Snapshot(sha),repo,state??"open",author,q,
                 page??1,refresh==true,token),token));
-        app.MapGet("/api/pull",(string sha,string repo,int number,string source,CancellationToken token)=>
+        app.MapGet("/api/pull",(string sha,string repo,int number,string source,string? knownDiff,CancellationToken token)=>
             Execute(async ()=>{
                 Snapshot(sha);
                 if (number<=0) throw new ReviewException(400,"Invalid pull request number.");
-                return source=="github" ? await accounts.Github(repo).Details(number,token)
+                return source=="github" ? await accounts.Github(repo).Details(number,token,knownDiff)
                     : await LocalProvider(repo).Details(sha,number,token);
             },token));
         app.MapGet("/api/pull/file",(string sha,string repo,int number,string head,string path,CancellationToken token)=>
@@ -154,11 +154,21 @@ sealed class ReviewHub
                 Interlocked.Exchange(ref gitUntil,0);
                 return result;
             },token));
+        // Releasing a speculative request must not wait behind GitHub calls.
+        app.MapPost("/api/revision/release",(HttpRequest request,string id,Guid client,long order)=>{
+            if (!LocalSession.Valid(request,serverId)) return Results.StatusCode(403);
+            if (client==Guid.Empty || order<=0 || id.Length is not (40 or 64) || !id.All(char.IsAsciiHexDigit))
+                return Results.BadRequest(new {error="Invalid review selection."});
+            revisions.Release(client,order,id);
+            return Results.Ok(new {released=true});
+        });
         app.MapPost("/api/revision",(HttpContext context,string sha,string id,int? number,string? repo,string? source,
-            string? branch,bool? remote,bool? keepSource,
+            string? branch,bool? remote,bool? keepSource,Guid? client,long? order,
             CancellationToken token)=>Execute(async ()=>{
                 RequireSession(context.Request);
                 Snapshot(sha);
+                if (client.HasValue!=order.HasValue || client==Guid.Empty || order<=0)
+                    throw new ReviewException(400,"Invalid review selection.");
                 if (id.Length!=sha.Length || !id.All(char.IsAsciiHexDigit)) throw new ReviewException(400,"Invalid revision.");
                 GithubReviews? provider=null;
                 if(branch!=null)
@@ -174,8 +184,9 @@ sealed class ReviewHub
                         : await LocalProvider(repo).Revision(sha,n,token);
                     if (id!=expected) throw new ReviewException(409,"PR changed. Refresh the diff before opening this revision.");
                 }
-                else id=CommitReview.Resolve(git,sha,id);
-                await revisions.Open(id,number,token,keepSource==true?sha:null,provider);
+                else if (!revisions.HistoryVerified(sha,id)) id=CommitReview.Resolve(git,sha,id);
+                await revisions.Open(id,number,token,keepSource==true?sha:null,provider,client,order,
+                    historySource:number==null && branch==null ? sha : null);
                 return new {sha=id};
             },token));
         app.MapPost("/api/pull/comment",(HttpContext context,string sha,string repo,int number,

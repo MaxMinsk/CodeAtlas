@@ -3,11 +3,12 @@ sealed partial class CodeIndex
     // The delta is a single hop to the branch. Dense symbol IDs are local to a
     // snapshot, so an insertion can renumber every subsequent file. Store runs
     // of ID translations, then copy only records equal AFTER that translation.
-    private sealed class ReviewDelta(CodeIndex parent, int count)
+    private sealed class ReviewDelta(CodeIndex parent, int count,Overlay? overlay=null)
     {
+        public Overlay? Graph => overlay;
         private readonly int[] oldForNew = new int[count];
-        private readonly int[] newForOld = new int[parent.Symbols.Count];
-        private readonly Dictionary<string,int> filesByPath = new(StringComparer.Ordinal);
+        private readonly int[] newForOld = overlay==null ? new int[parent.Symbols.Count] : [];
+        private readonly Dictionary<string,int> filesByPath = overlay?.Basis.directory?.FileIds ?? new(StringComparer.Ordinal);
 
         private void Link(int oldId,int id)
         {
@@ -17,6 +18,7 @@ sealed partial class CodeIndex
 
         public static ReviewDelta Prepare(CodeIndex parent, CodeIndex current)
         {
+            if(current.overlay!=null) return new ReviewDelta(parent,0,current.overlay);
             var plan=new ReviewDelta(parent,current.Symbols.Count);
             for (int i=0;i<parent.files.Count;i++) plan.filesByPath.Add(parent.files[i].Path,i);
             if (ReferenceEquals(current.Symbols,parent.Symbols))
@@ -61,6 +63,12 @@ sealed partial class CodeIndex
             w.Write(parent.Sha);
             w.Write(parent.Profile!);
             w.Write(parent.CacheIdentity!);
+            if(overlay!=null)
+            {
+                w.Write(-1);
+                overlay.Write(w);
+                return;
+            }
             w.Write(oldForNew.Length);
             for (int i=0;i<oldForNew.Length;)
             {
@@ -78,7 +86,10 @@ sealed partial class CodeIndex
         {
             if (r.ReadString()!=parent.Sha || r.ReadString()!=parent.Profile || r.ReadString()!=parent.CacheIdentity)
                 throw new InvalidDataException("Review base changed");
-            var plan=new ReviewDelta(parent,r.ReadInt32());
+            int count=r.ReadInt32();
+            if(count==-1)return new ReviewDelta(parent,0,Overlay.Read(r,parent));
+            if(count<0)throw new InvalidDataException("Bad delta length");
+            var plan=new ReviewDelta(parent,count);
             while (true)
             {
                 int size=r.Read7BitEncodedInt();
@@ -94,6 +105,7 @@ sealed partial class CodeIndex
         public SourceFile? File(int old)
         {
             var source=parent.files[old];
+            if(overlay!=null)return source;
             SourceFile? copy=null;
             for (int i=0;i<source.Tokens.Length;i++)
             {
@@ -137,6 +149,7 @@ sealed partial class CodeIndex
             if (!filesByPath.TryGetValue(file.Path,out int old)) return -1;
             var original=parent.files[old];
             if (ReferenceEquals(file,original)) return old;
+            if(overlay!=null)return -1;
             if (!ReferenceEquals(file.Lines,original.Lines) && !file.Lines.SequenceEqual(original.Lines)) return -1;
             mapped=File(old);
             if (mapped==null || !mapped.Members.SequenceEqual(file.Members)) return -1;
@@ -166,6 +179,7 @@ sealed partial class CodeIndex
 
         public SymbolEntry? Symbol(int id)
         {
+            if(overlay!=null)return parent.Symbols[overlay.Original(id)];
             int old=oldForNew[id]-1;
             if (old<0) return null;
             var previous=parent.Symbols[old];
@@ -181,6 +195,11 @@ sealed partial class CodeIndex
 
         public bool SymbolMatch(SymbolEntry entry,out SymbolEntry? mapped)
         {
+            if(overlay!=null)
+            {
+                mapped=entry;
+                return overlay.Shared(entry);
+            }
             mapped=Symbol(entry.Id);
             return mapped!=null && (ReferenceEquals(mapped,entry) ||
                 (entry.Name==mapped.Name && entry.Signature==mapped.Signature && entry.Kind==mapped.Kind &&

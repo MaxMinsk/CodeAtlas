@@ -81,6 +81,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         var stage=main.ProgressStage;
         var cache=main.DiskStatus;
         var monitor=revisions.Monitor;
+        var queue=revisions.Statistics;
         var unity=data?.Unity?.Summary;
         var update=data?.Incremental;
         bool fetchError=main.FetchFailed;
@@ -117,6 +118,10 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         var objects=revisions.ObjectStatus;
         if (objects!=null)
             summary.Add($"PR objects | {objects.Auth} over {objects.Transport} | {objects.Stage} | {objects.Failure??(objects.Completed?"success":"in progress")} | Git exit {objects.ExitCode?.ToString()??"n/a"}");
+        if (queue.Enqueued>0)
+            summary.Add($"Review queue | {queue.Queued} waiting | {queue.Enqueued} admitted | {queue.Joined} shared | {queue.MemoryHits} in memory | {queue.Cancelled} cancelled | {queue.Evicted} evicted");
+        if (queue.LastBuild is {} build)
+            summary.Add($"Last review | {build.Mode} | {build.ElapsedMs} ms total | {build.QueuedMs?.ToString()??"n/a"} ms to start | {build.PreviewMs?.ToString()??"n/a"} ms to preview");
         if (groups.Length>0) summary.AddRange(groups.Take(15).Select(g=>$"{g.Code} x {g.Count}  {Category(g.Code)} {string.Join(", ",KnownSymbols(g))}"));
         return new {
             summary=string.Join("\n",summary)+"\n",
@@ -138,7 +143,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
                 peakWorkingSetMiB=main.PeakMiB,uptimeSeconds=(long)uptime.Elapsed.TotalSeconds
             },
             index=new {
-                state.Ready,state.Busy,state.Failed,documentsOnly,preview=main.Preview!=null,
+                state.Ready,state.Busy,state.Failed,documentsOnly,preview=main.Preview!=null,main.Timings,
                 progress=new { stage.Number,stage.Done,stage.Total,stage.Lines,stage.Symbols,stage.Errors,stage.Skipped,stage.Links,
                     percent=stage.Overall(options.TextOnly||documentsOnly) },
                 files=data?.Files.Count,lines=data?.LineCount,symbols=data?.Symbols.Count,references=data?.References,
@@ -160,6 +165,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
                 git=new { attemptedAt=main.FetchTime,failed=fetchError },
                 pr=new { objects,source=state.PrSource,checkedAt=Read<DateTimeOffset?>(monitor,"Checked"),open=Read<int?>(monitor,"Open"),
                     building=state.PrBusy,pollFailed=prError,buildFailed=prBuildError,
+                    queue.Queued,queue.Enqueued,queue.Joined,queue.MemoryHits,queue.Cancelled,queue.Evicted,queue.CurrentBuild,queue.LastBuild,
                     retained=Read<int?>(monitor,"retained"),capacity=Read<int?>(monitor,"capacity"),active=Read<int?>(monitor,"active") }
             },
             events=events.ToArray()

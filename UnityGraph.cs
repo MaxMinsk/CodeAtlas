@@ -4,7 +4,7 @@ using Microsoft.CodeAnalysis.CSharp;
 
 // The Git tree owns both the assembly boundaries and the project-to-project references.
 // An optional Editor profile supplies external metadata only.
-sealed class UnityGraph
+sealed partial class UnityGraph
 {
     private sealed record Definition(string Name, string[]? References, bool AutoReferenced = true, string[]? IncludePlatforms = null);
     private sealed record Redirect(string Reference);
@@ -12,15 +12,26 @@ sealed class UnityGraph
     {
         public string Name => name;
         public string? Path => path;
-        public HashSet<string> Dependencies { get; } = [];
-        public HashSet<string> External { get; } = [];
+        public HashSet<string> Dependencies { get; private set; } = [];
+        public HashSet<string> External { get; private init; } = [];
         public int Files;
         public CSharpParseOptions Parse = null!;
+        // File counts belong to the snapshot. Configuration can be shared
+        // until a cycle needs to be broken for a newly active assembly.
+        public Unit Fork() => new(Name,Path) { Dependencies=Dependencies, External=External, Parse=Parse };
+        public void Cut(string dep)
+        {
+            Dependencies=new(Dependencies,StringComparer.Ordinal);
+            Dependencies.Remove(dep);
+        }
     }
 
     private readonly Dictionary<string,Unit> units = new(StringComparer.Ordinal);
     private readonly Dictionary<string,string?> folders = new(StringComparer.Ordinal);
     private readonly HashSet<string> assets = new(StringComparer.Ordinal) { "Assets/" };
+    private readonly Dictionary<string,string?> projects = new(StringComparer.Ordinal);
+    private readonly int configurationWarnings;
+    private readonly bool cachedConfig, cachedProfile, review;
     private readonly List<string> warnings = [];
     private readonly UnityReferences? profile;
     private readonly List<Unit> compilationOrder = [];
@@ -35,17 +46,17 @@ sealed class UnityGraph
     private const string Runtime = "Assembly-CSharp", Editor = "Assembly-CSharp-Editor";
     private const string VersionFile = "ProjectSettings/ProjectVersion.txt";
 
-    public UnityGraph(GitSource git, string sha, Options options, Action<UnityHealth>? report=null)
+    private static bool Configuration(string p) => GitSource.IsAssemblyFile(p)
+        || p.EndsWith(".asmdef.meta",StringComparison.OrdinalIgnoreCase)
+        || p.EndsWith(VersionFile,StringComparison.Ordinal);
+
+    private void ReadConfiguration(GitSource git, string sha)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web) { AllowTrailingCommas = true, ReadCommentHandling = JsonCommentHandling.Skip };
         var ids = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         var definitions = new Dictionary<string,Definition>();
         var redirects = new Dictionary<string,string>();
-        var projects = new Dictionary<string,string?>();
-        bool Select(string p) => GitSource.IsAssemblyFile(p)
-            || p.EndsWith(".asmdef.meta",StringComparison.OrdinalIgnoreCase)
-            || p.EndsWith(VersionFile,StringComparison.Ordinal);
-        foreach (var (path,code) in git.Sources(sha,Select,1024))
+        foreach (var (path,code) in git.Sources(sha,Configuration,1024))
         {
             if (code == null) throw new InvalidDataException($"Cannot read Unity configuration in {path}");
             try
@@ -116,8 +127,25 @@ sealed class UnityGraph
         units.Add(Runtime,runtime);
         units.Add(Editor,editor);
         if (projects.Count==0) projects[git.Root]=null;
+    }
+
+    public UnityGraph(GitSource git, string sha, Options options, Action<UnityHealth>? report=null,
+        UnityGraph? previous=null, string[]? changedPaths=null)
+    {
+        review=previous!=null;
+        if (previous is { HasCycles:false } && changedPaths!=null && !changedPaths.Any(Configuration))
+        {
+            cachedConfig=true;
+            folders=previous.folders;
+            projects=previous.projects;
+            assets=previous.assets;
+            warnings.AddRange(previous.warnings.Take(previous.configurationWarnings));
+            foreach (var (name,unit) in previous.units) units.Add(name,unit.Fork());
+        }
+        else ReadConfiguration(git,sha);
+        configurationWarnings=warnings.Count;
         UnityReferences? selected=null;
-        Health=UnityHealth.Probe(projects,options.UnityRefs,out var candidate);
+        Health=UnityHealth.Probe(projects,options.UnityRefs,out var candidate,out var firstResponses);
         report?.Invoke(Health);
         // Only use an exact Hub version automatically. Do not infer an arbitrary
         // DLL path from the checkout or pick the newest installed Editor.
@@ -144,6 +172,13 @@ sealed class UnityGraph
         {
             try
             {
+                if (cachedConfig && previous?.profile is {} old && old.CanReuse(path,firstResponses))
+                {
+                    selected=old;
+                    old.ReportMissing(warnings);
+                    Health=old.Describe(Health);
+                    return;
+                }
                 selected = new UnityReferences(path,units.Keys,warnings,(files,editor,rows,dags,missing)=>{
                     Health=Health with {MatchingResponseFiles=files,WithEditorDefine=editor,ReferenceRows=rows,
                         AttemptedDags=dags,MissingDlls=missing};
@@ -164,6 +199,12 @@ sealed class UnityGraph
             report?.Invoke(Health);
         }
         profile=selected;
+        cachedProfile=cachedConfig && profile!=null && ReferenceEquals(profile,previous?.profile);
+        if (cachedConfig && ReferenceEquals(profile,previous?.profile))
+        {
+            report?.Invoke(Health);
+            return;
+        }
         foreach (var u in units.Values)
         {
             IEnumerable<string> defines = profile?.Defines(u.Name) ?? ["UNITY_EDITOR","UNITY_INCLUDE_TESTS"];
@@ -173,12 +214,16 @@ sealed class UnityGraph
 
     public string? Owner(string file)
     {
-        for (string folder=Folder(file); ; folder=Folder(folder[..^1]))
+        var paths=folders.GetAlternateLookup<ReadOnlySpan<char>>();
+        var roots=assets.GetAlternateLookup<ReadOnlySpan<char>>();
+        ReadOnlySpan<char> folder=file.AsSpan(0,file.LastIndexOf('/')+1);
+        while (true)
         {
-            if (folders.TryGetValue(folder,out var name)) return name;
-            if (assets.Contains(folder))
-                return file[folder.Length..].Split('/').Contains("Editor") ? Editor : Runtime;
+            if (paths.TryGetValue(folder,out var name)) return name;
+            if (roots.Contains(folder))
+                return file.AsSpan(folder.Length-1).Contains("/Editor/",StringComparison.Ordinal) ? Editor : Runtime;
             if (folder.Length == 0) return null;
+            folder=folder[..(folder[..^1].LastIndexOf('/')+1)];
         }
     }
 
@@ -236,7 +281,7 @@ sealed class UnityGraph
                 if (visiting.Contains(dep))
                 {
                     HasCycles=true;
-                    unit.Dependencies.Remove(dep);
+                    unit.Cut(dep);
                     warnings.Add($"{unit.Name} → {dep} (assembly cycle, reference skipped)");
                 }
                 else if (!visited.Contains(dep))
@@ -277,7 +322,8 @@ sealed class UnityGraph
     public object Summary => new {
         assemblies=Active.Count(), edges=Active.Sum(u=>u.Dependencies.Count(n=>units[n].Files>0)),
         external=Active.SelectMany(u=>u.External).Distinct().Count(), textOnly,
-        editorRefs=profile!=null, warnings=warnings.Count,fallbackAssemblies,assembliesWithoutCore
+        editorRefs=profile!=null, warnings=warnings.Count,fallbackAssemblies,assembliesWithoutCore,
+        cachedConfig,cachedProfile,cachedAssemblies,cachedFiles
     };
     public object Details => new {
         warnings,
@@ -303,6 +349,18 @@ sealed class UnityGraph
         foreach (var unit in compilationOrder)
         {
             if (required != null && !required.Contains(unit.Name)) continue;
+            if (stable?.Contains(unit.Name)==true && borrow?.Get(unit.Name) is {} cached)
+            {
+                built.Add(unit.Name,cached);
+                foreach (var reference in cached.ExternalReferences)
+                {
+                    if (reference is PortableExecutableReference { FilePath:{} path })
+                        metadata.TryAdd(path,reference);
+                    else if (reference is CompilationReference dep)
+                        projectReferences.TryAdd(dep.Compilation.AssemblyName!,reference);
+                }
+                continue;
+            }
             var paths = profile?.Libraries(unit.Name,unit.External) ?? standard;
             if (profile?.IsEditor==true) paths=standard.Concat(paths);
             var refs = paths.Concat(options.Libraries).Distinct().Select(Load).ToList();
@@ -317,7 +375,13 @@ sealed class UnityGraph
             // Bind each assembly after its dependencies so Roslyn's lazy reference binding stays shallow.
             _ = compilation.Assembly;
             built[unit.Name] = compilation;
+            if (!review) branchCache.Retain(compilation);
+            // A branch restored from disk has no in-memory Roslyn context.
+            // Lazily warm its verified unchanged dependencies on first use.
+            if (review && stable?.Contains(unit.Name)==true) borrow?.Retain(compilation);
         }
+        borrow=null;
+        stable=null;
         return Active.Where(unit=>required == null || required.Contains(unit.Name))
             .Select(unit=>built[unit.Name]).ToArray();
     }

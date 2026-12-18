@@ -69,7 +69,12 @@ header .nav{margin-left:auto}
 button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#75a7ff}
 .rv-row>div{display:flex;align-items:center;font-size:12px;color:#b1b8c5;gap:7px;white-space:nowrap}
 .rv-row strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;font-size:13.5px;font-weight:500;line-height:1.4;margin:7px 0 5px}
-.rv-row small{display:block;font-size:12px;color:#afb5c1}
+.rv-row small{display:flex;gap:6px;align-items:center;font-size:12px;color:#afb5c1}
+.rv-index{margin-left:auto;white-space:nowrap;font-size:11px;color:#a6c7fc;font-variant-numeric:tabular-nums}
+.rv-index[data-state=ready]{color:#91d7af}
+.rv-index[data-state=failed]{color:#efb681}
+.rv-live{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rv-live.rv-checking{color:#b7ccf2}
 .rv-avatar{display:inline-grid;place-items:center;position:relative;vertical-align:middle;width:20px;height:20px;margin-right:6px;border-radius:50%;overflow:hidden;pointer-events:none;user-select:none;font:600 9px/1 system-ui,sans-serif;color:#e2ecff;background:#3e567c}
 .rv-avatar-1{background:#325f5c;color:#c1f9ed}
 .rv-avatar-2{background:#634879;color:#f0dbff}

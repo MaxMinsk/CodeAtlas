@@ -24,6 +24,7 @@ sealed partial class CodeIndex(string sha)
     public string Sha => sha;
     public string? CacheIdentity { get; set; }
     public UnityGraph? Unity { get; set; }
+    public Dictionary<string,string>? Tree { get; set; }
     public IndexPreview? Preview { private get; set; }
     public Dictionary<string,SourceFile> Files { get; private init; } = [];
     public bool DocumentsOnly => files.Count==0 || !files[0].Path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase);
@@ -52,7 +53,11 @@ sealed partial class CodeIndex(string sha)
         files.Add(file);
         Files.Add(file.Path, file);
         LineCount += file.Lines.Length;
-        if (!addText) return;
+        if (addText)IndexText(file,id);
+    }
+
+    private void IndexText(SourceFile file,int id)
+    {
         foreach (var row in file.Lines)
         for (int j=0; j+2<row.Length; j++)
         {
@@ -70,6 +75,7 @@ sealed partial class CodeIndex(string sha)
         var parse = new CSharpParseOptions(preprocessorSymbols:options.Defines);
         int total = 0, read = 0;
         var blobs=preview?.Blobs ?? git.IndexBlobs(sha,options);
+        index.Tree=blobs;
         bool documentsOnly=blobs.Count==0 || !options.Accepts(blobs.Keys.First());
         total=blobs.Count;
         foreach (var (file,code) in git.ReadBlobs(blobs,options.MaxKiB,strictText:documentsOnly))
@@ -89,6 +95,7 @@ sealed partial class CodeIndex(string sha)
             progress(new(1,0,trees.Count,index.LineCount,0,0,index.Skipped));
             unity?.CountFiles(index.Files.Keys);
             if (trees.Count == 0) throw new InvalidDataException("No Unity sources found under Assets, .asmdef or .asmref");
+            unity?.PrepareFullIndex();
             index.Analyze(trees,options,unity,progress,diagnostics);
         }
         index.Indexed = DateTimeOffset.UtcNow;
@@ -306,27 +313,37 @@ sealed partial class CodeIndex(string sha)
             {
                 if (s.Kind is "Parameter" or "Local") continue;
                 int offset = s.Name.IndexOf(q,StringComparison.OrdinalIgnoreCase);
-                if (prefix ? offset == 0 : offset > 0) yield return s.Declaration;
+                if (prefix ? offset == 0 : offset > 0)
+                    yield return overlay?.Shared(s)==true ? Shift(s.Declaration) : s.Declaration;
             }
         }
         if (scope is "all" or "files")
             foreach (string path in Files.Keys.Where(f => f.Contains(q,StringComparison.OrdinalIgnoreCase)))
                 yield return new(path,1,1,"",Path.GetFileName(path),"File",null,0);
         if (scope is not ("text" or "all") || q.Length == 0) yield break;
-        IEnumerable<int> candidates = Enumerable.Range(0,files.Count);
-        if (q.Length >= 3 && !q.Any(char.IsSurrogate))
+        IEnumerable<int> Candidates(CodeIndex index)
         {
             List<int>? shortest = null;
             for (int j=0; j+2<q.Length; j++)
             {
-                if (!grams.TryGetValue(Key(q,j),out var ids)) yield break;
+                if (!index.grams.TryGetValue(Key(q,j),out var ids)) return [];
                 if (shortest == null || ids.Count < shortest.Count) shortest = ids;
             }
-            candidates = shortest!;
+            return shortest!;
         }
-        foreach (int i in candidates)
+        IEnumerable<SourceFile> candidates=files;
+        if(q.Length>=3 && !q.Any(char.IsSurrogate))
         {
-            var file = files[i];
+            candidates=Candidates(this).Select(i=>files[i]);
+            if(overlay is {} view)
+            {
+                var shared=Candidates(view.Basis).Select(i=>view.Basis.files[i])
+                    .Where(f=>!view.ChangedText.Contains(f.Path) && Files.ContainsKey(f.Path));
+                candidates=shared.Concat(candidates).OrderBy(f=>f.Path,StringComparer.Ordinal);
+            }
+        }
+        foreach (var file in candidates)
+        {
             for (int j=0; j<file.Lines.Length; j++)
             {
                 var row = file.Lines[j];

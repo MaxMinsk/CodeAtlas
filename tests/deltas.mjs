@@ -310,6 +310,54 @@ try{
   assert.deepEqual(await readReview(next,earlier,'hit'),before,'Rebased delta did not survive restart')
   assert.equal(git('rev-parse','HEAD'),next)
   console.log('PASS: compact review delta, warm restart, full-index equivalence, corruption recovery, and new primary base')
+
+  // Only one assembly is rebuilt. A new local shifts IDs in borrowed code,
+  // an unchanged consumer calls a moved implementation, and a retained target
+  // gains/loses an incoming edge. Cover all three cases on disk and in memory.
+  write('Assets/Contract/Contract.asmdef',JSON.stringify({name:'Contract',references:[],autoReferenced:false}))
+  write('Assets/Contract/IRead.cs',`namespace DeltaFixture;
+public interface IRead { int Read(); }
+public static class Library { public static int A() => 1; public static int B() => 2; }`)
+  write('Assets/AFeature/AFeature.asmdef',JSON.stringify({name:'AFeature',references:['Contract'],autoReferenced:false}))
+  write('Assets/BConsumers/BConsumers.asmdef',JSON.stringify({name:'BConsumers',references:['Contract','AFeature'],autoReferenced:false}))
+  const worker='Assets/AFeature/Worker.cs'
+  write(worker,`namespace DeltaFixture;
+public sealed class Worker : IRead {
+    public int Read() { int local = Library.A(); return local; }
+}`)
+  write('Assets/BConsumers/WorkerUse.cs',`namespace DeltaFixture;
+public class WorkerUse {
+    public int Execute(Worker value) => value.Read() + Library.A();
+    public int Other(IRead value) => value.Read();
+}`)
+  const moved=commit('Worker calls A')
+  write(worker,`namespace DeltaFixture;
+public sealed class Worker : IRead {
+
+    public int Read() { return Library.B(); }
+}`)
+  const head=commit('Worker now calls B')
+  const freshGraph=await withServer(['--ref',moved,'--no-cache'],async server=>capture(server,await server.ready()))
+  for(const expected of ['saved','hit']){
+    await withServer([],async server=>{
+      const main=await server.ready()
+      assert.equal(main.sha,head)
+      const original=await capture(server,main)
+      await server.open(main,moved)
+      const revision=await server.ready(moved)
+      assert.equal(revision.stats.cache.state,expected)
+      assert.equal(revision.stats.overlay,true)
+      assert.equal(revision.stats.timings.sourceFiles,expected==='saved'?1:0)
+      assert.equal(revision.stats.timings.otherObjects,0)
+      if(expected==='saved')assert.equal(revision.stats.incremental.rebuilt,1)
+      const overlay=await capture(server,revision)
+      assert.deepEqual(overlay,freshGraph,'Overlay differs from a fresh full index')
+      assert.deepEqual(await capture(server,main),original,'Review mutated develop')
+      console.log('PASS: '+expected+' overlay vs full, '+overlay.files.length+' files, '+overlay.symbols.length+
+        ' symbols, '+overlay.references+' usages, '+overlay.symbols.reduce((n,s)=>n+s.calls.length,0)+' calls, '+
+        overlay.symbols.reduce((n,s)=>n+s.implementations.length,0)+' implementations, unchanged develop')
+    })
+  }
 }finally{
   rmSync(workspace,{recursive:true,force:true,maxRetries:3})
 }

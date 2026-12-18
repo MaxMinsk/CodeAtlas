@@ -1,0 +1,36 @@
+using System.Text.Json;
+var opt=Options.Parse(["--repo",args[0],"--ref","develop","--cache-dir",args[1],"--offline","--unity"]);
+var git=GitSource.Open(opt,Directory.GetCurrentDirectory());
+string sha=git.Resolve("develop"), old=git.Resolve("develop~1");
+CodeIndex Index(string id,CodeIndex? basis=null){
+  var s=new IndexSession(git,opt,id,"test","offline",basis!=null);
+  s.Publish(id,basis);
+  return s.Current!;
+}
+var main=Index(sha);
+var incremental=Index(old,main);
+var restored=Index(old,main);
+if(!incremental.IsOverlay || incremental.Incremental?.Mode!="partial" || restored.Incremental?.Mode!="hit")throw new Exception("No overlay");
+opt=Options.Parse(["--repo",args[0],"--ref",old,"--no-cache","--unity","--offline"]);
+var full=Index(old);
+if(full.Incremental?.Mode!="full")throw new Exception("Expected independent full rebuild");
+foreach(var candidate in new []{incremental,restored}){
+  long calls=0,usages=0,impl=0,pieces=0;
+  if(candidate.Symbols.Count!=full.Symbols.Count ||candidate.Files.Count!=full.Files.Count ||candidate.References!=full.References ||candidate.Errors!=full.Errors)throw new Exception("size");
+  for(int id=0;id<full.Symbols.Count;id++){
+    var x=full.Symbol(id);var y=candidate.Symbol(id);
+    bool Equal(List<Hit> a,List<Hit> b)=>a.SequenceEqual(b)||a.OrderBy(v=>v.File).ThenBy(v=>v.Line).ThenBy(v=>v.Column).SequenceEqual(b.OrderBy(v=>v.File).ThenBy(v=>v.Line).ThenBy(v=>v.Column));
+    if(x.Declaration!=y.Declaration||x.Id!=y.Id||x.Name!=y.Name||x.Kind!=y.Kind||x.Signature!=y.Signature||!Equal(x.Calls,y.Calls)||!Equal(x.Implementations,y.Implementations)||!Equal(x.Usages,y.Usages))throw new Exception("symbol "+id);
+    calls+=y.Calls.Count; usages+=y.Usages.Count;impl+=y.Implementations.Count;
+  }
+  foreach(var (path,f) in full.Files){
+    var other=candidate.Files[path];
+    var tokens=candidate.Tokens(other);
+    if(!f.Lines.SequenceEqual(other.Lines)||f.Tokens.Length!=tokens.Length||JsonSerializer.Serialize(full.Members(f))!=JsonSerializer.Serialize(candidate.Members(other))) throw new Exception("file "+path);
+    for(int i=0;i<tokens.Length;i++){
+      if(!f.Tokens[i].AsSpan().SequenceEqual(tokens[i]))throw new Exception("tokens "+path);
+      pieces+=tokens[i]?.Length??0;
+    }
+  }
+  Console.WriteLine($"PASS {candidate.Incremental?.Mode} vs full: {candidate.Files.Count} files, {candidate.Symbols.Count} symbols, {usages} usages, {calls} calls, {impl} implementations, {pieces} tokens.");
+}

@@ -1,11 +1,13 @@
-record ReviewHead(int Number,string Sha,GithubReviews? Provider=null);
+record ReviewHead(int Number,string Sha,GithubReviews? Provider=null,int Priority=0);
 
-// The primary branch is owned by the caller. Secondary revisions share a small
-// pool, and all builds still take the same Roslyn build semaphore.
+// Small revision scheduler per repository. A preview only needs Git and runs ahead
+// of the shared semantic build lock. A queue entry never consumes a ready slot.
+// All mutable scheduler state is protected by sync. No Git or Roslyn under it.
 sealed class ReviewIndex
 {
     private const long ActivityMs=60_000;
     private const long MiB=1024*1024;
+    private const int MaxPending=4;
     private readonly GitSource git;
     private readonly Options options;
     private readonly IndexSession main;
@@ -19,19 +21,40 @@ sealed class ReviewIndex
     private readonly object sync=new();
     private readonly Dictionary<string,Slot> pool=new(StringComparer.Ordinal);
     private long useOrder;
-    private string? latest;
-    private IndexSession? running;
-    private sealed class Slot(IndexSession session)
+    private int enqueued,joined,memoryHits,cancelled,evicted;
+    private Slot? preparing,running;
+    private bool awaitingBuild;
+    private enum Phase { Waiting, Preparing, Prepared, Indexing, Done }
+    private sealed class Slot(IndexSession session,CancellationToken stop)
     {
-        public IndexSession Session=session;
-        public long Used;
-        public long ActiveUntil;
-        public bool Pending=true;
+        public readonly IndexSession Session=session;
+        public readonly CancellationTokenSource Cancel=CancellationTokenSource.CreateLinkedTokenSource(stop);
+        public readonly TaskCompletionSource<bool> Finished=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Slot? Previous;
+        public IndexSession Visible => Previous?.Session ?? Session;
+        public string Sha=>Session.Target;
+        public Phase State;
+        public bool Pending=>State!=Phase.Done;
+        public bool Background,Explicit;
+        public string? Preserve,HistorySource;
+        public int? Number;
+        public readonly long QueuedAt=Environment.TickCount64;
+        public long? PreviewAt,StartedAt;
+        public long Used,Priority,ActiveUntil;
         public Baseline? Basis;
     }
     private readonly record struct Baseline(string Sha,string? CacheIdentity);
+    private static Baseline Identity(CodeIndex index) => new(index.Sha,index.CacheIdentity);
     private record Poll(string Source,DateTimeOffset? Checked,int? Open,string? Error);
     private Poll poll=new("",null,null,null);
+
+    // A page owns one speculative selection. Sequence numbers also protect
+    // against a slow GitHub response reviving a selection after the user left.
+    private record Selection(long Order,string? Sha,long Stamp);
+    private readonly Dictionary<Guid,Selection> selections=[];
+    private readonly Dictionary<int,long> recentlyViewed=[];
+    private record Download(string Sha,bool Background,bool Explicit,CancellationTokenSource Cancel);
+    private Download? fetching;
 
     public ReviewIndex(GitSource git,Options options,IndexSession main,string address,SemaphoreSlim builds,
         string? origin,CancellationToken stop)
@@ -49,21 +72,67 @@ sealed class ReviewIndex
         }
     }
 
+    private IEnumerable<Slot> Queue() => pool.Values
+        .Where(s=>s.Pending && s!=running).OrderBy(s=>s.Background).ThenByDescending(s=>s.Priority);
+
     public object? Monitor
     {
         get
         {
             lock (sync)
             {
-                if (options.WatchPrs==0 && pool.Count==0) return null;
+                if (options.WatchPrs==0 && enqueued==0) return null;
                 var status=Volatile.Read(ref poll);
-                var pending=pool.Values.FirstOrDefault(slot=>slot.Pending);
-                var review=running ?? pending?.Session ?? (latest!=null ? pool.GetValueOrDefault(latest)?.Session : null);
+                var queue=Queue().ToArray();
+                var current=running is { } r && !r.Cancel.IsCancellationRequested ? r : null;
+                var review=current ?? queue.FirstOrDefault() ?? pool.Values.MaxBy(s=>s.Priority);
                 long now=Environment.TickCount64;
                 return new {interval=options.WatchPrs,status.Source,status.Checked,status.Open,status.Error,
-                    target=review?.Target,building=pending!=null,progress=review?.Percent,ready=review?.Current!=null,
-                    retained=pool.Count,capacity=Capacity(),active=pool.Values.Count(slot=>slot.ActiveUntil>now),
-                    failed=review?.Failure};
+                    target=review?.Sha,building=current!=null||queue.Length>0,progress=review?.Session.Percent,
+                    ready=review?.Session.Current!=null,retained=pool.Values.Count(s=>!s.Pending||s.Previous!=null),
+                    capacity=Capacity(),active=pool.Values.Count(s=>s.ActiveUntil>now),
+                    failed=review?.Session.Failure,queued=queue.Length,running=current?.Sha,
+                    items=pool.Values.Select(s=>new {
+                        sha=s.Sha,s.Number,state=s.Visible.Current!=null?"ready":s.Session.Failure!=null?"failed":
+                            s==current?"indexing":s==preparing?"preparing":"queued",
+                        position=Array.IndexOf(queue,s)+1,progress=s.Visible.Percent
+                    }).ToArray()};
+            }
+        }
+    }
+
+    // Detached telemetry only. A completed run must not retain a reference
+    // to an evicted index, the identifier of a revision, or the client's key.
+    public record BuildSample(string Mode,bool Background,bool Overlay,long ElapsedMs,long? PreviewMs,long? QueuedMs,
+        int? ChangedFiles,int? Rebuilt,int? Reused,int? ContextAssemblies,int? ApiReused,object? Timings);
+    public record QueueSample(int Queued,int Enqueued,int Joined,int MemoryHits,int Cancelled,int Evicted,
+        BuildSample? CurrentBuild,BuildSample? LastBuild);
+    private BuildSample? lastBuild;
+    private static BuildSample Sample(Slot slot)
+    {
+        var index=slot.Session.Current;
+        var update=index?.Incremental;
+        string mode=update?.Mode switch {
+            "full"=>"full","partial"=>"partial","hit"=>"hit","unchanged"=>"unchanged",
+            _ when slot.Session.Failure!=null=>"failed",
+            _ when index==null=>"pending",
+            _ when slot.Session.DiskStatus.State=="hit"=>"hit",
+            _=>"full"
+        };
+        return new(mode,slot.Background,index?.IsOverlay==true,Environment.TickCount64-slot.QueuedAt,
+            slot.PreviewAt-slot.QueuedAt,slot.StartedAt-slot.QueuedAt,update?.ChangedFiles,update?.Rebuilt,
+            update?.Reused,update?.ContextAssemblies,update?.ApiReused,slot.Session.Timings);
+    }
+
+    public QueueSample Statistics
+    {
+        get
+        {
+            lock(sync)
+            {
+                var current=running is {} r && !r.Cancel.IsCancellationRequested ? r : Queue().FirstOrDefault();
+                return new(Queue().Count(),enqueued,joined,memoryHits,cancelled,evicted,
+                    current==null?null:Sample(current),lastBuild);
             }
         }
     }
@@ -74,50 +143,8 @@ sealed class ReviewIndex
         {
             if (!pool.TryGetValue(sha,out var slot)) return null;
             Touch(slot);
-            return slot.Session;
+            return slot.Visible;
         }
-    }
-
-    public async Task Open(string id,int? number,CancellationToken token,string? preserve=null,GithubReviews? provider=null)
-    {
-        if (id==main.Sha) return;
-        await requests.WaitAsync(token);
-        try
-        {
-            lock (sync) if (AlreadyOpen(id)) return;
-            await EnsureObjects(id,number,provider,token);
-            lock (sync)
-            {
-                if (id==main.Sha || AlreadyOpen(id)) return;
-                pool.Remove(id);
-                if(preserve!=null && pool.ContainsKey(preserve) && Capacity()==1)
-                    throw new ReviewException(409,"Memory is limited to one review. Use Open in code to switch revisions.");
-                var slot=NewSlot(NewSession(id,number),true,preserve);
-                if (slot==null) throw new ReviewException(409,"The review pool is indexing. Retry when a revision finishes.",retryable:true);
-                _=Task.Run(()=>Build(slot));
-            }
-        }
-        finally { requests.Release(); }
-    }
-
-    private async Task EnsureObjects(string id,int? number,GithubReviews? provider,CancellationToken token)
-    {
-        try { if (git.Resolve(id)==id) return; }
-        catch (InvalidOperationException) { }
-        if (number==null || objects==null)
-            throw new ReviewException(404,"Revision not available locally. Missing PR objects require an online server with disk caching.");
-        try { await objects.Fetch(number.Value,id,provider,token); }
-        finally { ObjectsChecked?.Invoke(); }
-    }
-
-    private int Capacity()
-    {
-        long managed=GC.GetTotalMemory(false);
-        long available=GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-        if (managed>=1536*MiB || (available>0 && managed>=Math.Max(256*MiB,available/2))) return 1;
-        if (managed>=512*MiB || (available>0 && managed>=Math.Max(128*MiB,available/4)) ||
-            main.Current?.Files.Count>=20_000) return 2;
-        return 3;
     }
 
     private void Touch(Slot slot)
@@ -126,75 +153,287 @@ sealed class ReviewIndex
         slot.Used=++useOrder;
     }
 
-    private bool AlreadyOpen(string sha)
+    private static ReviewException Superseded()=>new(410,"The review selection changed.");
+    private void VerifySelection(Guid? client,long? order,string id)
     {
-        if (!pool.TryGetValue(sha,out var slot) || (!slot.Pending && slot.Session.Failure!=null)) return false;
+        if (client is {} key && (!selections.TryGetValue(key,out var selected) ||
+            selected.Order!=order || selected.Sha!=id)) throw Superseded();
+    }
+
+    // A release may reach the server before the corresponding open. Keep a
+    // bounded set of watermarks, even after a preview has been cancelled.
+    private void Select(Guid client,long order,string? id)
+    {
+        var old=selections.GetValueOrDefault(client);
+        if (old==null && selections.Count>=128)
+            selections.Remove(selections.MinBy(pair=>pair.Value.Stamp).Key);
+        selections[client]=new(order,id,++useOrder);
+        if (old?.Sha is not {} previous || previous==id || selections.Values.Any(x=>x.Sha==previous)) return;
+        if (fetching is {Explicit:false} download && download.Sha==previous) download.Cancel.Cancel();
+        if (pool.TryGetValue(previous,out var stale) && stale.Pending && !stale.Explicit)
+            Abandon(stale);
+    }
+
+    public void Release(Guid client,long order,string id)
+    {
+        lock (sync)
+        {
+            if (selections.TryGetValue(client,out var old) &&
+                (old.Order>order || old.Order==order && old.Sha!=id)) return;
+            Select(client,order,null);
+        }
+    }
+
+    // This relation was proved by CommitReview.Resolve for two exact SHA
+    // values. Moving branch names and PR heads must always be revalidated.
+    public bool HistoryVerified(string sha,string id)
+    {
+        lock(sync) return pool.TryGetValue(id,out var slot) && slot.HistorySource==sha &&
+            slot.Session.Current!=null;
+    }
+
+    private bool Reuse(string id,string? preserve,bool explicitOpen,string? historySource)
+    {
+        if (id==main.Sha) return true;
+        if (!pool.TryGetValue(id,out var slot)) return false;
+        if (!slot.Pending && slot.Session.Failure!=null)
+        {
+            pool.Remove(id);
+            return false;
+        }
         Touch(slot);
+        if(slot.Pending) joined++;
+        else memoryHits++;
+        slot.Priority=slot.Used;
+        slot.Background=false;
+        slot.Explicit|=explicitOpen;
+        slot.Preserve=preserve;
+        if(historySource!=null) slot.HistorySource=historySource;
         return true;
     }
 
-    private IndexSession NewSession(string id,int? number)
+    public async Task Open(string id,int? number,CancellationToken token,string? preserve=null,
+        GithubReviews? provider=null,Guid? client=null,long? order=null,string? historySource=null)
     {
-        string title=number.HasValue ? $"PR #{number}" : "Commit "+id[..8];
-        return new IndexSession(git,options,id,title,address,true);
+        bool explicitOpen=preserve==null || client==null;
+        lock(sync)
+        {
+            if(number is int pr)
+            {
+                recentlyViewed[pr]=++useOrder;
+                if(recentlyViewed.Count>32) recentlyViewed.Remove(recentlyViewed.MinBy(p=>p.Value).Key);
+            }
+            if (client is {} page && order is {} seq)
+            {
+                if (selections.TryGetValue(page,out var old) &&
+                    (old.Order>seq || old.Order==seq && old.Sha!=id)) throw Superseded();
+                Select(page,seq,id);
+            }
+            if (fetching is {Background:true} background && background.Sha!=id) background.Cancel.Cancel();
+            foreach (var job in pool.Values.Where(s=>s.Pending && s.Background && s.Sha!=id).ToArray())
+                Abandon(job);
+            if (Reuse(id,preserve,explicitOpen,historySource)) return;
+            // Commit/branch lookup already verified that the object is local.
+            // Don't block it behind a network fetch for an unrelated PR.
+            if (number==null)
+            {
+                var slot=Enqueue(id,null,false);
+                slot.Explicit=explicitOpen;
+                slot.Preserve=preserve;
+                slot.HistorySource=historySource;
+                return;
+            }
+        }
+        await requests.WaitAsync(token);
+        try
+        {
+            using var cancel=CancellationTokenSource.CreateLinkedTokenSource(stop,token);
+            lock(sync)
+            {
+                VerifySelection(client,order,id);
+                if (Reuse(id,preserve,explicitOpen,historySource)) return;
+                fetching=new(id,false,explicitOpen,cancel);
+            }
+            bool fetched;
+            try { fetched=await EnsureObjects(id,number,provider,cancel.Token); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && !stop.IsCancellationRequested)
+            { throw Superseded(); }
+            finally { lock(sync) fetching=null; }
+            lock(sync)
+            {
+                VerifySelection(client,order,id);
+                if (Reuse(id,preserve,explicitOpen,historySource)) return;
+                var slot=Enqueue(id,number,false);
+                slot.Session.FetchedObjects=fetched;
+                slot.Explicit=explicitOpen;
+                slot.Preserve=preserve;
+            }
+        }
+        finally { requests.Release(); }
     }
 
-    private Slot? NewSlot(IndexSession session,bool foreground,string? preserve=null)
+    private async Task<bool> EnsureObjects(string id,int? number,GithubReviews? provider,CancellationToken token)
     {
-        int remove=pool.Count-Capacity()+1;
-        if (remove>0)
+        try { if (git.Resolve(id)==id) return false; }
+        catch (InvalidOperationException) { }
+        if (number==null || objects==null)
+            throw new ReviewException(404,"Revision not available locally. Missing PR objects require an online server with disk caching.");
+        try { await objects.Fetch(number.Value,id,provider,token); return true; }
+        finally { ObjectsChecked?.Invoke(); }
+    }
+
+    private int Capacity()
+    {
+        long managed=GC.GetTotalMemory(false);
+        long available=GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        if (available>0 && managed>=Math.Max(256*MiB,available/2)) return 1;
+        var basis=main.Current;
+        if (basis!=null && pool.Values.Any(s=>s.Session.Current?.IsOverlay==true) &&
+            pool.Values.All(s=>s.Pending || s.Session.Current is { IsOverlay:true } && s.Basis==Identity(basis))) return 3;
+        if (managed>=1536*MiB) return 1;
+        if (managed>=512*MiB || (available>0 && managed>=Math.Max(128*MiB,available/4)) ||
+            basis?.Files.Count>=20_000) return 2;
+        return 3;
+    }
+
+    private void Trim(int reserve=0)
+    {
+        long now=Environment.TickCount64;
+        int capacity=Capacity();
+        var ready=pool.Values.Where(s=>!s.Pending).ToArray();
+        // One extra protected source is allowed while viewing a diff from a
+        // previous revision. Evicting it would invalidate the review itself.
+        var source=pool.Values.MaxBy(s=>s.Priority)?.Preserve;
+        var drop=ready.OrderBy(s=>s.Sha==source).ThenBy(s=>s.Session.Failure==null)
+            .ThenBy(s=>s.ActiveUntil>now).ThenBy(s=>s.Used);
+        if (source!=null && ready.Any(s=>s.Sha==source)) capacity=Math.Max(2,capacity);
+        foreach (var slot in drop.Take(Math.Max(0,ready.Length+reserve-capacity)))
         {
-            long now=Environment.TickCount64;
-            var victims=pool.Values.Where(slot=>!slot.Pending && slot.Session.Target!=preserve && (foreground || slot.ActiveUntil<=now))
-                .OrderByDescending(slot=>slot.Session.Failure!=null).ThenBy(slot=>slot.ActiveUntil>now).ThenBy(slot=>slot.Used)
-                .Take(remove).ToArray();
-            if (victims.Length!=remove) return null;
-            foreach (var victim in victims) pool.Remove(victim.Session.Target);
+            pool.Remove(slot.Sha);
+            evicted++;
         }
-        var slot=new Slot(session) { Used=++useOrder };
-        if (foreground) Touch(slot);
-        pool.Add(session.Target,slot);
-        latest=session.Target;
+    }
+
+    private Slot Enqueue(string id,int? number,bool background)
+    {
+        var pending=pool.Values.Where(s=>s.Pending).ToArray();
+        if (pending.Length>=MaxPending)
+            Abandon(pending.OrderBy(s=>s.Explicit).ThenBy(s=>s==running).ThenBy(s=>s.Priority).First());
+        var title=number.HasValue ? $"PR #{number}" : "Commit "+id[..8];
+        var slot=new Slot(new IndexSession(git,options,id,title,address,true),stop) {
+            Previous=pool.GetValueOrDefault(id),Priority=++useOrder,Background=background,Number=number
+        };
+        slot.Used=slot.Priority;
+        if (!background) Touch(slot);
+        pool[id]=slot;
+        enqueued++;
+        Schedule();
         return slot;
     }
 
-    private async Task Build(Slot slot)
+    private void Abandon(Slot slot)
+    {
+        if (slot.Previous is {} previous) pool[slot.Sha]=previous;
+        else pool.Remove(slot.Sha);
+        cancelled++;
+        slot.Cancel.Cancel();
+        if (slot!=preparing && slot!=running) slot.Cancel.Dispose();
+        slot.Finished.TrySetResult(false);
+        Schedule();
+    }
+
+    // Only one preview reader and one builder per repository. Choose the
+    // newest request again *after* waiting for the branch build to finish.
+    private void Schedule()
+    {
+        if (stop.IsCancellationRequested) return;
+        var queue=Queue().ToArray();
+        if (preparing==null && queue.FirstOrDefault(s=>s.State==Phase.Waiting) is {} first)
+        {
+            preparing=first;
+            first.State=Phase.Preparing;
+            _=Task.Run(()=>Prepare(first));
+        }
+        if (running==null && !awaitingBuild && queue.FirstOrDefault()?.State==Phase.Prepared)
+        {
+            awaitingBuild=true;
+            _=Task.Run(Build);
+        }
+    }
+
+    private void Prepare(Slot slot)
+    {
+        try { slot.Session.PreparePreview(main.Current,slot.Cancel.Token); }
+        catch (OperationCanceledException) when (slot.Cancel.IsCancellationRequested) {}
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            slot.Session.Fail("Could not prepare the review preview.");
+            Console.Error.WriteLine($"Review preview {slot.Sha[..8]} failed ({e.GetType().Name})");
+        }
+        lock(sync)
+        {
+            preparing=null;
+            if (slot.Cancel.IsCancellationRequested || slot.Session.Failure!=null) Finish(slot,null);
+            else
+            {
+                slot.PreviewAt=Environment.TickCount64;
+                slot.State=Phase.Prepared;
+            }
+            Schedule();
+        }
+    }
+
+    private async Task Build()
     {
         try { await builds.WaitAsync(stop); }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+        try
         {
-            lock (sync) slot.Pending=false;
-            return;
+            Slot slot;
+            lock(sync)
+            {
+                awaitingBuild=false;
+                if (Queue().FirstOrDefault() is not {State:Phase.Prepared} next) return;
+                slot=running=next;
+                slot.State=Phase.Indexing;
+                slot.StartedAt=Environment.TickCount64;
+                // Under memory pressure release old full snapshots before
+                // Roslyn allocates the next one, preserving the source tab.
+                if (Capacity()==1 && slot.Previous==null) Trim(reserve:1);
+            }
+            var basis=main.Current;
+            try { slot.Session.Publish(slot.Sha,basis,slot.Cancel.Token); }
+            catch (OperationCanceledException) when (slot.Cancel.IsCancellationRequested) {}
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                slot.Session.Fail("Review indexing failed. The branch is still available.");
+                Console.Error.WriteLine($"Review {slot.Sha[..8]} failed ({e.GetType().Name})");
+            }
+            lock(sync)
+            {
+                running=null;
+                Finish(slot,basis);
+                Schedule();
+            }
         }
-        try { Publish(slot,slot.Session,main.Current); }
         finally { builds.Release(); }
     }
 
-    private void Publish(Slot slot,IndexSession session,CodeIndex? baseline)
+    private void Finish(Slot slot,CodeIndex? basis)
     {
-        lock (sync) running=session;
-        try { session.Publish(session.Target,baseline); }
-        catch (Exception e) when (e is not OutOfMemoryException)
+        bool published=!slot.Cancel.IsCancellationRequested && slot.Session.Current!=null;
+        slot.Cancel.Dispose();
+        slot.State=Phase.Done;
+        if (pool.GetValueOrDefault(slot.Sha)==slot)
         {
-            session.Fail("Review indexing failed. The branch is still available.");
-            Console.Error.WriteLine($"Review {session.Target[..8]} failed ({e.GetType().Name})");
+            lastBuild=Sample(slot);
+            if (published && basis!=null) slot.Basis=Identity(basis);
+            if (!published && slot.Previous is {} previous) pool[slot.Sha]=previous;
+            slot.Previous=null;
+            Trim();
         }
-        finally
-        {
-            lock (sync)
-            {
-                if (session.Current!=null)
-                {
-                    slot.Session=session;
-                    slot.Basis=baseline==null ? null : Identity(baseline);
-                }
-                slot.Pending=false;
-                running=null;
-            }
-        }
+        slot.Finished.TrySetResult(published);
     }
-
-    private static Baseline Identity(CodeIndex index) => new(index.Sha,index.CacheIdentity);
 
     private bool CanWarm(CodeIndex branch)
     {
@@ -205,39 +444,29 @@ sealed class ReviewIndex
     private async Task<bool> Warm(ReviewHead head,CodeIndex branch)
     {
         if (!await requests.WaitAsync(0,stop)) return false;
+        Slot slot;
         try
         {
+            using var cancel=CancellationTokenSource.CreateLinkedTokenSource(stop);
             lock (sync)
             {
                 if (pool.GetValueOrDefault(head.Sha)?.Basis==Identity(branch)) return true;
                 if (!CanWarm(branch)) return false;
+                fetching=new(head.Sha,true,false,cancel);
             }
-            await EnsureObjects(head.Sha,head.Number,head.Provider,stop);
-        }
-        finally { requests.Release(); }
-
-        await builds.WaitAsync(stop);
-        try
-        {
-            Slot? slot;
-            IndexSession session;
+            bool fetched;
+            try { fetched=await EnsureObjects(head.Sha,head.Number,head.Provider,cancel.Token); }
+            catch (OperationCanceledException) when (!stop.IsCancellationRequested) { return false; }
+            finally { lock(sync) fetching=null; }
             lock (sync)
             {
-                if (!CanWarm(branch)) return false;
-                session=NewSession(head.Sha,head.Number);
-                slot=pool.GetValueOrDefault(head.Sha) ?? NewSlot(session,false);
-                if (slot==null) return false;
-                if (slot.Session.Current==null) slot.Session=session;
-                slot.Pending=true;
-                slot.Used=++useOrder;
-                latest=head.Sha;
+                if (!CanWarm(branch) || cancel.IsCancellationRequested) return false;
+                slot=Enqueue(head.Sha,head.Number,true);
+                slot.Session.FetchedObjects=fetched;
             }
-            // Rebase the disk artifact against the same primary snapshot whose
-            // refs were polled. The old ready session remains readable meanwhile.
-            Publish(slot,session,branch);
-            return session.Current!=null;
         }
-        finally { builds.Release(); }
+        finally { requests.Release(); }
+        return await slot.Finished.Task.WaitAsync(stop);
     }
 
     public async Task Watch(ReviewHub hub)
@@ -255,7 +484,10 @@ sealed class ReviewIndex
             {
                 var (heads,source)=await hub.OpenHeads(branch.Sha,stop);
                 Volatile.Write(ref poll,new(source,DateTimeOffset.UtcNow,heads.Length,null));
-                var recent=heads.Take(2).ToArray();
+                ReviewHead[] recent;
+                lock(sync)
+                    recent=heads.OrderByDescending(h=>h.Priority)
+                        .ThenByDescending(h=>recentlyViewed.GetValueOrDefault(h.Number)).Take(2).ToArray();
                 var basis=Identity(branch);
                 if (warmedBase!=basis)
                 {
@@ -263,7 +495,7 @@ sealed class ReviewIndex
                     warmedBase=basis;
                 }
                 warmed.IntersectWith(recent.Select(h=>h.Sha));
-                foreach (var head in recent.Reverse())
+                foreach (var head in recent)
                 {
                     if (warmed.Contains(head.Sha) || head.Sha==branch.Sha) continue;
                     if (!await Warm(head,branch)) break;

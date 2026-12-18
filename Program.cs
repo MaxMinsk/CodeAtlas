@@ -234,15 +234,14 @@ app.MapGet("/api/file", async (string path, string sha, bool? blame, Cancellatio
     if (data == null || sha != data.Sha) return Results.Conflict();
     if (!data.Files.TryGetValue(path, out var file)) return Results.NotFound();
     var annotations = (blame ?? options.Demo) ? await Blame(sha,path,token) : [];
-    return Results.Ok(new { file.Path,assembly=data.Unity?.Owner(path),file.Lines,file.Tokens,blame=annotations,
-        members=file.Members.Select(id=>data.Symbols[id])
-            .Select(s => new { s.Declaration, count=s.Usages.Count, implementations=s.Implementations.Count }) });
+    return Results.Ok(new { file.Path,assembly=data.Unity?.Owner(path),file.Lines,tokens=data.Tokens(file),blame=annotations,
+        members=data.Members(file) });
 });
 app.MapGet("/api/symbol/{id:int}", (int id, string sha) =>
 {
     var data = ForSha(sha)?.Current;
     if (data == null || sha != data.Sha) return Results.Conflict();
-    return (uint)id < data.Symbols.Count ? Results.Ok(data.Symbols[id]) : Results.NotFound();
+    return (uint)id < data.Symbols.Count ? Results.Ok(data.Symbol(id)) : Results.NotFound();
 });
 app.MapGet("/api/search", async (string q, string scope, string sha,CancellationToken token) =>
 {
@@ -354,12 +353,13 @@ static class LocalSession
 
 record Stage(int Number, int Done, int Total, int Lines, int Symbols, int Errors, int Skipped, long Links=0)
 {
+    public bool Partial { get; init; }
     // Count file passes, not elapsed time. Reserve the last percent for publication.
     public double Overall(bool textOnly) => Number switch
     {
         -1 => 0, 3 => 100, 4 => 99,
         _ => Math.Round(99.0 * (Number + (Total == 0 ? 0 : (double)Done / Total)) / (textOnly ? 1 : 3),1)
     };
-    public string Label => Number switch { -1=>"Opening snapshot", 0=>"Reading Git", 1=>"Declarations",
+    public string Label => Number switch { -1=>"Opening snapshot", 0 when Partial=>"Preparing changes", 0=>"Reading Git", 1=>"Declarations",
         2=>"References", 4=>"Saving snapshot", _=>"Indexed" };
 }

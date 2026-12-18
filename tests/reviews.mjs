@@ -100,7 +100,7 @@ if (!endpoint.Contains("/comments?")) Log(method + " " + endpoint);
 var user = new { login = "octocat", id = 583231, avatar_url = "https://example.invalid/ignore-me" };
 var updated_at = "2026-12-16T12:00:00Z";
 var pull = new { number = 7, title = "Update Game", state = "open", draft = true, user, updated_at, html_url = url,
-    body = "Review Game", changed_files = 2, head = new { sha, @ref = "feature" }, @base = new { @ref = "develop" } };
+    body = "Review Game", changed_files = 2, head = new { sha, @ref = "feature" }, @base = new { sha=new string('c',40), @ref = "develop" } };
 var comment = new { id = 11, user, body = "Fixture comment", path = "Game.cs", line = 1, side = "RIGHT",
     created_at = updated_at, html_url = url + "#discussion-diff-11" };
 
@@ -277,6 +277,21 @@ try{
     assert.equal(pull.comments[3].fileLevel,true)
     assert.equal(pull.reviewer,'octocat')
     assert(pull.accountId)
+    assert(pull.diffKey)
+    const pages=()=>readCalls().split('\n').filter(l=>l.includes('pulls/7/files?')).length
+    const oldPages=pages()
+    const reopen=knownDiff=>request('pull',{number:7,source:'github',knownDiff})
+    const cached=await reopen(pull.diffKey)
+    assert.equal(cached.filesReused,true)
+    assert.deepEqual(cached.files,[])
+    assert.equal(pages(),oldPages)
+    assert.deepEqual(cached.comments,pull.comments)
+    for(const bad of [pull.accountId,'c'.repeat(40),head]){
+      const changed=await reopen(pull.diffKey.replace(bad,'wrong'))
+      assert.equal(changed.filesReused,false)
+      assert.deepEqual(changed.files,pull.files)
+    }
+    assert.equal(pages(),oldPages+6)
     assert.equal((await request('pulls',{state:'open'})).accountId,pull.accountId)
     const publish=(status,headers,body)=>request('pull/comment',{number:7},status,post(headers,{accountId:pull.accountId,...body}))
     const headers={origin:address,'X-CodeAtlas-Session':session}

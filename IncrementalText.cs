@@ -2,6 +2,15 @@ sealed partial class CodeIndex
 {
     private void UpdateTextIndex(CodeIndex previous, HashSet<string> changed)
     {
+        if(overlay!=null)
+        {
+            // Leave all primary posting lists immutable. Merge just the candidate
+            // list for the requested query, excluding changed and deleted files.
+            for(int id=0;id<files.Count;id++)
+                if(changed.Contains(files[id].Path))IndexText(files[id],id);
+            overlay.ChangedText=changed;
+            return;
+        }
         var unchangedIds = new Dictionary<string,int>(files.Count,StringComparer.Ordinal);
         for (int id = 0; id < files.Count; id++)
         {

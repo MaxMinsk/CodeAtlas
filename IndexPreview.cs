@@ -4,12 +4,32 @@ using System.Collections.Concurrent;
 
 // Only expose immutable Git objects and completed token rows. Symbol IDs and incoming
 // usages remain private until the entire new graph has been atomically published.
-sealed class IndexPreview(GitSource git, Options options, string sha, UnityGraph? unity)
+sealed class IndexPreview
 {
-    public string Sha => sha;
-    public Dictionary<string,string> Blobs { get; } = git.IndexBlobs(sha,options);
+    private readonly GitSource git;
+    private readonly Options options;
+    private readonly UnityGraph? unity;
+    public string Sha { get; }
+    public Dictionary<string,string> Blobs { get; }
+    public string[]? ChangedPaths { get; }
+    public string? BaseSha { get; }
     public bool DocumentsOnly => Blobs.Count==0 || !options.Accepts(Blobs.Keys.First());
-    public Revision[] History { get; } = git.History(sha);
+    public Revision[] History { get; }
+    public IndexPreview(GitSource git,Options options,string sha,UnityGraph? unity,CodeIndex? basis=null)
+    {
+        this.git=git;
+        this.options=options;
+        this.unity=unity;
+        Sha=sha;
+        if(basis==null) Blobs=git.IndexBlobs(sha,options);
+        else
+        {
+            Blobs=git.ReviewTree(basis,sha,options,out var paths);
+            ChangedPaths=paths;
+            BaseSha=basis.Sha;
+        }
+        History=git.History(sha);
+    }
     private readonly ConcurrentDictionary<string,SourceFile> scanned = new();
     public bool Scanned(string path) => scanned.ContainsKey(path);
     public void Complete(SourceFile file) => scanned.TryAdd(file.Path,file);

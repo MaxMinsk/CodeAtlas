@@ -1,6 +1,54 @@
+export function indexLabel(item){
+  if(!item)return ''
+  switch(item.state){
+    case 'preparing':return 'Preparing'
+    case 'queued':return item.position?'Queued · '+item.position:'Queued'
+    case 'indexing':return 'Indexing '+Math.floor(item.progress)+'%'
+    case 'ready':return 'Indexed'
+    case 'failed':return 'Index failed'
+    default:return ''
+  }
+}
+
+// Share one speculative admission while moving between files of a review.
+// Explicit opens get their own order since they must survive closing the diff.
+export function reviewQueue(request,client=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')){
+  let order=0,interest,explicit
+  function release(){
+    const old=interest
+    if(!old)return
+    interest=null
+    old.controller.abort()
+    void request('revision/release',{id:old.id,client,order:old.order},{}).catch(()=>{})
+  }
+  async function prepare(params){
+    // The user may open code before the delayed speculative request starts.
+    // Do not let a later speculative POST supersede that explicit open.
+    if(explicit?.id===params.id)return explicit.task
+    if(!params.keepSource){
+      const open=explicit={id:params.id,task:request('revision',{...params,client,order:++order},{})}
+      try{return await open.task}
+      finally{if(explicit===open)explicit=null}
+    }
+    if(interest?.id===params.id)return interest.task
+    release()
+    const current=interest={id:params.id,order:++order,controller:new AbortController()}
+    try{
+      current.task=request('revision',{...params,client,order:current.order},{},current.controller.signal)
+      const result=await current.task
+      current.accepted=true
+      return result
+    }catch(error){
+      if(interest===current)interest=null
+      throw error
+    }
+  }
+  return {prepare,release,forget(id){if(interest?.id===id&&interest.accepted)release()}}
+}
+
 // The editor behind the review can be on a different commit. Never resolve a
 // token through its symbol cache: numeric IDs only belong to one snapshot.
-export function reviewNavigation({params,path,current,request,getStatus,jump,esc,icon,snippet}){
+export function reviewNavigation({params,path,current,request,getStatus,jump,esc,icon,snippet,queue,onMonitor}){
   const sha=params.id
   const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
   const check=()=>{
@@ -9,7 +57,9 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
   async function prepare(report){
     while(current()){
       try{
-        await request('revision',{...params,keepSource:true},{})
+        const admission={...params,keepSource:true}
+        if(queue)await queue.prepare(admission)
+        else await request('revision',admission,{})
         return
       }catch(error){
         if(error.status!==409||!error.retryable)throw error
@@ -33,22 +83,26 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
         if(error.status!==410)throw error
       }
       check()
-      if((!state||state.stats.error)&&!retried&&sha!==base.sha){
+      if(state&&state.stats.serverId!==base.stats.serverId)throw Error('Server restarted. Refresh the review.')
+      if(state?.stats.monitor)onMonitor?.(state.stats.monitor)
+      if((!state?.ready||state.stats.error)&&!retried&&sha!==base.sha){
         retried=true
-        await pause(250)
+        if(!state||state.stats.error)queue?.forget(sha)
+        if(!state)await pause(180)
         check()
+        report('Preparing navigation…')
         await prepare(report)
         continue
       }
       if(!state)throw Error('The revision was evicted. Reopen this file to refresh.')
-      if(state.stats.serverId!==base.stats.serverId)throw Error('Server restarted. Refresh the review.')
       if(state.stats.error)throw Error(state.stats.error)
       if(state.ready){
         if(state.sha!==sha)throw Error('The snapshot changed. Refresh this review.')
         break
       }
-      report(state.stats.busy?'Indexing '+Math.floor(state.stats.overall)+'%':'Waiting for index…')
-      await pause(850)
+      const item=state.stats.monitor?.items?.find(s=>s.sha===sha)
+      report(indexLabel(item)||(state.stats.busy?'Indexing '+Math.floor(state.stats.overall)+'%':'Waiting for index…'))
+      await pause(450)
     }
     const data=await request('file',{path,sha,blame:false})
     check()

@@ -1,7 +1,8 @@
 import {renderDiff} from './diff.js'
 import {createDiffPreferences} from './diff-preferences.js'
 import {avatar} from './avatars.js'
-import {reviewNavigation} from './review-navigation.js'
+import {reviewNavigation,reviewQueue,indexLabel} from './review-navigation.js'
+import {reviewCache,mergeReview} from './review-cache.js'
 
 const draftPrefix='atlas.reviewDraft.'
 // CodeAtlas issues a new provider ID even when switching back to the same verified login.
@@ -117,6 +118,32 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   let commitAuthor="",commitQuery="",fileQuery=""
   let viewed=new Set(),anchor,diffView,commentFiles=new Map(),refreshing,blockedAccount
   let draftScope,resume
+  const cache=reviewCache(()=>getStatus().stats.serverId)
+  const revisions=reviewQueue(request)
+  let listRead,detailRead,fileRead,opening,checking,stale,latestMonitor
+  function leaveFile(){
+    if(opening&&find('.rv-notice'))find('.rv-notice').hidden=true
+    fileRead?.abort()
+    fileRead=new AbortController()
+    opening=null
+  }
+  function leaveDetail(){
+    const live=find('.rv-live')
+    if(live&&checking){live.classList.remove('rv-checking');live.textContent=''}
+    if(details&&selected){
+      const entry=cache.peek(selected)
+      if(entry?.data===details){
+        entry.path=details.files[focused]?.path
+        entry.scroll=find('.rd-scroll')?.scrollTop
+      }
+    }
+    leaveFile()
+    revisions.release()
+    detailRead?.abort()
+    detailRead=new AbortController()
+    checking=stale=refreshing=null
+    detailId++;fileId++
+  }
   function notesKey(){return 'atlas.demoNotes.'+rowKey(selected)+'.'+details.headSha}
   function demoNotes(){
     try{
@@ -149,10 +176,13 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   const staleMessage='The indexed revision changed. Return to code to load the new version.'
   function outdated(){
     obsolete=true
+    cache.clear()
+    revisions.release()
     const notice=find('.rv-notice')
     if(notice){notice.hidden=false;notice.textContent=staleMessage}
   }
   function accountChanged(data){
+    cache.clear()
     blockedAccount=data
     find('.rd-drafts')?.close()
     markDrafts()
@@ -180,7 +210,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(drafts.length)resume={number:selected.number,repo:selected.repo,source:selected.source,
         preferred:latest?.path||details.files[focused]?.path,anchor:latest?{...latest.target,head:latest.head}:anchor}
     }
-    generation++;detailId++;fileId++
+    generation++;listRead?.abort();leaveDetail()
     clearInterval(refreshTimer);clearTimeout(timer)
     root.close()
     root.replaceChildren()
@@ -190,15 +220,17 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   window.addEventListener('beforeunload',event=>{
     if(dirty()){event.preventDefault();event.returnValue=''}
   })
+  window.addEventListener('pagehide',()=>revisions.release())
   root.addEventListener('cancel',e=>{e.preventDefault();close()})
-  async function request(route,params={},body){
+  async function request(route,params={},body,signal){
     const s=getStatus()
     const url='/api/'+route+'?'+new URLSearchParams({sha:s.sha,...params})
-    const response=await fetch(url,{cache:'no-store',...(body?{
+    const response=await fetch(url,{cache:'no-store',signal,keepalive:route==='revision/release',...(body?{
       method:'POST',headers:{'Content-Type':'application/json','X-CodeAtlas-Session':s.stats.serverId},
       body:JSON.stringify(body)
     }:{})})
     const data=await response.json().catch(()=>null)
+    signal?.throwIfAborted()
     if(!response.ok)throw Object.assign(Error(data?.error||'Unable to load review ('+response.status+')'),
       {status:response.status,retryable:data?.retryable===true})
     return data
@@ -228,7 +260,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   async function browse(line,hit){
     const id=localRevision()
-    if(!id||!proceed())return
+    if(!id||obsolete||opening||!proceed())return
     const seq=fileId
     const target=details.files[focused]
     const path=hit?.file||(!target?.binary&&target?.status!=='removed'?target?.path:null)
@@ -238,11 +270,23 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       return
     }
     const notice=find('.rv-notice')
+    opening=id
     notice.hidden=false
     notice.textContent='Preparing '+short(id)+'…'
     try{
-      await request('revision',revisionParams(id,selected),{})
-      if(seq!==fileId||!proceed())return
+      for(;;){
+        try{
+          const result=await revisions.prepare(revisionParams(id,selected))
+          if(result.sha!==id)throw Error('The revision changed. Refresh the review.')
+          break
+        }catch(error){
+          if(error.status!==409||!error.retryable)throw error
+          notice.textContent='Waiting for an index slot · opening automatically…'
+          await new Promise(done=>setTimeout(done,1500))
+          if(seq!==fileId||obsolete)return
+        }
+      }
+      if(seq!==fileId||obsolete||!proceed())return
       const url=new URL('/',location.origin)
       url.searchParams.set('revision',id)
       url.searchParams.set('back',location.hash.slice(1))
@@ -250,7 +294,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       location.assign(url)
     }catch(error){
       if(seq===fileId)notice.textContent=error.message
-    }
+    }finally{if(seq===fileId)opening=null}
   }
   function shell(){
     root.classList.remove('rv-chosen')
@@ -331,20 +375,25 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         icon('git-commit-horizontal')+'<code>'+esc(row.sha)+'</code>'
       return '<button class="rv-row '+(selectedRow(row)?'rv-current':'')+'" data-row="'+i+'" title="'+esc(title)+'">'+
         '<div>'+line+'<time>'+date(row.date)+'</time></div><strong>'+esc(title||'(no subject)')+'</strong>'+
-        '<small class="clip">'+avatar(row.author,row.avatarId)+esc(row.author||'Unknown author')+'</small></button>'
+        '<small><span class="clip">'+avatar(row.author,row.avatarId)+esc(row.author||'Unknown author')+'</span>'+
+        '<span class="rv-index" hidden></span></small></button>'
     }).join('')
     current.scrollTop=top
+    updateBadges()
   }
   function clearDetail(message='Select a review to see its changes.'){
+    leaveDetail()
     selected=details=null;focused=-1
     diffView=null
-    detailId++;fileId++
     history.replaceState(null,'',location.pathname+location.search+lastHash)
     find('.rv-work').innerHTML=note(message)
     root.classList.remove('rv-chosen')
   }
   async function load({append=false,refresh=false,initial,quiet=false}={}){
     const serial=++generation
+    listRead?.abort()
+    listRead=new AbortController()
+    const signal=listRead.signal
     loadingList=true
     const queue=find('.rv-list'),footer=find('.rv-footer'),notice=find('.rv-notice')
     if(!append&&!quiet){
@@ -357,7 +406,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     let more=false,source='',total=0,warnings=[]
     try{
       if(view==='commits'){
-        const data=await request('history',{offset:rows.length,q:commitQuery,author:commitAuthor,...(path?{path}:{})})
+        const data=await request('history',{offset:rows.length,q:commitQuery,author:commitAuthor,...(path?{path}:{})},null,signal)
         if(serial!==generation)return
         rows.push(...data)
         for(const row of data)commitAuthors.add(row.author)
@@ -369,7 +418,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           queue.innerHTML=note(config.offline?'GitHub is disabled by --offline.':'No GitHub origin. Start CodeAtlas with --review-repo owner/name to add a repository.')
           return
         }
-        const results=await Promise.allSettled(repos.map(name=>request('pulls',{repo:name,state,q:query,author,page,refresh})))
+        const results=await Promise.allSettled(repos.map(name=>request('pulls',{repo:name,state,q:query,author,page,refresh},null,signal)))
         if(serial!==generation)return
         const pageRows=[]
         for(const [idx,res] of results.entries()){
@@ -385,7 +434,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           if(!source||via==='git')source=via
           if(auth==='anonymous')warnings.push('Public GitHub access'+(repository===config.origin?' · '+githubSetup:' · '+repository))
           for(const person of batch.authors)authors.add(person)
-          pageRows.push(...batch.items.map(r=>({...r,repo:repository,source:via})))
+          pageRows.push(...batch.items.map(r=>({...r,repo:repository,source:via,accountId:res.value.accountId})))
           more||=batch.more
           total+=batch.total
         }
@@ -433,15 +482,18 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   async function choose(row,requested,loaded){
     if(!row||!proceed())return
-    const id=++detailId
-    fileId++;selected=row;details=null;focused=-1;anchor=null;diffView=null
+    leaveDetail()
+    const id=detailId
+    selected=row;details=null;focused=-1;anchor=null;diffView=null
     root.classList.add('rv-chosen')
     const work=find('.rv-work')
     if(!obsolete)find('.rv-notice').hidden=true
-    work.innerHTML=loading('Reading changes…')+control('back','Back to list')
+    const cached=loaded?null:cache.get(row)
+    if(!cached)work.innerHTML=loading('Reading changes…')+control('back','Back to list')
     listHighlight()
     try{
-      const data=loaded||(row.number?await request('pull',{repo:row.repo,number:row.number,source:row.source}):await request('commit',{id:row.sha}))
+      const data=loaded||cached?.data||(row.number?await request('pull',{repo:row.repo,number:row.number,source:row.source},null,detailRead.signal)
+        :await request('commit',{id:row.sha},null,detailRead.signal))
       if(id!==detailId)return
       details=data
       if(row.source==='demo')data.comments=demoNotes()
@@ -450,8 +502,12 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       fileQuery=''
       const viewedReset=readViewed()
       if(!row.number)selected={...row,sha:data.sha}
-      else selected={...row,...data.pull}
+      else selected={...row,...data.pull,accountId:data.accountId}
+      if(!cached)cache.save(selected,data)
+      const restore=cached&&cached.path&&!preferred&&!requested
+      if(restore)preferred=cached.path
       listHighlight()
+      updateBadges()
       const p=data.pull
       const [title,...rest]=p?[p.title]:data.message.split('\n')
       const description=(p?data.body:rest.join('\n')).trim()
@@ -519,6 +575,12 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       else{
         find('.rv-diff').innerHTML=note(data.truncated?description||'Files unavailable.':'No files changed.')
         setLink()
+      }
+      if(id===detailId&&cached){
+        const scroller=find('.rd-scroll')
+        if(restore&&scroller&&cached.scroll)scroller.scrollTop=cached.scroll
+        checking=data
+        void refreshPull(true,true)
       }
     }catch(error){if(id===detailId)work.innerHTML=note(error.message)+control('back','Back to list')+control('retry','Retry')}
   }
@@ -700,6 +762,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       find('#rv-findfile').value=fileQuery=''
       renderFiles()
     }
+    leaveFile()
+    const signal=fileRead.signal
     const seq=++fileId
     const row=selected, data=details
     const dest=find('.rv-diff')
@@ -717,7 +781,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const path=file.path
       if(!file.patch&&!file.binary&&row.source!=='github'){
         file=await request(row.number?'pull/file':'commit/file',row.number?
-          {repo:row.repo,number:row.number,head:data.headSha,path}:{id:data.sha,path})
+          {repo:row.repo,number:row.number,head:data.headSha,path}:{id:data.sha,path},null,signal)
         if(seq!==fileId)return
         data.files[i]=file
       }
@@ -728,7 +792,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const onOpen=canOpen?line=>browse(line):null
       const current=()=>active()&&!obsolete&&seq===fileId&&dest.isConnected
       const navigation=canOpen&&csharp&&file.patch&&!getStatus().stats.textOnly
-        ?reviewNavigation({params:revisionParams(revision,row),path,current,request,getStatus,
+        ?reviewNavigation({params:revisionParams(revision,row),path,current,getStatus,
+            request:(route,params,body)=>request(route,params,body,signal),queue:revisions,onMonitor:monitor,
             jump:hit=>browse(null,hit),esc,icon,snippet}):null
       const submitComment=async (input,reply=false)=>{
         let c
@@ -738,6 +803,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           catch{throw Error('This tab could not store demo comments. Check browser storage.')}
         }else{
           if(blockedAccount===data)throw Error('The GitHub account changed. Refresh this review before publishing comments.')
+          if(checking===data)throw Error('Checking the latest revision. Try posting again in a moment.')
+          if(stale===data||!current())throw Error('Refresh this review before publishing comments.')
           c=await request(reply?'pull/reply':'pull/comment',{repo:row.repo,number:row.number},
             {...input,head:data.headSha,accountId:data.accountId})
         }
@@ -826,18 +893,23 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       await load({initial})
     }catch(error){if(serial===generation)find('.rv-work').innerHTML=note(error.message)}
   }
-  async function refreshPull(background=false){
+  async function refreshPull(background=false,preview=false){
     const row=selected,data=details
     if(refreshing===data||obsolete)return
     refreshing=data
+    const id=detailId
     const initialComments=new Set(data.comments||[])
     const notice=find('.rv-notice'),live=find('.rv-live')
-    const current=()=>details===data&&active()&&!obsolete
-    live.textContent='Refreshing comments…'
+    const current=()=>id===detailId&&details===data&&active()&&!obsolete
+    live.textContent=preview?'Cached · Checking GitHub…':'Refreshing comments…'
+    live.classList.toggle('rv-checking',preview)
     try{
-      const fresh=await request('pull',{repo:row.repo,number:row.number,source:row.source})
+      const params={repo:row.repo,number:row.number,source:row.source}
+      if(background&&data.diffKey)params.knownDiff=data.diffKey
+      const fresh=mergeReview(await request('pull',params,null,detailRead.signal),data)
       if(!current())return
       const sameAccount=fresh.accountId===data.accountId
+      if(!sameAccount)cache.clear()
       if(!sameAccount&&dirty()){
         accountChanged(data)
         live.textContent='GitHub account changed'
@@ -851,8 +923,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         fresh.readOnlyReason===data.readOnlyReason&&fresh.reviewer===data.reviewer&&
         fresh.pull.title===data.pull.title&&fresh.pull.state===data.pull.state&&fresh.pull.draft===data.pull.draft&&
         fresh.body===data.body&&fresh.base===data.base&&fresh.head===data.head&&
-        fresh.files.length===data.files.length&&fresh.files.every((file,index)=>
-          ['path','previousPath','status','patch','truncated','binary'].every(key=>file[key]===data.files[index][key]))
+        fresh.truncated===data.truncated&&(fresh.files===data.files||fresh.files.length===data.files.length&&fresh.files.every((file,index)=>
+          ['path','previousPath','status','patch','truncated','binary'].every(key=>file[key]===data.files[index][key])))
       const comments=fresh.comments||[]
       const ids=new Set(comments.map(comment=>comment.id))
       for(const comment of data.comments||[]){
@@ -863,7 +935,9 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       }
       fresh.comments=comments
       if(!sameDiff){
-        if(background||dirty()){
+        cache.remove(row)
+        stale=data
+        if(dirty()||(background&&!preview&&sameAccount)){
           notice.hidden=false
           notice.textContent=dirty()?'This PR changed. Keep or discard your draft before refreshing the review.':
             'This PR changed. Refresh to load the latest revision.'
@@ -871,10 +945,16 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           return
         }
         preferred=data.files[focused]?.path||''
+        live.textContent='Review updated'
         await choose(row,anchor,fresh)
       }else{
+        if(stale===data)notice.hidden=true
+        stale=null
         data.comments=comments
+        data.pull=fresh.pull
+        data.diffKey=fresh.diffKey
         selected={...row,...fresh.pull}
+        cache.save(selected,data)
         renderFiles()
         diffView?.updateComments(commentsForFile(focused))
         live.textContent='Comments refreshed'
@@ -882,11 +962,19 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(!background&&active())void load({quiet:true,refresh:true})
     }catch(error){
       if(!current())return
+      if(preview||error.status===409){
+        cache.remove(row)
+        stale=data
+      }
       live.textContent='Refresh failed'
       notice.hidden=false
-      notice.textContent=error.message
+      notice.textContent=(preview?'Showing a cached diff. Refresh before posting. ':'')+error.message
     }finally{
-      if(refreshing===data)refreshing=null
+      if(id===detailId){
+        live.classList.remove('rv-checking')
+        if(refreshing===data)refreshing=null
+        if(checking===data)checking=null
+      }
     }
   }
   async function fromLink(hash){
@@ -919,6 +1007,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(action==='account'&&canChooseAccount(selected)&&!obsolete){
       const data=details
       return chooseReviewAccount(selected.number,()=>{
+        cache.clear()
         if(!active()||obsolete||details!==data)return
         if(!proceed())return accountChanged(data)
         // Re-resolve Git refs through GitHub and check the PR for the new reviewer.
@@ -977,14 +1066,40 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       void showFile(focused+(event.code==='KeyJ'?1:-1))
     }
   })
+  function updateBadges(){
+    const stats=latestMonitor||getStatus().stats.monitor
+    if(!stats?.items)return
+    const items=new Map(stats.items.map(item=>[item.sha,item]))
+    const byNumber=new Map(stats.items.filter(item=>item.number).map(item=>[item.number,item]))
+    for(const button of many('[data-row]')){
+      const row=rows[button.dataset.row]
+      if(!row||row.number&&row.repo!==config.origin)continue
+      const sha=selectedRow(row)?localRevision():row.headSha||row.sha||cache.peek(row)?.data.headSha
+      const badge=button.querySelector('.rv-index')
+      const item=sha?items.get(sha):byNumber.get(row.number)
+      const label=sha?indexLabel(item):item?.state==='ready'?'Recent index':indexLabel(item)
+      if(badge.textContent!==label){
+        badge.textContent=label
+        badge.hidden=!label
+        badge.dataset.state=item?.state||''
+      }
+      badge.title=label?(sha?'Code navigation · ':'Last known revision · ')+short(item.sha):''
+    }
+  }
   function monitor(stats){
+    latestMonitor=stats
     const live=find('.rv-live')
-    if(!live||view!=='pulls'||!stats)return
+    if(!live||!stats)return
+    updateBadges()
+    if(view!=='pulls'||refreshing)return
     live.title=''
-    if(stats.building)live.textContent='Indexing '+short(stats.target)+' · '+stats.progress+'%'
+    const item=stats.items?.find(i=>i.sha===localRevision())
+    if(item)live.textContent=indexLabel(item)+' · '+short(item.sha)
+    else if(stats.building)live.textContent='Indexing '+short(stats.target)+' · '+stats.progress+'%'
     else if(stats.error||stats.failed){live.textContent='Monitor issue';live.title=stats.error||stats.failed}
     else if(stats.interval&&stats.checked)live.textContent=(stats.source==='git'?'Git refs · ':'Origin · ')+stats.open+(stats.open>=100?'+':'')+' open · '+stats.interval+'s'
     else if(stats.ready&&stats.target===details?.headSha)live.textContent=short(stats.target)+' indexed'
+    else live.textContent=''
   }
   return {open,active,outdated,fromLink,monitor}
 }

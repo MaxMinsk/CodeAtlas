@@ -143,6 +143,7 @@ sealed partial class CodeIndex
         var delta=parent==null ? null : ReviewDelta.Read(r,parent);
         var index = new CodeIndex(sha)
         {
+            overlay=delta?.Graph,
             Indexed=new DateTimeOffset(r.ReadInt64(),TimeSpan.Zero),
             Seconds=r.ReadDouble(), Skipped=r.ReadInt32(), Errors=r.ReadInt32(),
             References=r.ReadInt64(),

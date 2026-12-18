@@ -26,26 +26,72 @@ sealed class UnityReferences
     public bool IsPack => beeProject == null && !IsEditor;
     public bool IsEditor { get; }
     private readonly HashSet<string> missing = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> missingPaths = new(StringComparer.Ordinal);
+    private readonly Dictionary<string,FileStamp> inputs = new(StringComparer.Ordinal);
+    private readonly HashSet<string> responses = new(StringComparer.Ordinal);
+    private readonly record struct FileStamp(long Length,DateTime Modified,DateTime Created)
+    {
+        public static FileStamp Of(FileInfo f) => new(f.Length,f.LastWriteTimeUtc,f.CreationTimeUtc);
+    }
     private readonly Dictionary<string,string> dllNames = [];
     private int matchingFiles,editorFiles,referenceRows,attemptedDags;
     private readonly string? editorDagKind;
-    public UnityHealth Describe(UnityHealth probe)
+    private sealed record LibraryStats(int Count,bool Editor,bool FallbackCore,HashSet<string> CoreProfiles);
+    private LibraryStats? summary;
+    private LibraryStats Summary => summary ??= CountLibraries();
+    private LibraryStats CountLibraries()
     {
         string Name(string path)=>dllNames.GetValueOrDefault(path) ?? Path.GetFileNameWithoutExtension(path);
         bool Core(string path)=>Name(path)=="UnityEngine.CoreModule";
         var libraries=profiles.Values.Append(fallback).SelectMany(p=>p.Libraries).Distinct().ToArray();
+        return new(libraries.Length,libraries.Any(p=>Name(p) is "UnityEditor.CoreModule" or "UnityEditor"),
+            fallback.Libraries.Any(Core),profiles.Where(p=>p.Value.Libraries.Any(Core)).Select(p=>p.Key).ToHashSet(StringComparer.Ordinal));
+    }
+    public UnityHealth Describe(UnityHealth probe)
+    {
         return probe with {
             Source=IsPack?"pack":IsEditor?"editor":"bee",MatchedProfiles=profiles.Count,EditorDagKind=editorDagKind,
+            MatchingResponseFiles=matchingFiles,WithEditorDefine=editorFiles,ReferenceRows=referenceRows,AttemptedDags=attemptedDags,
             MissingDlls=Math.Max(probe.MissingDlls,missing.Count),MissingEngineDlls=missing.Count(n=>n.StartsWith("UnityEngine.",StringComparison.OrdinalIgnoreCase)),
-            PackageDlls=packages.Count,MetadataDlls=libraries.Length,
-            CoreModule=libraries.Any(Core),EditorModule=libraries.Any(p=>Name(p) is "UnityEditor.CoreModule" or "UnityEditor"),
-            ProfilesWithCore=profiles.Values.Count(p=>p.Libraries.Any(Core))
+            PackageDlls=packages.Count,MetadataDlls=Summary.Count,
+            CoreModule=Summary.FallbackCore || Summary.CoreProfiles.Count>0,EditorModule=Summary.Editor,
+            ProfilesWithCore=Summary.CoreProfiles.Count
         };
     }
     public string Key { get; }
+    public void ReportMissing(List<string> warnings)
+    {
+        foreach (var dll in missing) warnings.Add("Missing Editor reference: "+dll);
+    }
+
+    // A cached profile is only used for reviews of the same asmdef set. Keep
+    // integrity checks for portable packs and reselect the active Bee DAG on
+    // every snapshot, including when Unity has recently imported another DAG.
+    public bool CanReuse(string project,FileInfo[] firstResponses)
+    {
+        if (beeProject!=project || attemptedDags!=1 || Path.Exists(Path.Combine(project,ManifestName))
+            || UnityHealth.Modules(project)!=null) return false;
+        try
+        {
+            int count=0;
+            foreach (var f in firstResponses)
+            {
+                if (!sourceAssemblies.Contains(Path.GetFileNameWithoutExtension(f.Name))) continue;
+                if (!responses.Contains(f.FullName) || inputs[f.FullName]!=FileStamp.Of(f)) return false;
+                count++;
+            }
+            if (count!=responses.Count || missingPaths.Any(File.Exists)) return false;
+            foreach (var (path,stamp) in inputs)
+                if (!responses.Contains(path) && stamp!=FileStamp.Of(new FileInfo(path))) return false;
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
     public bool Has(string name) => profiles.ContainsKey(name);
-    public bool HasCore(string name) => For(name).Libraries.Any(path=>
-        (dllNames.GetValueOrDefault(path) ?? Path.GetFileNameWithoutExtension(path))=="UnityEngine.CoreModule");
+    public bool HasCore(string name) => Has(name)?Summary.CoreProfiles.Contains(name):Summary.FallbackCore;
     private Settings For(string name) => profiles.GetValueOrDefault(name,fallback);
     public IEnumerable<string> Defines(string name) => For(name).Defines;
     public IEnumerable<string> Libraries(string name, HashSet<string> external)
@@ -103,9 +149,12 @@ sealed class UnityReferences
             files.Clear();
             packages.Clear();
             missing.Clear();
+            inputs.Clear();
+            responses.Clear();
+            missingPaths.Clear();
         }
         if (profiles.Count==0) throw new InvalidDataException("No matching Editor assemblies. Recompile the matching project in Unity or select a reference pack.");
-        foreach (var dll in missing) warnings.Add("Missing Editor reference: "+dll);
+        ReportMissing(warnings);
         // A new asmdef in a PR may not have a response file in the local import yet.
         var sample = profiles.Values.MaxBy(p=>p.Libraries.Length)!;
         fallback = new Settings(sample.Defines,sample.Libraries,[]);
@@ -114,6 +163,20 @@ sealed class UnityReferences
 
     private void ReadDag(DirectoryInfo dag,string project,HashSet<string> names,SortedSet<string> files)
     {
+        // Thousands of response files may reference the same DLL.
+        bool Available(string path)
+        {
+            if (inputs.ContainsKey(path)) return true;
+            if (missingPaths.Contains(path)) return false;
+            var file=new FileInfo(path);
+            if (!file.Exists)
+            {
+                missingPaths.Add(path);
+                return false;
+            }
+            inputs[path]=FileStamp.Of(file);
+            return true;
+        }
         foreach (var rsp in UnityHealth.Responses(dag).OrderBy(f=>f.Name,StringComparer.Ordinal))
         {
             string name = Path.GetFileNameWithoutExtension(rsp.Name);
@@ -123,6 +186,8 @@ sealed class UnityReferences
             var libs = new List<string>();
             var refs = new List<string>();
             files.Add(rsp.FullName);
+            responses.Add(rsp.FullName);
+            inputs[rsp.FullName]=FileStamp.Of(rsp);
             foreach (string line in File.ReadLines(rsp.FullName))
             {
                 var row=line.Trim();
@@ -145,7 +210,7 @@ sealed class UnityReferences
                 {
                     string target = dll[..^8];
                     if (sourceAssemblies.Contains(target)) continue;
-                    if (File.Exists(path))
+                    if (Available(path))
                     {
                         packages[target] = path;
                         refs.Add(target);
@@ -155,7 +220,7 @@ sealed class UnityReferences
                     continue;
                 }
                 if (sourceAssemblies.Contains(Path.GetFileNameWithoutExtension(dll))) continue;
-                if (!File.Exists(path)) { missing.Add(dll); continue; }
+                if (!Available(path)) { missing.Add(dll); continue; }
                 files.Add(path);
                 libs.Add(path);
             }

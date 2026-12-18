@@ -50,7 +50,10 @@ sealed class SnapshotStore
         }));
         this.parent=parent;
         reviewDeltas=parent!=null?Path.Combine(root,"review-deltas"):null;
-        folder=Path.Combine(reviewDeltas ?? Path.Combine(root,"snapshots"),key);
+        // Overlay encoding is versioned independently. The analysis profile
+        // must stay identical to the primary and its existing disk snapshots.
+        folder=reviewDeltas==null ? Path.Combine(root,"snapshots",key) :
+            Path.Combine(reviewDeltas,Digest(System.Text.Encoding.UTF8.GetBytes("overlay-v1/"+key)));
         extension=parent!=null?".delta":".atlas";
         path=Path.Combine(folder,sha+extension);
         Console.WriteLine($"Snapshot: {path}");

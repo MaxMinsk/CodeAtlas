@@ -110,22 +110,44 @@ internal sealed partial class GithubReviews
     public async Task<ReviewHead[]> OpenHeads(CancellationToken token)
     {
         var result=await Request(repositoryPath+"/pulls?state=open&sort=updated&direction=desc&per_page=100",token);
-        return result.Body.EnumerateArray().Select(p=>new ReviewHead(Number(p,"number"),Text(Child(p,"head"),"sha"),this))
+        string? login=selected?.Login;
+        if(string.IsNullOrEmpty(login) && AuthMode!="anonymous" && result.Body.GetArrayLength()>2)
+        {
+            try { login=await Identity(token); }
+            catch(ReviewException){ /* Leave the provider's recency order intact. */ }
+        }
+        int Priority(JsonElement pull)
+        {
+            if(string.IsNullOrEmpty(login))return 0;
+            var reviewers=Child(pull,"requested_reviewers");
+            if(reviewers.ValueKind==JsonValueKind.Array && reviewers.EnumerateArray().Any(user=>
+                Text(user,"login").Equals(login,StringComparison.OrdinalIgnoreCase)))return 2;
+            return Author(pull).Equals(login,StringComparison.OrdinalIgnoreCase)?1:0;
+        }
+        return result.Body.EnumerateArray().Select(p=>new ReviewHead(Number(p,"number"),Text(Child(p,"head"),"sha"),this,Priority(p)))
             .Where(h=>h.Number>0 && IsSha(h.Sha)).ToArray();
     }
 
-    public async Task<PullDetails> Details(int number, CancellationToken token)
+    public async Task<PullDetails> Details(int number, CancellationToken token,string? knownDiff=null)
     {
         string endpoint = PullPath(number);
         var pull = (await Request(endpoint, token)).Body;
-        var filesTask = ReadPages(endpoint + "/files", FilePageLimit, ParseFile, token);
+        // Only the patch pages are immutable for a verified pair of commits.
+        // The account, comments and permission to publish must always be refreshed.
+        string head = Text(Child(pull, "head"), "sha");
+        string basis = Text(Child(pull, "base"), "sha");
+        string? key=IsSha(head)&&IsSha(basis)?$"{AccountId}.{number}.{basis}.{head}":null;
+        bool reuse=key!=null && key==knownDiff;
+        var filesTask = reuse ? Task.FromResult((Items:Array.Empty<ReviewFile>(),Truncated:false))
+            : ReadPages(endpoint + "/files", FilePageLimit, ParseFile, token);
         var commentsTask = ReadPages(endpoint + "/comments", CommentPageLimit, ParseComment, token);
         await Task.WhenAll(filesTask, commentsTask);
         var files = await filesTask;
         var comments = await commentsTask;
-        string head = Text(Child(pull, "head"), "sha");
-        if (!IsSha(head) || await Revision(number,token)!=head)
+        var latest=(await Request(endpoint,token)).Body;
+        if (!IsSha(head) || Text(Child(latest,"head"),"sha")!=head || Text(Child(latest,"base"),"sha")!=basis)
             throw new ReviewException(409,"The PR changed while its files were loading. Reload the review.");
+        pull=latest;
         var item = ParsePull(pull);
         string? author=null,readOnlyReason=null;
         if(Flag(pull,"locked")) readOnlyReason="This pull request is locked on GitHub.";
@@ -138,11 +160,12 @@ internal sealed partial class GithubReviews
                 readOnlyReason="GitHub could not verify the review account.";
             }
         }
+        bool incomplete=files.Truncated || (!reuse && Number(pull,"changed_files")>files.Items.Length)
+            || files.Items.Any(file=>file.Truncated);
         return new PullDetails(item, Text(pull, "body"), Text(Child(pull, "base"), "ref"),
             Text(Child(pull, "head"), "ref"), head, files.Items, comments.Items,
-            files.Truncated || comments.Truncated || Number(pull, "changed_files") > files.Items.Length
-                || files.Items.Any(file => file.Truncated),
-            author!=null,AccountId,author,author==null?null:reviewer?.AvatarId,readOnlyReason);
+            incomplete || comments.Truncated, author!=null,AccountId,author,author==null?null:reviewer?.AvatarId,
+            readOnlyReason,incomplete?null:key,reuse);
     }
 
     public async Task<ReviewComment> Comment(int number, string head, string path, int line, string side, string body,

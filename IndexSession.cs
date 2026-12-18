@@ -10,6 +10,8 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
     public string Target => Volatile.Read(ref target);
     public string? Failure => Volatile.Read(ref failed);
     public bool Busy => elapsed.IsRunning;
+    public object? Timings { get; private set; }
+    public bool FetchedObjects { get; set; }
     public Stage ProgressStage => Volatile.Read(ref stage);
     private UnityHealth? unityHealth;
     public UnityHealth? UnityStatus => Volatile.Read(ref unityHealth);
@@ -38,6 +40,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         bool textOnly=options.TextOnly||documentsOnly;
         var stats = new {
             progress, overall=progress.Overall(textOnly), target=Volatile.Read(ref target), busy=elapsed.IsRunning,
+            timings=Timings,overlay=data?.IsOverlay,
             elapsed=Math.Round(elapsed.Elapsed.TotalSeconds,1), uptime,
             memory=SampleMemory(), peak=Volatile.Read(ref peak), managed=GC.GetTotalMemory(false)/1048576,
             serverId, repositoryKey=git.RepositoryKey, monitor, review, incremental=data?.Incremental, unityMode=options.Unity, unityPack=data?.Unity?.UsesPack, unity=data?.Unity?.Summary,
@@ -88,20 +91,44 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         Volatile.Write(ref stage,next);
     }
 
-    public void Publish(string sha, CodeIndex? baseline = null)
+    public void PreparePreview(CodeIndex? baseline,CancellationToken token)
     {
+        if(!review || Current!=null || Preview!=null) return;
+        token.ThrowIfCancellationRequested();
+        var preview=new IndexPreview(git,options,Target,null,baseline);
+        token.ThrowIfCancellationRequested();
+        Volatile.Write(ref browsing,preview);
+    }
+
+    public void Publish(string sha, CodeIndex? baseline = null, CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var reads=new GitSource.BlobReads();
+        long declarations=-1,references=-1;
+        void Report(Stage next)
+        {
+            token.ThrowIfCancellationRequested();
+            if(next.Number==1 && declarations<0)declarations=elapsed.ElapsedMilliseconds;
+            if(next.Number==2 && references<0)references=elapsed.ElapsedMilliseconds;
+            Progress(next);
+        }
         Volatile.Write(ref target,sha);
         Volatile.Write(ref diagnostics,new ErrorSummary());
         Volatile.Write(ref failed,null);
         elapsed.Restart();
+        Timings=null;
         Volatile.Write(ref disk,new CacheStatus(options.NoCache?"disabled":"checking"));
         Progress(new(-1,0,0,0,0,0,0));
         Console.WriteLine($"{git.Name} · {branch} · {sha[..7]}");
         Volatile.Write(ref unityHealth,null);
-        UnityGraph LoadGraph()=>new(git,sha,options,health=>Volatile.Write(ref unityHealth,health));
+        if(review) PreparePreview(baseline,token);
+        IndexPreview? preview = Preview;
+        string[]? changes=preview?.BaseSha==baseline?.Sha ? preview?.ChangedPaths : null;
+        UnityGraph LoadGraph()=>new(git,sha,options,health=>Volatile.Write(ref unityHealth,health),
+            review?baseline?.Unity:null,changes);
         var unity = options.Unity ? LoadGraph() : null;
-        IndexPreview? preview = null;
-        if (!options.Benchmark && !options.Demo && Volatile.Read(ref current)==null)
+        long graphMs=elapsed.ElapsedMilliseconds;
+        if (!review && !options.Benchmark && !options.Demo && Volatile.Read(ref current)==null)
         {
             preview=new IndexPreview(git,options,sha,unity);
             if (preview.Blobs.Count>0) Volatile.Write(ref browsing,preview);
@@ -109,6 +136,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         // Review artifacts always refer to the selected branch, never to another
         // PR. If it could not be cached, keep this review in memory only.
         var parent=review ? baseline : null;
+        long beforeCache=elapsed.ElapsedMilliseconds;
         SnapshotStore? store = null;
         CodeIndex? next = null;
         if (!options.NoCache && review && parent?.CacheIdentity==null)
@@ -127,6 +155,8 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
                 Volatile.Write(ref disk,new CacheStatus("miss",0,"Could not load snapshot. Rebuilding from Git."));
             }
         }
+        token.ThrowIfCancellationRequested();
+        long beforeBuild=elapsed.ElapsedMilliseconds,saveCacheMs=0;
         if (next == null)
         {
             if (unity != null)
@@ -140,21 +170,25 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
                         previous.Unity?.ProfileKey != unity.ProfileKey || (store==null && options.Libraries.Count>0))
                         previous = store?.Previous();
                     if (previous != null)
-                        next = CodeIndex.Update(git,sha,options,unity,previous,Progress,diagnostics,preview);
+                        next = CodeIndex.Update(git,sha,options,unity,previous,Report,diagnostics,preview,review);
                 }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
+                catch (Exception ex) when (ex is not (OutOfMemoryException or OperationCanceledException))
                 {
                     Console.Error.WriteLine("Incremental update failed, retrying full index: "+ex.Message);
+                    declarations=references=-1;
                     Volatile.Write(ref diagnostics,new ErrorSummary());
                 }
                 if (next==null && unity.ActiveNames.Length>0) unity=LoadGraph();
             }
-            next ??= CodeIndex.Build(git,sha,options,unity,Progress,diagnostics,preview);
+            token.ThrowIfCancellationRequested();
+            next ??= CodeIndex.Build(git,sha,options,unity,Report,diagnostics,preview);
+            token.ThrowIfCancellationRequested();
             if (unity!=null) next.Incremental ??= new("full",unity.ActiveNames.Length,0);
             if (store!=null && next.Incremental?.Mode=="unchanged")
                 Volatile.Write(ref disk,new CacheStatus("reused",BaseSha:parent?.Sha));
             else if (store != null)
             {
+                long saving=elapsed.ElapsedMilliseconds;
                 Progress(new(4,next.Files.Count,next.Files.Count,next.LineCount,next.Symbols.Count,next.Errors,next.Skipped,next.References));
                 try
                 {
@@ -165,6 +199,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
                     Console.Error.WriteLine("Cache write failed: "+ex.Message);
                     Volatile.Write(ref disk,new CacheStatus("unavailable",0,"Snapshot write failed. Serving from memory."));
                 }
+                saveCacheMs=elapsed.ElapsedMilliseconds-saving;
             }
         }
         else if (unity != null)
@@ -172,12 +207,22 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             unity.CountFiles(next.Files.Keys);
             next.Incremental=new("hit",0,unity.ActiveNames.Length,parent?.Sha);
         }
+        token.ThrowIfCancellationRequested();
+        next.Tree=preview?.Blobs ?? next.Tree;
         next.Preview = null;
         next.Profile = store?.Profile;
         next.Unity = unity;
+        if(!review && unity!=null && !options.Benchmark)next.PrepareReviews(unity);
         if (next.Incremental!=null) Console.WriteLine(next.Incremental);
         if (unity != null) Console.WriteLine($"Unity · {unity.Summary}");
         elapsed.Stop();
+        long finish=elapsed.ElapsedMilliseconds-saveCacheMs;
+        if(references<0)references=finish;
+        if(declarations<0)declarations=references;
+        Timings=new {graphMs,readCacheMs=beforeBuild-beforeCache,
+            prepareMs=beforeCache-graphMs+declarations-beforeBuild,
+            declarationsMs=references-declarations,referencesMs=finish-references,saveCacheMs,
+            reads.SourceFiles,reads.OtherObjects,localBytes=reads.Bytes,FetchedObjects};
         Console.WriteLine($"Disk cache: {disk.State} · {disk.Bytes} bytes · total {elapsed.Elapsed.TotalSeconds:F2}s");
         Console.WriteLine($"{next.Files.Count:N0} files · {next.LineCount:N0} lines · {next.Symbols.Count:N0} symbols · " +
             $"{next.References:N0} references · original build {next.Seconds}s · {next.Skipped} skipped · {next.Errors:N0} Roslyn errors");

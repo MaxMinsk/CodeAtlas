@@ -1,6 +1,7 @@
 import {projectMenu} from './projects.js'
 import {createFileFind} from './file-find.js'
 import {createReviews} from './reviews.js'
+import {indexLabel} from './review-navigation.js'
 const $ = s => document.querySelector(s)
 const $$ = s => [...document.querySelectorAll(s)]
 const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -1169,6 +1170,7 @@ function unityView(u){
   if(!u)return ''
   return '<div>'+btn('assemblies','Explore dependencies','layers',number(u.assemblies)+' assemblies · '+number(u.edges)+' internal references','detailsButton')+
     '<div>'+number(u.external)+' external dependencies · '+number(u.textOnly)+' files with text search only</div>'+
+    (u.cachedAssemblies!=null?'<div>Roslyn cache · '+number(u.cachedAssemblies)+' assemblies · '+number(u.cachedFiles)+' files reused</div>':'')+
     (u.fallbackAssemblies?'<div>'+number(u.fallbackAssemblies)+' assemblies using fallback settings</div>':'')+
     (u.warnings?'<div class="warn">'+number(u.warnings)+' assembly warnings · Open dependencies for details</div>':'')+'</div>'
 }
@@ -1180,13 +1182,20 @@ function unityHealthView(h){
     '<div>UnityEngine.CoreModule · '+(h.coreModule?'Available':'Missing from profile')+'</div>'+
     (h.advice?'<div class="warn">'+esc(h.advice)+'</div>':'')+'</div>'
 }
+function queueLabel(s){
+  if(!s.review||s.error||s.progress.number!==-1)return ''
+  const item=s.monitor?.items?.find(item=>item.sha===s.target)
+  if(item?.state==='preparing')return 'Preparing preview…'
+  return item?.state==='queued'?indexLabel(item):''
+}
 function statsPanel(compactView=false){
   const s=status.stats,p=s.progress,c=s.cache
-  const stages=s.textOnly?['Reading Git']:['Reading Git','Declarations','References']
+  const prep=p.number===0?esc(p.label):'Prepare files'
+  const stages=s.textOnly?[prep]:[prep,'Declarations','References']
   const steps=stages.map((name,i)=>`<span class="${i===p.number?'active':i<p.number?'done':''}">${i<p.number?'✓':i+1} ${name}</span>`).join('')
   const metric=(name,value)=>'<div><span>'+name+'</span><strong>'+value+'</strong></div>'
   const waiting=p.number===-1, loading=c.state==='hit'
-  const title=s.error?'Index failed':waiting||s.busy?esc(p.label)+'…':s.documentsOnly?'Document index ready':s.textOnly?'Text index ready':p.errors||p.skipped?'Partial index':'Index ready'
+  const title=s.error?'Index failed':waiting||s.busy?queueLabel(s)||esc(p.label)+'…':s.documentsOnly?'Document index ready':s.textOnly?'Text index ready':p.errors||p.skipped?'Partial index':'Index ready'
   const phase=p.number===3?'Indexed':p.label
   const ratio=p.total?Math.floor(p.done*1000/p.total)/10:0
   const detail=p.number===3?number(p.total)+' files':p.number===4?'Saving to disk':p.total?
@@ -1199,6 +1208,10 @@ function statsPanel(compactView=false){
     ${s.error?'<div class="warn">'+esc(s.error)+'</div>':''}
     ${p.errors||p.skipped?'<div class="warn">'+number(p.errors)+' Roslyn errors · '+number(p.skipped)+' skipped files. Navigation may be incomplete.</div>':''}`
   if(compactView)return '<div class="telemetry">'+summary+btn('status','Backend statistics','layers','Backend statistics','detailsButton')+'</div>'
+  const stagesMs={graphMs:'Unity graph',readCacheMs:'Read cache',prepareMs:'Preparation',
+    declarationsMs:'Declarations',referencesMs:'References',saveCacheMs:'Save cache'}
+  const timings=Object.entries(stagesMs).filter(([key])=>Number.isFinite(s.timings?.[key]))
+    .map(([key,label])=>metric(label,number(s.timings[key])+' ms')).join('')
   return `<div class="telemetry">${summary}
     <div class="meters">
       ${metric('Source lines',number(p.lines))}
@@ -1211,6 +1224,11 @@ function statsPanel(compactView=false){
       ${metric(c.baseSha?'Review delta':'Snapshot size',c.bytes?(c.bytes<1024?number(c.bytes)+' B':c.bytes<1048576?number(Math.ceil(c.bytes/1024))+' KiB':(c.bytes/1048576).toFixed(1)+' MiB'):'—')}
       ${metric('Original build',s.indexedSeconds==null?'—':duration(s.indexedSeconds))}
     </div>
+    ${timings?'<strong>Stage timings</strong><div class="meters">'+timings+'</div>':''}
+    ${s.timings?.sourceFiles!=null?'<div>Git objects · '+(s.timings.fetchedObjects?'Fetched PR head':'Available locally')+
+      ' · Read '+number(s.timings.sourceFiles)+' C# files and '+number(s.timings.otherObjects)+' other objects ('+
+      number(Math.ceil(s.timings.localBytes/1024))+' KiB local)</div>':''}
+    ${s.review&&s.overlay!=null?'<div>Review graph · '+(s.overlay?'Changes over the branch index':s.incremental?.mode==='unchanged'?'Shared branch index':'Full snapshot')+'</div>':''}
     ${c.baseSha?'<div>Review based on '+esc(c.baseSha.slice(0,8))+' · '+(c.state==='reused'?'no code changes':'shared branch index')+'</div>':''}
     ${c.warning?'<div class="warn">'+esc(c.warning)+'</div>':''}
     ${s.lastIndexed?'<div>Serving '+status.sha.slice(0,7)+' · '+number(s.indexedFiles)+' files · '+new Date(s.lastIndexed).toLocaleString()+'</div>':''}
@@ -1230,9 +1248,10 @@ function monitorView(m){
   const when=m.checked?new Date(m.checked).toLocaleTimeString():'Waiting for first check'
   const count=m.open==null?'':m.open+(m.open>=100?'+':'')+' open · '+esc(m.source)+' · '
   const poll=m.interval?'<div class="flexStats"><span>PR monitor · '+m.interval+'s</span><span>'+count+when+'</span></div>':''
-  const progress=m.target?'<div>Review · '+esc(m.target.slice(0,8))+' · '+(m.ready?'Indexed':m.building?number(m.progress)+'%':'Unavailable')+'</div>':''
+  const progress=m.items?.map(item=>'<div class="flexStats"><span>'+(item.number?'PR #'+number(item.number):'Revision')+' · '+esc(item.sha.slice(0,8))+
+    '</span><span>'+esc(indexLabel(item))+'</span></div>').join('')||''
   const pool=[m.retained==null?'':number(m.retained)+(m.capacity==null?'':' / '+number(m.capacity))+' retained',
-    m.active==null?'':number(m.active)+' active'].filter(Boolean).join(' · ')
+    m.queued?number(m.queued)+' queued':'',m.active==null?'':number(m.active)+' active'].filter(Boolean).join(' · ')
   return poll+progress+(pool?'<div class="flexStats"><span>Review indexes</span><span>'+pool+'</span></div>':'')
     +(m.error||m.failed?'<div class="warn">'+esc(m.error||m.failed)+'</div>':'')
 }
@@ -1248,8 +1267,9 @@ function showStats(){
   }
   $('#indexed').title='Backend statistics · '+s.memory+' MiB'
   $('#indexed').className=warning?'attention':status.preview?'previewStatus':s.busy?'pending':''
-  $('#indexed').innerHTML=icon(s.busy?'refresh-cw':warning?'circle-dot':'circle-check')+
-    (s.error?'Index failed':status.preview||s.busy||p.number<0?esc(p.label)+(p.number<0?'…':' '+number(s.overall)+'%'):s.cache.warning?'Cache issue':s.autoFetchError?'Fetch failed':warning?'Partial index':s.documentsOnly?'Documents':s.textOnly?'Text only':'Indexed')
+  const pending=queueLabel(s)
+  $('#indexed').innerHTML=icon(s.busy||pending?'refresh-cw':warning?'circle-dot':'circle-check')+
+    (s.error?'Index failed':pending?pending:status.preview||s.busy||p.number<0?esc(p.label)+(p.number<0?'…':' '+number(s.overall)+'%'):s.cache.warning?'Cache issue':s.autoFetchError?'Fetch failed':warning?'Partial index':s.documentsOnly?'Documents':s.textOnly?'Text only':'Indexed')
   $('#sha').innerHTML=icon('git-commit-horizontal')+(status.sha||s.target).slice(0,7)
   for(const button of $$('nav [data-action="graph"],nav [data-action="find"]'))button.disabled=!semanticReady()
   if(!$('#startup').hidden){

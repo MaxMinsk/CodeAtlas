@@ -71,8 +71,10 @@ sealed record UnityHealth(string Source, string? EditorVersion, int Projects, in
             .OrderByDescending(d=>d.LastWriteTimeUtc).ThenBy(d=>d.Name,StringComparer.Ordinal).ToArray() : [];
     }
 
-    public static UnityHealth Probe(Dictionary<string,string?> projects,string? selected,out string? singleProject)
+    public static UnityHealth Probe(Dictionary<string,string?> projects,string? selected,out string? singleProject,
+        out FileInfo[] firstResponses)
     {
+        firstResponses=[];
         string? version=projects.Values.Distinct().Count()==1 ? projects.Values.First() : null;
         int bee=0, dags=0, files=0;
         var imported=new List<string>();
@@ -86,7 +88,14 @@ sealed record UnityHealth(string Source, string? EditorVersion, int Projects, in
                 foreach (var dag in candidates)
                 {
                     dags++;
-                    files+=Responses(dag).Count();
+                    // The first DAG is the only one eligible for fast reuse.
+                    // Hand the same directory snapshot to the freshness check.
+                    if (dags==1)
+                    {
+                        firstResponses=Responses(dag).ToArray();
+                        files+=firstResponses.Length;
+                    }
+                    else files+=Responses(dag).Count();
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }

@@ -8,6 +8,17 @@ record Revision(string Sha, string Author, string Date, string Message);
 
 sealed class GitSource(string directory)
 {
+    // Count decoded Git objects separately for each indexing job. The byte
+    // count is local uncompressed payload, never an estimate of network use.
+    private static readonly AsyncLocal<BlobReads?> reading=new();
+    public sealed class BlobReads : IDisposable
+    {
+        private readonly BlobReads? before=reading.Value;
+        public int SourceFiles,OtherObjects;
+        public long Bytes;
+        public BlobReads()=>reading.Value=this;
+        public void Dispose()=>reading.Value=before;
+    }
     public string? ReviewObjectsPath { get; set; }
     public CancellationToken DesktopStop { private get; set; }
     public string Name => new DirectoryInfo(directory).Name;
@@ -152,21 +163,30 @@ sealed class GitSource(string directory)
     // Read immutable objects through a single process, independent of the checkout.
     public IEnumerable<(string Path,string? Code)> ReadBlobs(Dictionary<string,string> entries, int maxKiB, bool strictText=false)
     {
+        if(entries.Count==0)yield break;
         var info = StartInfo();
         info.StandardInputEncoding = new UTF8Encoding(false);
         info.ArgumentList.Add("cat-file");
         info.ArgumentList.Add("--batch");
+        info.ArgumentList.Add("--buffer");
         using var proc = Process.Start(info)!;
         using var closing = StopWithDesktop(proc);
         var errors = proc.StandardError.ReadToEndAsync();
+        // Pump both pipes concurrently. Writing and flushing an oid per response
+        // costs a process round trip per source on a large checkout.
+        var writer=Task.Run(async ()=>
+        {
+            using var stream=proc.StandardInput;
+            stream.NewLine="\n";
+            stream.AutoFlush=false;
+            foreach(var oid in entries.Values) await stream.WriteLineAsync(oid.AsMemory());
+        });
         using var input = new BufferedStream(proc.StandardOutput.BaseStream,65536);
         byte[] header = new byte[128], discard = new byte[32768];
         try
         {
-            foreach (var (path,oid) in entries)
+            foreach (var path in entries.Keys)
             {
-                proc.StandardInput.Write(oid + "\n");
-                proc.StandardInput.Flush();
                 int n = 0;
                 while (true)
                 {
@@ -178,6 +198,12 @@ sealed class GitSource(string directory)
                 string[] fields = Encoding.ASCII.GetString(header,0,n).Split(' ');
                 if (fields.Length != 3 || fields[1] != "blob" || !long.TryParse(fields[2], out long size))
                     throw new IOException($"Missing Git object for {path}. Check that the clone contains its blobs.");
+                if(reading.Value is {} counts)
+                {
+                    if(path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase))counts.SourceFiles++;
+                    else counts.OtherObjects++;
+                    counts.Bytes+=size;
+                }
                 string? code = null;
                 if (size <= maxKiB * 1024L)
                 {
@@ -200,14 +226,58 @@ sealed class GitSource(string directory)
                 if (input.ReadByte() != '\n') throw new IOException("Invalid Git blob delimiter");
                 yield return (path,code);
             }
-            proc.StandardInput.Close();
+            writer.GetAwaiter().GetResult();
             proc.WaitForExit();
             if (proc.ExitCode != 0) throw new IOException(errors.Result);
         }
         finally
         {
             if (!proc.HasExited) proc.Kill();
+            try { writer.GetAwaiter().GetResult(); }
+            catch (IOException) { /* Reader stopped early. */ }
         }
+    }
+
+    // Get paths and new object IDs together. A rename appears as a deletion and
+    // an addition, so no similarity analysis or checkout is needed.
+    public Dictionary<string,string> ReviewTree(CodeIndex basis,string sha,Options options,out string[] changed)
+    {
+        var rows=Run("diff","--no-ext-diff","--no-renames","--raw","--no-abbrev","-z",basis.Sha,sha,"--")
+            .Split('\0',StringSplitOptions.RemoveEmptyEntries);
+        changed=new string[rows.Length/2];
+        var blobs=basis.Tree;
+        Dictionary<string,string>? updated=null;
+        bool reorder=false;
+        List<string>? docs=null;
+        for(int i=0;i<rows.Length;i+=2)
+        {
+            string path=changed[i/2]=rows[i+1];
+            var fields=rows[i].Split(' ');
+            bool regular=fields[1].StartsWith("100",StringComparison.Ordinal);
+            if(IsMarkdown(path)||IsAssemblyFile(path))
+            {
+                docs??=new(DocumentFiles(basis.Sha));
+                if(!regular) docs.Remove(path);
+                else if(!docs.Contains(path)) docs.Add(path);
+            }
+            if(blobs==null || !options.Accepts(path)) continue;
+            updated??=new(blobs,StringComparer.Ordinal);
+            if(!regular) updated.Remove(path);
+            else
+            {
+                reorder |= !updated.ContainsKey(path);
+                updated[path]=fields[3];
+            }
+        }
+        var result=updated??blobs;
+        if(basis.DocumentsOnly || result==null || result.Count==0) return IndexBlobs(sha,options);
+        var catalog=docs?.Order(StringComparer.Ordinal).ToArray() ?? DocumentFiles(basis.Sha);
+        lock(documentFiles)
+        {
+            if(documentFiles.Count>=8 && !documentFiles.ContainsKey(sha)) documentFiles.Remove(documentFiles.Keys.First());
+            documentFiles[sha]=catalog;
+        }
+        return reorder ? result.OrderBy(p=>p.Key,StringComparer.Ordinal).ToDictionary() : result;
     }
 
     public string[] ChangedPaths(string previous, string sha) =>

@@ -162,6 +162,7 @@ async function run({primary,head},first){
     const pr=await ready(head)
     assert.equal(pr.sha,head)
     assert.equal(pr.stats.review,true)
+    assert.equal(pr.stats.timings.fetchedObjects,first)
     if(!first)assert.equal(pr.stats.cache.state,'hit')
     assert.deepEqual((await get('documents',{sha:head})).data,['Review.asmdef'])
     assert.deepEqual((await get('documents',{sha:primary})).data,[])

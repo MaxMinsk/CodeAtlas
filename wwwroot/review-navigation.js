@@ -85,12 +85,13 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
       check()
       if(state&&state.stats.serverId!==base.stats.serverId)throw Error('Server restarted. Refresh the review.')
       if(state?.stats.monitor)onMonitor?.(state.stats.monitor)
+      const item=state?.stats.monitor?.items?.find(s=>s.sha===sha)
       if((!state?.ready||state.stats.error)&&!retried&&sha!==base.sha){
         retried=true
         if(!state||state.stats.error)queue?.forget(sha)
         if(!state)await pause(180)
         check()
-        report('Preparing navigation…')
+        report(indexLabel(state?.stats.error?null:item)||'Preparing navigation…')
         await prepare(report)
         continue
       }
@@ -100,7 +101,6 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
         if(state.sha!==sha)throw Error('The snapshot changed. Refresh this review.')
         break
       }
-      const item=state.stats.monitor?.items?.find(s=>s.sha===sha)
       report(indexLabel(item)||(state.stats.busy?'Indexing '+Math.floor(state.stats.overall)+'%':'Waiting for index…'))
       await pause(450)
     }

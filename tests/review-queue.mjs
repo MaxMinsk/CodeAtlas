@@ -32,7 +32,7 @@ try{
   function file(path,value){
     history.push('M 100644 inline '+path,'data '+Buffer.byteLength(value),value)
   }
-  for(const name of ['Slow','First','Second','Latest','Main']){
+  for(const name of ['PullD','PullC','PullB','Slow','First','Second','Latest','Main']){
     history.push('commit refs/heads/main','committer Fixture <fixture@example.invalid> 1710000000 +0000',
       'data '+name.length,name,'deleteall')
     file('Marker.cs','public class '+name+' {}')
@@ -44,14 +44,16 @@ try{
   }
   history.push('done','')
   git(['fast-import','--quiet'],history.join('\n'))
-  const [sha,latest,second,first,slow]=git(['rev-list','HEAD']).split(/\r?\n/)
+  const [sha,latest,second,first,slow,pullB,pullC,pullD]=git(['rev-list','HEAD']).split(/\r?\n/)
+  git(['remote','add','origin','https://github.com/Fixture/Queue.git'])
+  for(const [i,id] of [slow,pullB,pullC,pullD].entries())git(['update-ref','refs/pull/'+(i+1)+'/head',id])
   const managed=dll.endsWith('.dll')
   child=spawn(managed?'dotnet':dll,[...(managed?[dll]:[]),'--desktop','--repo',repo,
-    '--ref','main','--offline','--no-cache','--watch','0'],{cwd:repo,env,windowsHide:true})
+    '--ref','main','--no-cache','--watch','0'],{cwd:repo,env,windowsHide:true})
   closed=new Promise(done=>child.once('close',done))
   for(const stream of [child.stdout,child.stderr])stream.on('data',data=>{log+=data})
-  async function until(check,description){
-    const deadline=Date.now()+20000
+  async function until(check,description,timeout=20000){
+    const deadline=Date.now()+timeout
     while(Date.now()<deadline){
       if(child.exitCode!==null || child.signalCode!==null)throw Error('Backend stopped')
       const result=await check()
@@ -73,6 +75,9 @@ try{
     const state=await request('status')
     return state.ready && state.stats
   },'primary')
+  // The launcher detected the fixture GitHub slug. Advertise local pull refs
+  // from the fixture itself, with only the file protocol enabled.
+  git(['remote','set-url','origin',repo])
   const post={method:'POST',headers:{Origin:origin,'Content-Type':'application/json',
     'X-CodeAtlas-Session':stats.serverId},body:'{}'}
   const open=(id,client,order,keepSource=true,expected=200)=>
@@ -144,6 +149,51 @@ try{
     assert(!JSON.stringify(summary).includes(hidden))
   assert.equal(git(['rev-parse','HEAD']),sha)
   console.log('PASS: queue above pool capacity, latest-first preview, per-page supersession, cancellation and shared owners')
+
+  const pull=(number,id,order,expected=200)=>request('revision',{
+    sha,id,client:a,number,order,keepSource:true,repo:'Fixture/Queue',source:'git'
+  },expected,post)
+  const monitor=async()=>(await request('status',{sha})).stats.monitor
+  const item=async id=>(await monitor()).items.find(x=>x.sha===id)
+  await pull(1,slow,2)
+  const started=await until(async()=>{
+    const row=await item(slow)
+    return row?.state==='indexing' && row.progress>0 && row
+  },'partial PR index')
+  await release(slow,a,2)
+  assert((await item(slow))?.progress>=started.progress,'leaving a PR discarded its index')
+  await pull(4,pullD,3)
+  await pull(2,pullB,4)
+  await until(async()=>(await status(pullB)).preview,'next PR preview')
+  await release(pullB,a,4)
+  await pull(3,pullC,5)
+  assert.equal((await item(pullC)).position,1)
+  assert.equal((await item(pullB)).position,2)
+  // The fifth admission evicts the oldest unselected waiting PR, never
+  // the running PR or another page's current selection.
+  await open(first,b,2)
+  assert.equal(await item(pullD),undefined)
+  assert.equal((await item(slow)).state,'indexing')
+  assert.equal((await item(pullC)).position,2)
+  await release(first,b,2)
+  await pull(2,pullB,6)
+  await release(pullB,a,4)
+  assert.equal((await item(pullB)).position,1)
+  await pull(1,slow,7)
+  assert((await item(slow)).progress>=started.progress)
+  await release(slow,a,7)
+  await until(async()=>!(await monitor()).building,'PRs finish without a viewer',90000)
+  const after=(await report()).background.pr
+  assert.equal(after.enqueued-pr.enqueued,5)
+  assert.equal(after.cancelled-pr.cancelled,2)
+  assert.equal(after.joined-pr.joined,2)
+  await pull(1,pullB,8,409)
+  const completed=await item(slow)
+  // Small memory limits can evict the finished index. The job must still
+  // have completed just once, and must never be reused for another SHA.
+  if(completed)assert.equal(completed.state,'ready')
+  if((await monitor()).capacity>=2)assert.equal((await item(pullB)).state,'ready')
+  console.log('PASS: PR selection changes retain progress, prioritise the selected preview and finish once per SHA')
 }catch(error){
   console.error(log.slice(-1500))
   throw error

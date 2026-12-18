@@ -33,13 +33,21 @@ function fixture(t,states) {
       return file
     }
   })
-  return {calls,load:()=>nav.load(()=>{})}
+  return {calls,load:(report=()=>{})=>nav.load(report)}
 }
 
 test('resident PR is readable while another SHA builds without a second admission',async t=>{
   const {calls,load}=fixture(t,[()=>ready])
   assert.equal(await load(),file)
   assert.deepEqual(calls,['status','file'])
+})
+test('returning to an indexing PR keeps its progress during reattachment',async t=>{
+  const messages=[]
+  const monitor={items:[{sha:base,state:'indexing',progress:2},{sha:target,state:'indexing',progress:64}]}
+  const {calls,load}=fixture(t,[()=>({ready:false,stats:{serverId:'test',monitor}}),()=>ready])
+  assert.equal(await load(message=>messages.push(message)),file)
+  assert.deepEqual(calls,['status','revision','status','file'])
+  assert.deepEqual(messages,['Indexing 64%'])
 })
 test('an evicted PR is admitted once before loading symbols',async t=>{
   const {calls,load}=fixture(t,[unavailable,()=>ready])

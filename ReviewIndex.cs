@@ -35,7 +35,7 @@ sealed class ReviewIndex
         public string Sha=>Session.Target;
         public Phase State;
         public bool Pending=>State!=Phase.Done;
-        public bool Background,Explicit;
+        public bool Background,Explicit,Detached;
         public string? Preserve,HistorySource;
         public int? Number;
         public readonly long QueuedAt=Environment.TickCount64;
@@ -73,7 +73,8 @@ sealed class ReviewIndex
     }
 
     private IEnumerable<Slot> Queue() => pool.Values
-        .Where(s=>s.Pending && s!=running).OrderBy(s=>s.Background).ThenByDescending(s=>s.Priority);
+        .Where(s=>s.Pending && s!=running).OrderBy(s=>s.Background).ThenBy(s=>s.Detached)
+        .ThenByDescending(s=>s.Priority);
 
     public object? Monitor
     {
@@ -170,8 +171,16 @@ sealed class ReviewIndex
         selections[client]=new(order,id,++useOrder);
         if (old?.Sha is not {} previous || previous==id || selections.Values.Any(x=>x.Sha==previous)) return;
         if (fetching is {Explicit:false} download && download.Sha==previous) download.Cancel.Cancel();
-        if (pool.TryGetValue(previous,out var stale) && stale.Pending && !stale.Explicit)
-            Abandon(stale);
+        if (!pool.TryGetValue(previous,out var stale) || !stale.Pending || stale.Explicit) return;
+        // Leaving a PR releases the viewer, not the work already admitted for
+        // its SHA. Keep the same session through preview, Roslyn and disk save.
+        // Background polling is separate: it may still yield to any user open.
+        if (stale.Number.HasValue)
+        {
+            stale.Detached=true;
+            Schedule();
+        }
+        else Abandon(stale);
     }
 
     public void Release(Guid client,long order,string id)
@@ -192,7 +201,7 @@ sealed class ReviewIndex
             slot.Session.Current!=null;
     }
 
-    private bool Reuse(string id,string? preserve,bool explicitOpen,string? historySource)
+    private bool Reuse(string id,int? number,string? preserve,bool explicitOpen,string? historySource)
     {
         if (id==main.Sha) return true;
         if (!pool.TryGetValue(id,out var slot)) return false;
@@ -206,9 +215,12 @@ sealed class ReviewIndex
         else memoryHits++;
         slot.Priority=slot.Used;
         slot.Background=false;
+        slot.Detached=false;
+        slot.Number=number??slot.Number;
         slot.Explicit|=explicitOpen;
         slot.Preserve=preserve;
         if(historySource!=null) slot.HistorySource=historySource;
+        if (slot.Pending) Schedule();
         return true;
     }
 
@@ -232,7 +244,7 @@ sealed class ReviewIndex
             if (fetching is {Background:true} background && background.Sha!=id) background.Cancel.Cancel();
             foreach (var job in pool.Values.Where(s=>s.Pending && s.Background && s.Sha!=id).ToArray())
                 Abandon(job);
-            if (Reuse(id,preserve,explicitOpen,historySource)) return;
+            if (Reuse(id,number,preserve,explicitOpen,historySource)) return;
             // Commit/branch lookup already verified that the object is local.
             // Don't block it behind a network fetch for an unrelated PR.
             if (number==null)
@@ -251,7 +263,7 @@ sealed class ReviewIndex
             lock(sync)
             {
                 VerifySelection(client,order,id);
-                if (Reuse(id,preserve,explicitOpen,historySource)) return;
+                if (Reuse(id,number,preserve,explicitOpen,historySource)) return;
                 fetching=new(id,false,explicitOpen,cancel);
             }
             bool fetched;
@@ -262,7 +274,7 @@ sealed class ReviewIndex
             lock(sync)
             {
                 VerifySelection(client,order,id);
-                if (Reuse(id,preserve,explicitOpen,historySource)) return;
+                if (Reuse(id,number,preserve,explicitOpen,historySource)) return;
                 var slot=Enqueue(id,number,false);
                 slot.Session.FetchedObjects=fetched;
                 slot.Explicit=explicitOpen;
@@ -318,7 +330,8 @@ sealed class ReviewIndex
     {
         var pending=pool.Values.Where(s=>s.Pending).ToArray();
         if (pending.Length>=MaxPending)
-            Abandon(pending.OrderBy(s=>s.Explicit).ThenBy(s=>s==running).ThenBy(s=>s.Priority).First());
+            Abandon(pending.Where(s=>s!=running).OrderByDescending(s=>s.Detached)
+                .ThenBy(s=>s.Explicit).ThenBy(s=>s.Priority).First());
         var title=number.HasValue ? $"PR #{number}" : "Commit "+id[..8];
         var slot=new Slot(new IndexSession(git,options,id,title,address,true),stop) {
             Previous=pool.GetValueOrDefault(id),Priority=++useOrder,Background=background,Number=number

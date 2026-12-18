@@ -119,7 +119,7 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
     {
         var info=new ProcessStartInfo("git") {
             WorkingDirectory=git.Root,UseShellExecute=false,CreateNoWindow=true,
-            RedirectStandardOutput=true,RedirectStandardError=true
+            RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true
         };
         // Only contact the validated GitHub origin. No checkout, fetch or config changes.
         foreach (var arg in new[]{"-c","credential.interactive=false","ls-remote","--symref","origin","HEAD","refs/pull/*"})
@@ -128,6 +128,9 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
         info.Environment["GCM_INTERACTIVE"]="never";
         info.Environment["GIT_SSH_COMMAND"]="ssh -o BatchMode=yes";
         using var proc=Process.Start(info)!;
+        // The desktop launcher owns stdin for the lifetime of the backend.
+        // A non-interactive Git child must not inherit that open pipe.
+        proc.StandardInput.Close();
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(18));
         var output=proc.StandardOutput.ReadToEndAsync(timeout.Token);

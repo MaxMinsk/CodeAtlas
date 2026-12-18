@@ -55,6 +55,7 @@ jobs:
           node --test tests/file-find.mjs tests/drafts.mjs tests/review-navigation.mjs tests/diff-preferences.mjs
           dotnet build -c Release -o .atlas/test-backend
           node tests/deltas.mjs .atlas/test-backend/CodeAtlas.dll
+          node tests/review-queue.mjs .atlas/test-backend/CodeAtlas.dll
           node tests/unity.mjs .atlas/test-backend/CodeAtlas.dll
           node tests/unity-compilations.mjs .atlas/test-backend/CodeAtlas.dll
           npm run desktop:prepare

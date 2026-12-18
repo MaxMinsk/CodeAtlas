@@ -5,6 +5,7 @@ import {reviewNavigation,reviewQueue,indexLabel} from './review-navigation.js'
 import {reviewCache,mergeReview} from './review-cache.js'
 import {reviewPositions} from './review-position.js'
 import {pickPullCommit} from './pull-commits.js'
+import {reviewFileLayout,reviewFileTree,renderFileTree} from './review-files.js'
 
 const draftPrefix='atlas.reviewDraft.'
 // CodeAtlas issues a new provider ID even when switching back to the same verified login.
@@ -121,6 +122,11 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   let viewed=new Set(),anchor,diffView,commentFiles=new Map(),refreshing,blockedAccount
   let draftScope,resume
   let requestedByMe=false,hideViewed=false,chosenCommit,returnToRow
+  const layout=reviewFileLayout()
+  const collapsedFolders=new Set(),filteredFolders=new Set()
+  const closedFolders=()=>fileQuery?filteredFolders:collapsedFolders
+  let hierarchy,flatOrder=[],fileOrder=[]
+  const treeMode=()=>!!hierarchy&&layout.mode==='tree'
   const positions=reviewPositions()
   const positionKey=()=>JSON.stringify([getStatus().stats.repositoryKey,selected.source,rowKey(selected),
     details.reviewer||selected.accountId,details.headSha||details.sha,details.pullHead])
@@ -559,6 +565,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const by=avatar((p||data).author,(p||data).avatarId)+esc((p||data).author||'Unknown')+' · '+date((p||data).date)
       const branches=p?esc(data.head)+' → '+esc(data.base):'Parent '+esc(short(data.parent)||'—')
       const files=data.files
+      hierarchy=row.number?reviewFileTree(files):null
+      flatOrder=files.map((_,i)=>i)
+      collapsedFolders.clear()
+      filteredFolders.clear()
       const sum=k=>files.reduce((n,f)=>n+f[k],0)
       work.innerHTML='<div class="rv-summary"><div class="rv-summary-top">'+control('back','List','arrow-left')+head+scope+
         '<span class="rv-brief clip" title="'+branches+'">'+branches+'</span>'+
@@ -580,12 +590,21 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         '<div class="spacer"></div>'+(p&&files.length>1?'<span class="rv-progress" role="status"></span>'+control('unread','Next unread'):'')+
         (p&&files.length?control('viewed','Mark viewed'):'')+'</div>'+
         '<div class="rv-main'+(files.length<=1?' rv-collapsed':'')+'"><div class="rv-files" id="rv-tree">'+
+        (hierarchy?'<div class="rv-layout-tools"><div class="rv-layout-choice" role="group" aria-label="Changed file layout">'+
+          '<button type="button" data-layout="tree" title="Directory tree">'+icon('list-tree')+'Tree</button>'+
+          '<button type="button" data-layout="list" title="Flat file list">'+icon('list')+'List</button></div>'+
+          '<button type="button" data-rv="folders" hidden></button></div>':'')+
         (p&&files.length>1?'<button data-rv="hide-viewed" aria-pressed="false">Hide viewed</button>':'')+
         (files.length>4?'<input id="rv-findfile" type="search" placeholder="Filter files" aria-label="Filter changed files">':'')+
         '<div class="rv-filelist"></div></div><div class="rv-diff"></div></div>'
       const search=find('#rv-findfile')
       if(search){
-        search.oninput=()=>{fileQuery=search.value.trim().toLowerCase();renderFiles()}
+        search.oninput=()=>{
+          fileQuery=search.value.trim().toLowerCase()
+          filteredFolders.clear()
+          renderFiles()
+          find('.rv-filelist').scrollTop=0
+        }
         search.onkeydown=e=>{
           if(e.key==='Enter'){
             const first=find('[data-rvfile]')
@@ -607,8 +626,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         const recent=reviewDrafts(draftScope).find(d=>d.head===data.headSha)
         if(recent)chosen=files.findIndex(f=>f.path===recent.path)
       }
-      if(chosen<0)chosen=files.findIndex(f=>f.path.endsWith('.cs')&&!viewed.has(f.path))
-      if(chosen<0)chosen=files.findIndex(f=>!viewed.has(f.path))
+      if(chosen<0)chosen=fileOrder.find(i=>files[i].path.endsWith('.cs')&&!viewed.has(files[i].path))??-1
+      if(chosen<0)chosen=fileOrder.find(i=>!viewed.has(files[i].path))??fileOrder[0]??-1
       const matching=files[chosen]?.path===preferred&&(!requested?.head||requested.head===(data.headSha||data.sha))
       if(requested&&!matching){
         const notice=find('.rv-notice')
@@ -659,17 +678,56 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           ' · '+esc((c.body||'').slice(0,150))+'</small></button>'
       }).join('')
     }
-    find('.rv-filelist').innerHTML=details.files.map((f,i)=>{
+    const tree=treeMode()
+    fileOrder=tree?hierarchy.order:flatOrder
+    find('.rv-files').classList.toggle('rv-tree-mode',tree)
+    for(const button of many('[data-layout]'))button.setAttribute('aria-pressed',button.dataset.layout===layout.mode)
+    function renderFile(i,depth=0){
+      const f=details.files[i]
       if(hideViewed&&viewed.has(f.path)||fileQuery&&!f.path.toLowerCase().includes(fileQuery))return ''
       const label=base(f.path)
       const check=details.pull?'<button type="button" class="rv-check" data-viewed="'+i+'" aria-label="Viewed '+esc(f.path)+'">'+icon('check','small')+'</button>':''
-      return '<div class="rv-file-row"><button data-rvfile="'+i+'" title="'+esc(f.path)+'"><span class="rv-mark rv-'+esc(f.status)+'">'+esc(f.status[0].toUpperCase())+
-        '</span><div><strong>'+esc(label)+'</strong><small>'+esc(f.path.slice(0,-label.length))+'</small></div>'+
+      return '<div class="rv-file-row" style="--depth:'+depth+'"><button data-rvfile="'+i+'" title="'+esc(f.path)+'"><span class="rv-mark rv-'+esc(f.status)+'">'+esc(f.status[0].toUpperCase())+
+        '</span><div><strong>'+esc(label)+'</strong>'+(tree?'':'<small>'+esc(f.path.slice(0,-label.length))+'</small>')+'</div>'+
         (counts.has(i)?'<b title="'+counts.get(i)+' inline comments">'+counts.get(i)+'</b>':'')+'</button>'+check+'</div>'
-    }).join('')||note(hideViewed&&viewed.size===details.files.length?'All files viewed.':'No matching files.')
+    }
+    const html=tree?renderFileTree(hierarchy.tree,renderFile,closedFolders(),icon,esc):
+      flatOrder.map(i=>renderFile(i)).join('')
+    find('.rv-filelist').innerHTML=html||note(hideViewed&&viewed.size===details.files.length?'All files viewed.':'No matching files.')
+    folderControl()
     const clear=find('[data-rv="clear-notes"]')
     if(clear)clear.hidden=!details.comments.length
     markFile()
+  }
+  function folderControl(){
+    const button=find('[data-rv="folders"]')
+    if(!button)return
+    button.hidden=!find('[data-rvdir]')
+    if(button.hidden)return
+    const expanded=!!find('.rv-filelist > [data-rvdir][aria-expanded="true"]')
+    button.dataset.expand=String(!expanded)
+    button.title=expanded?'Collapse all folders':'Expand all folders'
+    button.setAttribute('aria-label',button.title)
+    button.innerHTML=icon(expanded?'chevrons-down-up':'chevrons-up-down')
+  }
+  function setFolder(button,open){
+    const id=+button.dataset.rvdir
+    if(open)closedFolders().delete(id)
+    else closedFolders().add(id)
+    button.setAttribute('aria-expanded',open)
+    button.nextElementSibling.hidden=!open
+  }
+  function revealFile(){
+    const file=find('[data-rvfile="'+focused+'"]')
+    if(!file)return
+    let expanded=false
+    for(let folder=file.closest('.rv-folder');folder;folder=folder.parentElement.closest('.rv-folder')){
+      if(!folder.hidden)continue
+      setFolder(folder.previousElementSibling,true)
+      expanded=true
+    }
+    if(expanded)folderControl()
+    file.scrollIntoView({block:'nearest'})
   }
   function commentsForFile(index){
     return (details?.comments||[]).filter(comment=>commentFiles.get(comment)===index)
@@ -785,11 +843,12 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(details.files.length<2)return
     find('[data-rv="prev"]').disabled=stepFile(-1)<0
     find('[data-rv="next"]').disabled=stepFile(1)<0
-    find('.rv-counter').textContent=focused<0?details.files.length+' files':'File '+(focused+1)+' of '+details.files.length
+    find('.rv-counter').textContent=focused<0?details.files.length+' files':'File '+(fileOrder.indexOf(focused)+1)+' of '+details.files.length
   }
   function stepFile(direction){
     if(!details||focused<0)return -1
-    for(let i=focused+direction;details.files[i];i+=direction){
+    for(let pos=fileOrder.indexOf(focused)+direction;pos>=0&&pos<fileOrder.length;pos+=direction){
+      const i=fileOrder[pos]
       const path=details.files[i].path
       if((!hideViewed||!viewed.has(path))&&(!fileQuery||path.toLowerCase().includes(fileQuery)))return i
     }
@@ -829,7 +888,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     diffView=null
     anchor=null
     focused=i;markFile();setLink()
-    find('[data-rvfile="'+i+'"]')?.scrollIntoView({block:'nearest'})
+    revealFile()
     if(filesOverlay.matches){
       find('.rv-main').classList.remove('rv-expanded')
       syncTree()
@@ -1061,8 +1120,23 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(b.dataset.viewed!=null)return toggleViewed(+b.dataset.viewed)
     if(b.dataset.rvfile!=null)return showFile(+b.dataset.rvfile)
     if(b.dataset.rvcomment!=null)return findComment(details?.comments?.[+b.dataset.rvcomment])
+    if(b.dataset.layout){
+      if(b.dataset.layout===layout.mode)return
+      if(!layout.set(b.dataset.layout))toast('File layout applies to this tab only.')
+      renderFiles()
+      return revealFile()
+    }
+    if(b.dataset.rvdir!=null){
+      setFolder(b,b.getAttribute('aria-expanded')!=='true')
+      return folderControl()
+    }
     const action=b.dataset.rv
     if(!action)return
+    if(action==='folders'){
+      const expand=b.dataset.expand==='true'
+      for(const folder of many('[data-rvdir]'))setFolder(folder,expand)
+      return folderControl()
+    }
     if(action==='summary')return compactSummary(b.getAttribute('aria-expanded')==='true')
     if(action==='copy'){
       try{await navigator.clipboard.writeText(location.href);b.textContent='Copied'}catch{b.textContent='Copy failed'}
@@ -1126,8 +1200,9 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         return
       case 'viewed':return toggleViewed()
       case 'unread':
+        const pos=fileOrder.indexOf(focused)
         for(let k=1;k<details.files.length;k++){
-          const i=(focused+k)%details.files.length
+          const i=fileOrder[(pos+k)%fileOrder.length]
           if(!viewed.has(details.files[i].path))return showFile(i)
         }
         return
@@ -1135,7 +1210,9 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       case 'next':return showFile(stepFile(1))
       case 'toggle-files':
         find('.rv-main').classList.toggle(filesOverlay.matches?'rv-expanded':'rv-collapsed')
-        return syncTree()
+        syncTree()
+        if(b.getAttribute('aria-expanded')==='true')revealFile()
+        return
     }
   })
   document.addEventListener('keydown',event=>{

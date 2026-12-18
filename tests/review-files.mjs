@@ -1,0 +1,113 @@
+// Optional browser test. Use the Playwright setup from tests/review-switch.mjs.
+import assert from 'node:assert/strict'
+import {createRequire} from 'node:module'
+import {resolve} from 'node:path'
+import {reviewFileLayout} from '../wwwroot/review-files.js'
+
+const unavailable=reviewFileLayout(()=>{throw Error('blocked')})
+assert.equal(unavailable.mode,'tree')
+assert.equal(unavailable.set('list'),false)
+assert.equal(unavailable.mode,'list')
+
+const {chromium}=createRequire(resolve('.atlas/browser/package.json'))('playwright-core')
+const browser=await chromium.launch({
+  executablePath:process.env.CODEATLAS_CHROMIUM||process.env['ProgramFiles(x86)']+'/Microsoft/Edge/Application/msedge.exe',
+  headless:true,args:['--disable-background-networking']
+})
+try{
+  const page=await browser.newPage({viewport:{width:1366,height:768}})
+  page.setDefaultTimeout(4000)
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  const repo='Studio/Starfall'
+  const pull={number:123,title:'Update event rewards',date:'2026-12-11',state:'open',author:'Mia Chen'}
+  const paths=['README.md','Assets/Features/Events/Runtime/Rewards.cs','Assets/Features/Events/Tests/Rewards.cs',
+    'Assets/Features/Events/Runtime/RewardView.cs','Assets/Shared/UI/Badge.cs','Docs/A & B/<reward>.md']
+  const files=paths.map((path,i)=>({path,status:i===3?'added':'modified',additions:1,deletions:1,
+    patch:'@@ -1 +1 @@\n-    var reward = 10;\n+    var reward = '+(11+i)+';'}))
+  const review={pull,body:'',base:'develop',head:'feature/rewards',headSha:'b'.repeat(40),files,
+    canComment:true,reviewer:'Noah',accountId:'fixture',comments:[
+      {path:paths[2],author:'Sofia',line:1,id:14,side:'RIGHT',body:'Check the test.'}]}
+  await page.route('**/*',route=>{
+    const path=new URL(route.request().url()).pathname
+    if(path==='/')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/reviews.css">'+
+      '<link rel="stylesheet" href="/diff.css"><dialog id="reviews"></dialog>'})
+    if(path==='/api/reviews')return route.fulfill({json:{repositories:[repo],origin:repo}})
+    if(path==='/api/pulls')return route.fulfill({json:{repository:repo,accountId:'fixture',source:'github',
+      list:{items:[pull],total:1,authors:[pull.author]}}})
+    if(path==='/api/pull')return route.fulfill({json:review})
+    if(!/^\/[\w.-]+$/.test(path))return route.abort()
+    return route.fulfill({path:resolve('wwwroot',path.slice(1))})
+  })
+  async function open(){
+    await page.goto('http://localhost/')
+    await page.evaluate(async()=>{
+      const {createReviews}=await import('/reviews.js')
+      const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+      const icon=(name,cls='')=>'<svg class="'+cls+'"><use href="/icons.svg#'+name+'"/></svg>'
+      const getStatus=()=>({sha:'a'.repeat(40),stats:{name:'Starfall',serverId:'fixture',textOnly:true}})
+      await createReviews({esc,icon,getStatus}).open()
+    })
+    await page.locator('.rd-header').waitFor()
+  }
+  const loc=s=>page.locator(s)
+  const file=i=>loc('[data-rvfile="'+i+'"]')
+  const layout=mode=>loc('[data-layout="'+mode+'"]')
+  const active=async i=>assert.equal(await loc('.rd-file-path').textContent(),paths[i])
+  await open()
+  assert.equal(await layout('tree').getAttribute('aria-pressed'),'true')
+  await active(1)
+  assert.deepEqual(await loc('[data-rvdir] .clip').allTextContents(),
+    ['Assets','Features/Events','Runtime','Tests','Shared/UI','Docs/A & B'])
+  assert.equal(await file(5).locator('strong').textContent(),'<reward>.md')
+  assert.equal(await file(2).locator('b').textContent(),'1')
+  const folder=loc('[data-rvdir][title="Assets/Features/Events"]')
+  await folder.click()
+  assert(!await file(1).isVisible())
+  await loc('#rv-findfile').fill('tests/rew')
+  assert(await file(2).isVisible())
+  assert.equal(await loc('[data-rvfile]').count(),1)
+  await loc('#rv-findfile').fill('')
+  assert(!await file(2).isVisible())
+  await loc('#rv-findfile').blur()
+  await page.keyboard.press('j')
+  await active(3)
+  assert(await file(3).isVisible())
+  await loc('[data-viewed="3"]').click()
+  await loc('[data-rv="hide-viewed"]').click()
+  assert.equal(await file(3).count(),0)
+  await page.keyboard.press('j')
+  await active(2)
+  await loc('[data-rv="hide-viewed"]').click()
+  await loc('[data-rv="folders"]').click()
+  assert(!await file(2).isVisible())
+  assert(await file(0).isVisible())
+  await loc('[data-rv="folders"]').click()
+  assert(await file(2).isVisible())
+  await loc('.rv-filelist > [data-rvdir]').first().click()
+  await loc('.rv-filelist > [data-rvdir]').last().click()
+  await page.getByRole('button',{name:'Expand all folders'}).click()
+  assert(await file(2).isVisible())
+  await loc('.rd-comment-action').click()
+  await loc('.rd-input').fill('Unsaved draft')
+  await layout('list').click()
+  await active(2)
+  assert.equal(await loc('.rd-input').inputValue(),'Unsaved draft')
+  assert.equal(await file(2).locator('small').textContent(),'Assets/Features/Events/Tests/')
+  assert.equal(await loc('[data-rvdir]').count(),0)
+  await loc('.rd-cancel').click()
+  await open()
+  assert.equal(await layout('list').getAttribute('aria-pressed'),'true')
+  await page.setViewportSize({width:900,height:620})
+  await loc('[data-rv="toggle-files"]').click()
+  await layout('tree').click()
+  await file(4).click()
+  await active(4)
+  assert(!await loc('.rv-files').isVisible())
+  await page.setViewportSize({width:1366,height:768})
+  await open()
+  assert.equal(await layout('tree').getAttribute('aria-pressed'),'true')
+  assert.deepEqual(errors,[])
+  console.log('PASS: tree, search, folds, filtered navigation, duplicate names, drafts, layout persistence and narrow overlay')
+}finally{await browser.close()}

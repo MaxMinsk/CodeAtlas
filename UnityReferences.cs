@@ -230,13 +230,27 @@ sealed class UnityReferences
         }
     }
 
-    private static string Fingerprint(IEnumerable<string> files)
+    // A PR can add or remove an asmdef that has its own local Bee response
+    // file. Keep the hashes we already compute to verify the common inputs.
+    private readonly Dictionary<string,byte[]> beeHashes=new(StringComparer.Ordinal);
+    public bool SameCommonInputs(UnityReferences old)
+    {
+        if (beeProject==null || beeProject!=old.beeProject ||
+            sourceAssemblies.SetEquals(old.sourceAssemblies)) return false;
+        foreach (var (path,digest) in beeHashes)
+            if (old.beeHashes.TryGetValue(path,out var prior) && !digest.AsSpan().SequenceEqual(prior)) return false;
+        return true;
+    }
+
+    private string Fingerprint(IEnumerable<string> files)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (string path in files)
         {
             using var input = File.OpenRead(path);
-            hash.AppendData(SHA256.HashData(input));
+            var digest=SHA256.HashData(input);
+            hash.AppendData(digest);
+            if (beeProject!=null) beeHashes.Add(path,digest);
         }
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }

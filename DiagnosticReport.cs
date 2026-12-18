@@ -134,8 +134,16 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
             summary.Add($"PR objects | {objects.Auth} over {objects.Transport} | {objects.Stage} | {objects.Failure??(objects.Completed?"success":"in progress")} | Git exit {objects.ExitCode?.ToString()??"n/a"}");
         if (queue.Enqueued>0)
             summary.Add($"Review queue | {queue.Queued} waiting | {queue.Enqueued} admitted | {queue.Joined} shared | {queue.MemoryHits} in memory | {queue.Cancelled} cancelled | {queue.Evicted} evicted");
-        if (queue.LastBuild is {} build)
-            summary.Add($"Last review | {build.Mode} | {build.ElapsedMs} ms total | {build.QueuedMs?.ToString()??"n/a"} ms to start | {build.PreviewMs?.ToString()??"n/a"} ms to preview");
+        void ReviewSummary(string label,ReviewIndex.BuildSample build)
+        {
+            string reason=build.FullReason==null?"":$" | reason {build.FullReason}";
+            string changes=build.ChangedFiles==null?" | changes unknown":$" | changed C# {build.ChangedFiles}";
+            if (build.ChangedConfigPaths!=null)
+                changes+=$", asmdef {build.ChangedAsmdefs}, asmref {build.ChangedAsmrefs}, config total {build.ChangedConfigPaths}";
+            summary.Add($"{label} | {build.Mode}{reason} | stage {build.Stage} {build.StageLabel} | {build.Done}/{build.Total}{changes} | {build.ElapsedMs} ms total | {build.QueuedMs?.ToString()??"n/a"} ms to start | {build.PreviewMs?.ToString()??"n/a"} ms to preview");
+        }
+        if (queue.CurrentBuild is {} active) ReviewSummary("Current review",active);
+        if (queue.LastBuild is {} build) ReviewSummary("Last review",build);
         if (groups.Length>0) summary.AddRange(groups.Take(15).Select(g=>$"{g.Code} x {g.Count}  {Category(g.Code)} {string.Join(", ",KnownSymbols(g))}"));
         return new {
             summary=string.Join("\n",summary)+"\n",
@@ -158,7 +166,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
                 peakWorkingSetMiB=main.PeakMiB,uptimeSeconds=(long)uptime.Elapsed.TotalSeconds
             },
             index=new {
-                state.Ready,state.Busy,state.Failed,documentsOnly,preview=main.Preview!=null,main.Timings,
+                state.Ready,state.Busy,state.Failed,documentsOnly,preview=main.Preview!=null,main.Timings,main.FullReason,main.Changes,
                 progress=new { stage.Number,stage.Done,stage.Total,stage.Lines,stage.Symbols,stage.Errors,stage.Skipped,stage.Links,
                     percent=stage.Overall(options.TextOnly||documentsOnly) },
                 files=data?.Files.Count,lines=data?.LineCount,symbols=data?.Symbols.Count,references=data?.References,

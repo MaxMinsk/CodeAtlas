@@ -93,6 +93,7 @@ sealed class ReviewIndex
                     ready=review?.Session.Current!=null,retained=pool.Values.Count(s=>!s.Pending||s.Previous!=null),
                     capacity=Capacity(),active=pool.Values.Count(s=>s.ActiveUntil>now),
                     failed=review?.Session.Failure,queued=queue.Length,running=current?.Sha,
+                    currentBuild=current==null?null:Sample(current),lastBuild,
                     items=pool.Values.Select(s=>new {
                         sha=s.Sha,s.Number,state=s.Visible.Current!=null?"ready":s.Session.Failure!=null?"failed":
                             s==current?"indexing":s==preparing?"preparing":"queued",
@@ -105,7 +106,9 @@ sealed class ReviewIndex
     // Detached telemetry only. A completed run must not retain a reference
     // to an evicted index, the identifier of a revision, or the client's key.
     public record BuildSample(string Mode,bool Background,bool Overlay,long ElapsedMs,long? PreviewMs,long? QueuedMs,
-        int? ChangedFiles,int? Rebuilt,int? Reused,int? ContextAssemblies,int? ApiReused,object? Timings);
+        int? ChangedFiles,int? Rebuilt,int? Reused,int? ContextAssemblies,int? ApiReused,object? Timings,
+        string? FullReason,int? ChangedAsmdefs,int? ChangedAsmrefs,int? ChangedConfigPaths,
+        int Stage,string StageLabel,int Done,int Total,bool Partial);
     public record QueueSample(int Queued,int Enqueued,int Joined,int MemoryHits,int Cancelled,int Evicted,
         BuildSample? CurrentBuild,BuildSample? LastBuild);
     private BuildSample? lastBuild;
@@ -113,16 +116,25 @@ sealed class ReviewIndex
     {
         var index=slot.Session.Current;
         var update=index?.Incremental;
+        var stage=slot.Session.ProgressStage;
+        var changes=slot.Session.Changes;
+        var reason=slot.Session.FullReason;
+        bool partial=slot.Session.Partial || update?.Mode=="partial";
         string mode=update?.Mode switch {
             "full"=>"full","partial"=>"partial","hit"=>"hit","unchanged"=>"unchanged",
             _ when slot.Session.Failure!=null=>"failed",
-            _ when index==null=>"pending",
             _ when slot.Session.DiskStatus.State=="hit"=>"hit",
+            _ when reason!=null=>"full",
+            _ when partial=>"partial",
+            _ when index==null=>"pending",
             _=>"full"
         };
         return new(mode,slot.Background,index?.IsOverlay==true,Environment.TickCount64-slot.QueuedAt,
-            slot.PreviewAt-slot.QueuedAt,slot.StartedAt-slot.QueuedAt,update?.ChangedFiles,update?.Rebuilt,
-            update?.Reused,update?.ContextAssemblies,update?.ApiReused,slot.Session.Timings);
+            slot.PreviewAt-slot.QueuedAt,slot.StartedAt-slot.QueuedAt,
+            changes?.ChangedFiles??(partial?update?.ChangedFiles:null),update?.Rebuilt,
+            update?.Reused,update?.ContextAssemblies,update?.ApiReused,slot.Session.Timings,
+            reason,changes?.ChangedAsmdefs,changes?.ChangedAsmrefs,changes?.ChangedConfigPaths,
+            stage.Number,stage.Label,stage.Done,stage.Total,partial);
     }
 
     public QueueSample Statistics

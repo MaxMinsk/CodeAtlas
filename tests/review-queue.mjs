@@ -138,6 +138,7 @@ try{
   assert.equal(pr.cancelled,2)
   assert.equal(pr.currentBuild,null)
   assert.equal(pr.lastBuild.mode,'full')
+  assert.equal(pr.lastBuild.fullReason,'nonUnity')
   assert(pr.lastBuild.timings.referencesMs>=0)
   const {fetchedObjects,...counters}=pr.lastBuild.timings
   assert.equal(fetchedObjects,false)
@@ -160,6 +161,12 @@ try{
     const row=await item(slow)
     return row?.state==='indexing' && row.progress>0 && row
   },'partial PR index')
+  const live=(await report()).background.pr.currentBuild
+  assert.equal(live.fullReason,'nonUnity')
+  assert.equal(live.changedFiles,10001)
+  assert.equal(live.total,10001)
+  assert(live.timings.sourceFiles>0)
+  assert(live.stageLabel.length>0)
   await release(slow,a,2)
   assert((await item(slow))?.progress>=started.progress,'leaving a PR discarded its index')
   await pull(4,pullD,3)

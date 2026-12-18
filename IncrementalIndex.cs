@@ -9,27 +9,32 @@ sealed partial class CodeIndex
     public IndexUpdate? Incremental { get; set; }
     public string? Profile { get; set; }
 
-    // Compare immutable trees, including both paths of renames. A changed compilation
-    // environment can affect every unit, so it always takes the full path.
+    // Configuration changes require checking the effective compiler inputs and file owners.
     private static readonly string[] ConfigExtensions = [".asmdef",".asmref",".asmdef.meta",".asmref.meta",".dll",".dll.meta",
         ".rsp","/packages-lock.json","/manifest.json","/package.json"];
 
-    private static bool Configuration(string path) =>
+    internal static bool Configuration(string path) =>
         ConfigExtensions.Any(ext=>path.EndsWith(ext,StringComparison.OrdinalIgnoreCase)) ||
         ("/"+path).Contains("/ProjectSettings/",StringComparison.OrdinalIgnoreCase) ||
         path is "manifest.json" or "packages-lock.json" or "package.json";
 
     public static CodeIndex? Update(GitSource git, string sha, Options options, UnityGraph graph,
-        CodeIndex previous, Action<Stage> progress, ErrorSummary diagnostics, IndexPreview? preview,bool review=false)
+        CodeIndex previous, Action<Stage> progress, ErrorSummary diagnostics, IndexPreview? preview,bool review,
+        Action<string> fallback, Dictionary<string,string[]?>? staged)
     {
-        if (previous.DocumentsOnly || preview?.DocumentsOnly==true) return null;
+        CodeIndex? Full(string reason) { fallback(reason); return null; }
+        if (previous.DocumentsOnly || preview?.DocumentsOnly==true) return Full("documentsOnly");
         var timer = System.Diagnostics.Stopwatch.StartNew();
         var paths = preview?.BaseSha==previous.Sha ? preview.ChangedPaths! : git.ChangedPaths(previous.Sha,sha);
-        if (paths.Any(Configuration)) return null;
+        bool configChanged=paths.Any(Configuration);
+        // A live review has the actual base graph, including ownership and
+        // compiler options. A disk-only branch predecessor may not have it.
+        var basis=review ? previous.Unity : null;
+        if (configChanged && basis==null) return Full("configurationChanged");
         var changed = paths.Where(options.Accepts).ToHashSet(StringComparer.Ordinal);
-        CodeIndex Unchanged(int skipped)
+        CodeIndex Unchanged(int skipped,bool counted=false)
         {
-            graph.CountFiles(previous.Files.Keys);
+            if(!counted) graph.CountFiles(previous.Files.Keys);
             return new CodeIndex(sha) {
                 History=preview?.History ?? git.History(sha), Files=previous.Files, files=previous.files, Symbols=previous.Symbols,
                 directory=previous.directory,
@@ -42,7 +47,7 @@ sealed partial class CodeIndex
                 Incremental=new("unchanged",0,graph.ActiveNames.Length,previous.Sha)
             };
         }
-        if (changed.Count==0) return Unchanged(previous.Skipped);
+        if (changed.Count==0 && !configChanged) return Unchanged(previous.Skipped);
 
         var blobs = preview?.Blobs ?? git.Blobs(sha,options.Accepts);
         var updated = new Dictionary<string,string[]>();
@@ -50,24 +55,45 @@ sealed partial class CodeIndex
         foreach (var path in changed)
             if (blobs.TryGetValue(path,out var oid)) edits.Add(path,oid);
         foreach (var (path,code) in git.ReadBlobs(edits,options.MaxKiB))
-            if (code!=null) updated.Add(path,code.Split('\n'));
+        {
+            var lines=code?.Split('\n');
+            if(staged!=null) staged[path]=lines;
+            if(lines!=null) updated.Add(path,lines);
+        }
 
         // A blob unchanged under the same profile is indexed exactly when it was in the previous snapshot.
         var files = blobs.Keys.Where(path=>changed.Contains(path) ? updated.ContainsKey(path) : previous.Files.ContainsKey(path)).ToArray();
-        if (files.Length==0) return null;
+        if (files.Length==0) return Full("noSources");
         int skipped = blobs.Count-files.Length;
         changed.RemoveWhere(path=>!updated.ContainsKey(path) && !previous.Files.ContainsKey(path));
-        if (changed.Count==0) return Unchanged(skipped);
+        if (changed.Count==0 && !configChanged) return Unchanged(skipped);
 
         var index = new CodeIndex(sha) { History=preview?.History ?? git.History(sha), Tree=blobs, Preview=preview, Skipped=skipped };
         graph.CountFiles(files);
-        // Losing the last file or gaining the first one can activate implicit edges.
-        var directory=review ? previous.directory??=new GraphDirectory(previous,graph) : null;
+        if (graph.HasCycles || basis?.HasCycles==true) return Full("graphCycle");
+        var directory=review ? previous.directory??=new GraphDirectory(previous,basis??graph) : null;
         var owners = directory?.Owners ?? previous.Files.Keys.ToDictionary(p=>p,graph.Owner);
         var oldNames = owners.Values.OfType<string>().ToHashSet();
-        if (!oldNames.SetEquals(graph.ActiveNames)) return null;
-        if (graph.HasCycles) return null;
+        var active=graph.ActiveNames.ToHashSet(StringComparer.Ordinal);
+        if (active.Count==0) return Full("noSources");
+        var structural=new HashSet<string>(StringComparer.Ordinal);
+        if (configChanged || !oldNames.SetEquals(active))
+        {
+            if (basis==null) return Full("assemblySetChanged");
+            structural=graph.ChangedCompilations(basis);
+            // An asmref or a new folder boundary can transfer unchanged source
+            // to another unit. Rebind both ends, including newly text-only files.
+            foreach (var (path,old) in owners)
+            {
+                var owner=graph.Owner(path);
+                if (owner==old) continue;
+                if (old!=null) structural.Add(old);
+                if (owner!=null) structural.Add(owner);
+            }
+            if (changed.Count==0 && structural.Count==0) return Unchanged(skipped,true);
+        }
         var direct=changed.Select(graph.Owner).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        direct.UnionWith(structural);
         var all=graph.Dependents(direct);
         var affected=new HashSet<string>(direct,StringComparer.Ordinal);
         var moves=new Dictionary<string,Dictionary<(int,int),(int,int)>>(StringComparer.Ordinal);
@@ -75,7 +101,7 @@ sealed partial class CodeIndex
         {
             // A consumer can only be skipped when every changed file of every upstream
             // assembly it uses keeps its declaration surface. Mixed edits take the union.
-            var apiChanges=new HashSet<string>(StringComparer.Ordinal);
+            var apiChanges=new HashSet<string>(structural,StringComparer.Ordinal);
             foreach (var path in changed)
             {
                 if (graph.Owner(path) is not {} owner || apiChanges.Contains(owner)) continue;
@@ -85,12 +111,15 @@ sealed partial class CodeIndex
             }
             affected.UnionWith(graph.Dependents(apiChanges));
         }
-        if (affected.Count==oldNames.Count) return null;
+        // Keep retired units in the invalidation set to remove old incoming
+        // references, but never try to compile or count them in this revision.
+        int rebuilt=affected.Count(active.Contains);
+        if (rebuilt==active.Count) return Full("allAssembliesAffected");
         if(directory!=null) index.overlay=new Overlay(previous);
         int avoided=all.Count-affected.Count;
-        var reuse = new Reuse(previous,index,graph,owners,affected,avoided>0 ? graph.Dependencies(oldNames.Except(affected)).Intersect(affected).ToHashSet() : [],moves);
-        index.Incremental = new("partial",affected.Count,oldNames.Count-affected.Count,previous.Sha,
-            changed.Count,reuse.Required.Count-affected.Count,avoided);
+        var reuse = new Reuse(previous,index,graph,owners,affected,avoided>0 ? graph.Dependencies(active.Except(affected)).Intersect(affected).ToHashSet() : [],moves);
+        index.Incremental = new("partial",rebuilt,active.Count-rebuilt,previous.Sha,
+            changed.Count,reuse.Required.Count-rebuilt,avoided);
         Console.WriteLine($"Unity · {affected.Count} assemblies affected · {index.Incremental.Reused} reused · {avoided} saved by API comparison");
         var parse=graph.PrepareReuse(previous.Unity, reuse.Required, affected);
         var trees = new List<SyntaxTree>();
@@ -99,9 +128,11 @@ sealed partial class CodeIndex
         {
             if (done++ % 100 == 0) progress(new(0,done-1,files.Length,index.LineCount,0,0,skipped){ Partial=true });
             string[] lines=updated.TryGetValue(path,out var rows) ? rows : previous.Files[path].Lines;
-            bool share=index.overlay!=null && !changed.Contains(path) && !affected.Contains(owners.GetValueOrDefault(path)!);
+            var owner=graph.Owner(path);
+            bool share=index.overlay!=null && !changed.Contains(path) && !affected.Contains(owners.GetValueOrDefault(path)!)
+                && !affected.Contains(owner!);
             index.AddFile(share?previous.Files[path]:new SourceFile(path,lines),false);
-            if (graph.Owner(path) is {} unit && parse.Contains(unit))
+            if (owner is {} unit && parse.Contains(unit))
                 trees.Add(CSharpSyntaxTree.ParseText(string.Join('\n',lines),graph.ParseOptions(path),path:path));
         }
         index.UpdateTextIndex(previous,changed);
@@ -121,7 +152,7 @@ sealed partial class CodeIndex
         public CodeIndex Previous => previous;
         public UnityGraph Graph => graph;
         public HashSet<string> Rebuild => rebuild;
-        public HashSet<string> Required { get; } = graph.Dependencies(rebuild);
+        public HashSet<string> Required { get; } = graph.Dependencies(graph.AssemblyOrder.Where(rebuild.Contains));
         private readonly int[] ids = next.overlay==null?new int[previous.Symbols.Count]:[];
         private readonly ILookup<string?,SymbolEntry>? groups = next.overlay==null?previous.Symbols.ToLookup(s=>owners[s.Declaration.File]):null;
         private bool Retained(string path) => owners.GetValueOrDefault(path) is {} name && !rebuild.Contains(name);
@@ -210,7 +241,7 @@ sealed partial class CodeIndex
             next.References=previous.References;
             foreach(string name in rebuild)
             {
-                var part=parts[name];
+                if (!parts.TryGetValue(name,out var part)) continue; // newly introduced assembly
                 next.References-=part.References;
                 foreach(int old in part.ExternalTargets)
                     if(Retained(previous.Symbols[old].Declaration.File))Writable(Map(old));

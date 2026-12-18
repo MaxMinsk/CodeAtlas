@@ -10,10 +10,15 @@ const n=42000, repo=execFileSync(process.execPath,['tests/unity-scale.mjs',''+n]
 const durations={saved:[],RAM:[],hit:[]}
 const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8',stdio:'pipe'}).trim()
 const ids=[git('rev-parse','HEAD')]
+// --asmdef compares a PR with a real dependency change against the full build
+// path in 0.2.0. Start each side with the same history and an empty cache.
+const assemblyEdit=process.argv.includes('--asmdef')
 const path='Assets/Module419/Unit41999.cs', src=git('show','HEAD:'+path)
 for(let i=1;i<=4;i++){
  const s=src.replace('.Value();','.Value() + '+i+';')+'\n'
- execFileSync('git',['fast-import','--quiet'],{cwd:repo,input:['commit refs/heads/develop','committer Load <load@example.invalid> 171000000'+i+' +0000','data 4','test','from '+ids[i-1],'M 100644 inline '+path,'data '+Buffer.byteLength(s),s,'','done',''].join('\n')})
+ const asmdef=JSON.stringify({name:'Module419',references:['Module418','Module0','Module'+i]})
+ const config=assemblyEdit?['M 100644 inline Assets/Module419/Module419.asmdef','data '+Buffer.byteLength(asmdef),asmdef]:[]
+ execFileSync('git',['fast-import','--quiet'],{cwd:repo,input:['commit refs/heads/develop','committer Load <load@example.invalid> 171000000'+i+' +0000','data 4','test','from '+ids[i-1],'M 100644 inline '+path,'data '+Buffer.byteLength(s),s,...config,'','done',''].join('\n')})
  ids.push(git('rev-parse','HEAD'))
 }
 const sha=ids.pop()
@@ -30,7 +35,7 @@ async function req(route,params={},post=false){
 }
 async function ready(id){
  let last
- for(let i=0;i<2200;i++){
+ for(let i=0;i<9000;i++){
   const state=await req('status',id?{revision:id,sha:id}:{sha})
   if(state.stats.error)throw Error(state.stats.error)
   if(state.ready)return state.stats
@@ -47,7 +52,7 @@ try{
  console.log('main',first.elapsed,first.indexedFiles,first.managed,first.peak,first.progress.errors)
  headers={Origin:base,'Content-Type':'application/json','X-CodeAtlas-Session':first.serverId}
  const open=id=>req('revision',{id,sha},true)
- for(const i of [0,0,1,1,2,2,3,3,0,1,2,3]){
+ for(const i of assemblyEdit?[0,1,2,3]:[0,0,1,1,2,2,3,3,0,1,2,3]){
   const start=performance.now()
   const id=ids[i]
   const mem=(await req('status',{sha,revision:id}).catch(e=>{if(e.status!==410)throw e}))?.ready
@@ -57,14 +62,17 @@ try{
   const file=await req('file',{sha:id,path})
   const ms=Math.round(performance.now()-start),mode=mem?'RAM':s.cache.state
   assert(file.lines.join('\n').includes(i?' + '+i+';':'.Value();'),'Wrong revision')
-  if(mode==='saved')assert.equal(s.incremental.rebuilt,1,'Expected a single affected assembly')
-  if(s.timings && mode!=='RAM')assert.equal(s.timings.sourceFiles,mode==='saved'?1:0)
+  assert.equal(s.progress.errors,0)
+  const expected=assemblyEdit&&s.incremental.mode==='full'?420:1
+  if(mode==='saved')assert.equal(s.incremental.rebuilt,expected,'Unexpected affected assembly count')
+  if(s.timings && mode!=='RAM')assert.equal(s.timings.sourceFiles,mode==='saved'?(expected===1?1:n):0)
   durations[mode].push(ms)
   console.log(JSON.stringify({i,mode,admit:Math.round(t-start),ms,elapsed:s.elapsed,incremental:s.incremental,
     capacity:s.monitor.capacity,managed:s.managed,peak:s.peak,cachedFiles:s.unity?.cachedFiles,
     deltaBytes:s.cache.bytes,timings:s.timings}))
  }
  for(const [mode,samples] of Object.entries(durations)){
+  if(assemblyEdit&&mode!=='saved')continue
   assert.equal(samples.length,4,mode)
   samples.sort((a,b)=>a-b)
   console.log(mode,'median ms',(samples[1]+samples[2])/2,'samples',samples)

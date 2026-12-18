@@ -92,7 +92,9 @@ try{
     profile(name)
     write(join(repo,'Assets',name,name+'.asmdef'),JSON.stringify({name,references,autoReferenced:false}))
   }
-  write(join(repo,'Assets/Base/IRun.cs'),'public interface IRun { int Run(); }\nclass Broken { Missing value; }\n')
+  const contractPath=join(repo,'Assets/Base/IRun.cs')
+  const contractSource='public interface IRun { int Run(); }\nclass Broken { Missing value; }\n'
+  write(contractPath,contractSource)
   write(join(repo,'Assets/Main/Main.cs'),[
     'public static class Main','{','#if EXTRA',' public static int Read()=> 42;','#else',
     ' public static int Read()=> 7;','#endif','}'
@@ -100,6 +102,9 @@ try{
   const config=revision(9)
   write(join(repo,'Assets/Consumer/Consumer.asmdef'),JSON.stringify({name:'Consumer',references:['Base','Main']}))
   profile('Main',';OTHER')
+  write(contractPath,contractSource+'public class AddedType {}\n')
+  const all=revision(8)
+  write(contractPath,contractSource)
   const ids=Array.from({length:6},(_,i)=>revision(i))
   await session(async (branch,check)=>{
     assert.equal(branch.cache.state,'saved')
@@ -110,6 +115,12 @@ try{
     assert.equal(result.unity.cachedAssemblies,2)
     assert.equal(result.unity.cachedFiles,2)
     assert.equal((await check(config)).unity.cachedConfig,false)
+    // The API edit invalidates all consumers after reading both changes.
+    // A full rebuild should neither reread them nor fetch unchanged Main.cs.
+    const rebuilt=await check(all)
+    assert.equal(rebuilt.fullReason,'allAssembliesAffected')
+    assert.equal(rebuilt.incremental.rebuilt,3)
+    assert.equal(rebuilt.timings.sourceFiles,2)
   })
   await session(async (branch,check)=>{
     assert.equal(branch.cache.state,'hit')
@@ -120,6 +131,9 @@ try{
     // Same number of files and same file size, even on coarse file systems.
     utimesSync(join(bee,'Library/Bee/artifacts/oneEDbg.dag/Main.rsp'),1000000000,1000000000)
     const changed=await check(ids[3],true)
+    assert.equal(changed.incremental.mode,'full')
+    assert.equal(changed.fullReason,'profileChanged')
+    assert.equal(changed.timings.sourceFiles,1)
     assert.equal(changed.unity.cachedProfile,false)
     assert.equal(changed.unity.cachedAssemblies,0)
   })

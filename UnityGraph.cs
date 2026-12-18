@@ -295,6 +295,33 @@ sealed partial class UnityGraph
     public IEnumerable<string> AssemblyOrder => Active.Select(unit=>unit.Name);
     public string[] ActiveNames => Active.Select(unit=>unit.Name).Order(StringComparer.Ordinal).ToArray();
 
+    public bool CanCompareBee(UnityGraph basis) => profile!=null && basis.profile!=null &&
+        Health.EditorVersion==basis.Health.EditorVersion && profile.SameCommonInputs(basis.profile);
+
+    // Compare the inputs CodeAtlas actually gives Roslyn. The session has
+    // already checked the compiler and the fingerprints of shared DLLs.
+    // A changed path alone (e.g. ProjectSettings/EditorBuildSettings.asset)
+    // does not imply that every compilation changed.
+    public HashSet<string> ChangedCompilations(UnityGraph previous)
+    {
+        static IEnumerable<string> Inputs(UnityGraph graph,Unit u) =>
+            u.Dependencies.Where(dep=>graph.units[dep].Files>0);
+        var changed=new HashSet<string>(StringComparer.Ordinal);
+        foreach (var unit in Active)
+        {
+            if (!previous.units.TryGetValue(unit.Name,out var old) || old.Files==0 ||
+                unit.Path!=old.Path || !unit.Parse.Equals(old.Parse) ||
+                !unit.External.SetEquals(old.External) ||
+                !Inputs(this,unit).SequenceEqual(Inputs(previous,old)) ||
+                (profile!=null && !ReferenceEquals(profile,previous.profile) &&
+                    !profile.Libraries(unit.Name,unit.External).SequenceEqual(previous.profile!.Libraries(unit.Name,old.External))))
+                changed.Add(unit.Name);
+        }
+        foreach(var unit in previous.Active)
+            if(!units.TryGetValue(unit.Name,out var current) || current.Files==0)changed.Add(unit.Name);
+        return changed;
+    }
+
     public HashSet<string> Dependents(IEnumerable<string> roots)
     {
         var dependents = Active.SelectMany(unit=>unit.Dependencies

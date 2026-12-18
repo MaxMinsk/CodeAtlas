@@ -1166,6 +1166,22 @@ function updateView(update){
   const avoided=apiReused?'<div>API unchanged · '+number(apiReused)+' dependent '+(apiReused===1?'assembly':'assemblies')+' skipped</div>':''
   return '<div>'+label+base+' · '+number(rebuilt)+' rebuilt · '+number(reused)+' reused</div>'+info+avoided
 }
+function rebuildView(reason,changes,label='Full index'){
+  if(!reason)return ''
+  const why={
+    noBaseline:'No previous index available',profileChanged:'Analysis profile changed',
+    uncachedLibraries:'External libraries require a fresh check',nonUnity:'Single-assembly analysis',
+    assemblySetChanged:'Active assemblies changed',
+    allAssembliesAffected:'All assemblies affected',graphCycle:'Assembly dependency cycle',
+    configurationChanged:'Compilation settings changed',documentsOnly:'Documents only',textOnly:'Text-only mode',
+    noSources:'No indexed sources left',incrementalError:'Incremental analysis failed',
+    other:'Previous index could not be reused'
+  }[reason]
+  const counts=changes?.changedFiles==null?'':'<div>Changed paths · C# '+number(changes.changedFiles)+
+    ' · Config '+number(changes.changedConfigPaths)+' (asmdef '+number(changes.changedAsmdefs)+
+    ', asmref '+number(changes.changedAsmrefs)+')</div>'
+  return '<div>'+label+' · '+esc(why||reason)+'</div>'+counts
+}
 function unityView(u){
   if(!u)return ''
   return '<div>'+btn('assemblies','Explore dependencies','layers',number(u.assemblies)+' assemblies · '+number(u.edges)+' internal references','detailsButton')+
@@ -1235,15 +1251,16 @@ function statsPanel(compactView=false){
     ${unityHealthView(s.unityHealth)}
     ${unityView(s.unity)}
     ${updateView(s.incremental)}
+    ${rebuildView(s.fullReason,s.changes)}
     <div class="flexStats"><span>${s.documentsOnly?'Documents':s.textOnly?'Text only':s.unityMode?'Unity · Git'+(s.unityPack?' + reference pack':s.unity?.editorRefs?' + Editor DLLs':''):'Roslyn · single assembly'} · ${s.watch?'Checks every '+s.watch+'s':'Static snapshot'}</span><span>Uptime ${duration(s.uptime)}</span></div>
     ${s.autoFetch?'<div class="flexStats"><span>Fetch origin · '+number(s.autoFetch)+'s</span><span>'+(s.autoFetchAt?
       (s.autoFetchError?'Failed · ':'Updated · ')+new Date(s.autoFetchAt).toLocaleTimeString():'Waiting for first fetch')+'</span></div>':''}
     ${s.autoFetchError?'<div class="warn">'+esc(s.autoFetchError)+'</div>':''}
-    ${monitorView(s.monitor)}
+    ${monitorView(s.monitor,s.review)}
     ${diagnosticsView(s)}
   </div>`
 }
-function monitorView(m){
+function monitorView(m,review){
   if(!m)return ''
   const when=m.checked?new Date(m.checked).toLocaleTimeString():'Waiting for first check'
   const count=m.open==null?'':m.open+(m.open>=100?'+':'')+' open · '+esc(m.source)+' · '
@@ -1252,7 +1269,9 @@ function monitorView(m){
     '</span><span>'+esc(indexLabel(item))+'</span></div>').join('')||''
   const pool=[m.retained==null?'':number(m.retained)+(m.capacity==null?'':' / '+number(m.capacity))+' retained',
     m.queued?number(m.queued)+' queued':'',m.active==null?'':number(m.active)+' active'].filter(Boolean).join(' · ')
-  return poll+progress+(pool?'<div class="flexStats"><span>Review indexes</span><span>'+pool+'</span></div>':'')
+  const sample=m.currentBuild??m.lastBuild
+  const rebuild=review?'':rebuildView(sample?.fullReason,sample,m.currentBuild?'Current review · Full index':'Last review · Full index')
+  return poll+progress+(pool?'<div class="flexStats"><span>Review indexes</span><span>'+pool+'</span></div>':'')+rebuild
     +(m.error||m.failed?'<div class="warn">'+esc(m.error||m.failed)+'</div>':'')
 }
 function showStats(){

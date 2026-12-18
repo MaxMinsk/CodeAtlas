@@ -69,7 +69,8 @@ sealed partial class CodeIndex(string sha)
         }
     }
 
-    public static CodeIndex Build(GitSource git, string sha, Options options, UnityGraph? unity, Action<Stage> progress, ErrorSummary diagnostics, IndexPreview? preview)
+    public static CodeIndex Build(GitSource git, string sha, Options options, UnityGraph? unity, Action<Stage> progress,
+        ErrorSummary diagnostics, IndexPreview? preview, CodeIndex? basis, Dictionary<string,string[]?>? staged)
     {
         var time = System.Diagnostics.Stopwatch.StartNew();
         var index = new CodeIndex(sha) { History = preview?.History ?? git.History(sha), Preview=preview };
@@ -80,16 +81,38 @@ sealed partial class CodeIndex(string sha)
         index.Tree=blobs;
         bool documentsOnly=blobs.Count==0 || !options.Accepts(blobs.Keys.First());
         total=blobs.Count;
-        foreach (var (file,code) in git.ReadBlobs(blobs,options.MaxKiB,strictText:documentsOnly))
+        // A full Roslyn rebuild can still share immutable source text. Never
+        // carry over tokens or symbol IDs. Null records a skipped blob.
+        var pending=blobs;
+        if(!documentsOnly && basis is {DocumentsOnly:false,Tree:{} prior} && staged!=null)
+        {
+            pending=new(StringComparer.Ordinal);
+            foreach(var (path,oid) in blobs)
+            {
+                if(prior.GetValueOrDefault(path)==oid) staged[path]=basis.Files.GetValueOrDefault(path)?.Lines;
+                else if(!staged.ContainsKey(path)) pending.Add(path,oid);
+            }
+        }
+        else staged=null;
+        using var reader=git.ReadBlobs(pending,options.MaxKiB,strictText:documentsOnly).GetEnumerator();
+        foreach (var file in blobs.Keys)
         {
             if (read % 25 == 0) progress(new(0,read,total,index.LineCount,0,0,index.Skipped));
             read++;
-            if (code == null) { index.Skipped++; continue; }
-            index.AddFile(new SourceFile(file,code.Split('\n')));
+            string? code=null;
+            if(staged==null || !staged.TryGetValue(file,out var lines))
+            {
+                if(!reader.MoveNext() || reader.Current.Path!=file) throw new InvalidDataException("Missing source blob");
+                code=reader.Current.Code;
+                lines=code?.Split('\n');
+            }
+            if (lines == null) { index.Skipped++; continue; }
+            index.AddFile(new SourceFile(file,lines));
             if (documentsOnly) continue;
             var settings = unity == null ? parse : unity.ParseOptions(file);
-            if (!options.TextOnly && settings != null) trees.Add(CSharpSyntaxTree.ParseText(code, settings, path:file));
+            if (!options.TextOnly && settings != null) trees.Add(CSharpSyntaxTree.ParseText(code??string.Join('\n',lines), settings, path:file));
         }
+        if(reader.MoveNext()) throw new InvalidDataException("Unexpected source blob");
         if (!documentsOnly && index.Files.Count == 0)
             throw new InvalidOperationException($"Could not read any of the {index.Skipped} C# files in {sha[..7]}. Check file sizes and --max-kib ({options.MaxKiB} KiB).");
         if (!documentsOnly && !options.TextOnly)

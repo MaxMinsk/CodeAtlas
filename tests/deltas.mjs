@@ -210,6 +210,97 @@ async function readReview(primary,earlier,expected){
   })
 }
 
+// Isolate these assemblies from the scale fixture, while keeping all snapshots
+// in the same repository. Each historical commit is compared with develop,
+// never with whichever review was opened immediately before it.
+async function checkReviewConfiguration(){
+  const root='Assets/Config'
+  const bee=join(workspace,'bee')
+  const [,version,location]=[...execFileSync('dotnet',['--list-runtimes'],{encoding:'utf8'})
+    .matchAll(/^Microsoft\.NETCore\.App (10\.\S+) \[(.+)\]\r?$/gm)].at(-1)
+  const dag=join(bee,'Library/Bee/artifacts/configEDbg.dag')
+  mkdirSync(dag,{recursive:true})
+  for(const name of ['One','Two','Consumer','Stable','Optional','Extra']){
+    writeFileSync(join(dag,name+'.rsp'),'-define:UNITY_EDITOR;'+name+'\n-r:"'+join(location,version,'System.Private.CoreLib.dll')+'"\n')
+  }
+  const options=['--include',root,'--unity-refs',bee]
+  const unit=(name,...references)=>write(root+'/'+name+'/Unit.asmdef',
+    JSON.stringify({name,references,autoReferenced:false}))
+  const cases=[]
+  const revision=(label,mode='partial')=>cases.push({label,sha:commit(label),mode})
+  const reader=root+'/Consumer/Reader.cs'
+  const read='public class Reader : IValue { public int Read() => Switchboard.Earlier(); }'
+  // Identical type names in separate assemblies make a wrong dependency look
+  // plausible. Calls, tokens and implementations must all follow the new edge.
+  for(const [provider,value] of [['One',1],['Two',2]]){
+    unit(provider)
+    write(root+'/'+provider+'/Library.cs',`public interface IValue { int Read(); }
+public static class Switchboard { public static int Earlier() => ${value}; }`)
+  }
+  unit('Consumer','One')
+  write(reader,read)
+  unit('Stable')
+  write(root+'/Stable/Unit091.cs','public class Unit091 { public int Value() => 91; }')
+  const redirect=owner=>write(root+'/Redirect/Owner.asmref',JSON.stringify({reference:owner}))
+  redirect('One')
+  write(root+'/Redirect/Proxy.cs','public class Proxy { public int Get() => Switchboard.Earlier(); }')
+  revision('Removed assembly')
+  unit('Optional','One')
+  write(root+'/Optional/Optional.cs','public class Optional { public int Use() => Switchboard.Earlier(); }')
+  unit('Extra','Two')
+  write(root+'/Extra/Extra.cs','public class Extra { public int Use() => Switchboard.Earlier(); }')
+  revision('Added assembly')
+  git('rm','-r',root+'/Extra')
+  redirect('Two')
+  revision('asmref moves unchanged source')
+  redirect('One')
+  unit('Consumer','Two')
+  revision('asmdef reference change only')
+  write(reader,read.replace('Earlier()','Earlier() + 7'))
+  revision('asmdef plus source edit')
+  unit('Consumer','One')
+  write(reader,read)
+  write('ProjectSettings/EditorBuildSettings.asset','EditorBuildSettings: {}')
+  write('Packages/manifest.json','{"dependencies":{}}')
+  revision('Non-compiler Unity metadata','unchanged')
+  git('rm','ProjectSettings/EditorBuildSettings.asset','Packages/manifest.json')
+  const primary=commit('Current Unity configuration')
+
+  for(const test of cases){
+    test.fresh=await withServer([...options,'--ref',test.sha,'--no-cache'],async server=>{
+      const full=await server.ready()
+      assert.equal(full.stats.incremental.mode,'full')
+      assert.equal(full.stats.progress.errors,0,test.label)
+      return capture(server,full)
+    })
+  }
+  for(const state of ['saved','hit']){
+    await withServer([...options,'--ref','develop'],async server=>{
+      const main=await server.ready()
+      assert.equal(main.sha,primary)
+      const original=await capture(server,main)
+      for(const {sha,label,mode,fresh} of cases){
+        await server.open(main,sha)
+        const review=await server.ready(sha)
+        const {cache,incremental}=review.stats
+        assert.equal(review.stats.unityHealth.source,'bee')
+        assert.equal(review.stats.fullReason,null,label)
+        assert(review.stats.changes.changedConfigPaths>0,label)
+        assert.equal(review.stats.timings.sourceFiles,state==='hit'||label==='Non-compiler Unity metadata'?0:
+          label==='Added assembly'||label==='asmdef plus source edit'?1:0,label)
+        const expected=mode==='unchanged'?'reused':state
+        assert.equal(cache.state,expected,label)
+        assert.equal(cache.baseSha,primary,label)
+        assert.equal(incremental.mode,expected==='hit'?'hit':mode,label)
+        assert(incremental.reused>0,label+' should reuse the independent assembly')
+        assert.deepEqual(await capture(server,review),fresh,label+' differs from the full graph')
+        assert.deepEqual(await capture(server,main),original,label+' mutated develop')
+        console.log('PASS: '+label+' ('+expected+', '+incremental.rebuilt+' rebuilt, '+incremental.reused+' reused)')
+      }
+    })
+  }
+}
+
 function exerciseBudget(recentlyRead){
   const root=join(workspace,'budget')
   const deltas=join(root,'review-deltas')
@@ -358,6 +449,7 @@ public sealed class Worker : IRead {
         overlay.symbols.reduce((n,s)=>n+s.implementations.length,0)+' implementations, unchanged develop')
     })
   }
+  await checkReviewConfiguration()
 }finally{
   rmSync(workspace,{recursive:true,force:true,maxRetries:3})
 }

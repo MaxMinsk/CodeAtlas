@@ -1,43 +1,88 @@
 import {renderDiff} from './diff.js'
+import {createDiffPreferences} from './diff-preferences.js'
 import {avatar} from './avatars.js'
 import {reviewNavigation} from './review-navigation.js'
 
-export function githubDrafts({repo,number,head,path,accountId}, storage=()=>sessionStorage){
-  if(!repo||!number||!head||!path||!accountId)return null
-  const prefix='atlas.reviewDraft.'+JSON.stringify([repo,number,head,path,accountId])+'.'
-  const key=target=>prefix+JSON.stringify([target.line,target.side,target.commentId||0])
-  return {
-    load(){
+const draftPrefix='atlas.reviewDraft.'
+// CodeAtlas issues a new provider ID even when switching back to the same verified login.
+// Keep its original draft namespace within this server session, never for publishing.
+export function draftAccount({accountId,reviewer},serverId,storage=()=>sessionStorage){
+  if(!accountId||!reviewer||!serverId)return accountId
+  try{
+    const session=storage()
+    const key='atlas.draftAccount.'+JSON.stringify([serverId,reviewer.toLowerCase()])
+    const original=session.getItem(key)
+    if(original)return original
+    session.setItem(key,accountId)
+  }catch{/* The composer will report any storage failure on input. */}
+  return accountId
+}
+
+const draftKey=({repo,number,head,path,accountId},target)=>
+  draftPrefix+JSON.stringify([repo,number,head,path,accountId])+'.'+JSON.stringify([target.line,target.side,target.commentId||0])
+
+// Include older heads for manual recovery only. Never let one damaged record hide the others.
+export function reviewDrafts({repo,number,accountId},storage=()=>sessionStorage){
+  const drafts=[]
+  if(!repo||!number||!accountId)return drafts
+  const prefix=draftPrefix+JSON.stringify([repo,number]).slice(0,-1)+','
+  try{
+    const session=storage()
+    for(let i=0;i<session.length;i++){
+      const name=session.key(i)
+      if(!name?.startsWith(prefix))continue
       try{
-        const session=storage()
-        let latest
-        for(let i=0;i<session.length;i++){
-          const name=session.key(i)
-          if(!name?.startsWith(prefix))continue
-          const draft=JSON.parse(session.getItem(name))
-          if(!draft?.target||name!==key(draft.target)||typeof draft.body!=='string'||!draft.body||
-            !(draft.updated>0)||!['LEFT','RIGHT'].includes(draft.target.side)||
-            !Number.isSafeInteger(draft.target.line)||draft.target.line<0||
-            (draft.target.commentId
-              ? !Number.isSafeInteger(draft.target.commentId)||draft.target.commentId<1
-              : draft.target.line===0||typeof draft.target.text!=='string'))continue
-          if(!latest||draft.updated>latest.updated)latest=draft
-        }
-        return latest
-      }catch{return undefined}
+        const [,,head,path,account]=JSON.parse(name.slice(draftPrefix.length,name.lastIndexOf('].[')+1))
+        if(account!==accountId||!head||!path||typeof head!=='string'||typeof path!=='string')continue
+        const {target,body,updated}=JSON.parse(session.getItem(name))
+        if(!target||name!==draftKey({repo,number,head,path,accountId},target)||typeof body!=='string'||!body||
+          !Number.isFinite(updated)||updated<=0||!['LEFT','RIGHT'].includes(target.side)||
+          !Number.isSafeInteger(target.line)||target.line<0||
+          (target.commentId
+            ? !Number.isSafeInteger(target.commentId)||target.commentId<1
+            : target.line===0||typeof target.text!=='string'))continue
+        drafts.push({head,path,target,body,updated})
+      }catch{continue}
+    }
+  }catch{return []}
+  return drafts.sort((a,b)=>b.updated-a.updated)
+}
+
+export function githubDrafts(scope, storage=()=>sessionStorage){
+  const {repo,number,head,path,accountId}=scope
+  if(!repo||!number||!head||!path||!accountId)return null
+  return {
+    error:'',
+    load(target){
+      return reviewDrafts(scope,storage).find(d=>d.head===head&&d.path===path&&
+        (!target||d.target.line===target.line&&d.target.side===target.side&&
+          (target.commentId===undefined||target.commentId===(d.target.commentId||0))))
     },
     save(target,body){
+      this.error=''
+      this.unverified=false
       try{
         const session=storage()
-        if(body)session.setItem(key(target),JSON.stringify({target,body,updated:Date.now()}))
-        else session.removeItem(key(target))
-        return true
-      }catch{return false}
+        const key=draftKey(scope,target)
+        const value=body?JSON.stringify({target,body,updated:Date.now()}):null
+        if(body)session.setItem(key,value)
+        else session.removeItem(key)
+        this.unverified=Boolean(body)
+        if(session.getItem(key)===value){
+          this.unverified=false
+          return true
+        }
+        this.error='Could not verify the change in tab storage.'
+      }catch(error){
+        this.error=error.name==='QuotaExceededError'?'Tab storage is full.':
+          error.name==='SecurityError'?'The browser blocked tab storage.':'Tab storage is unavailable.'
+      }
+      return false
     }
   }
 }
 
-export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,snippet}){
+export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,snippet,chooseReviewAccount}){
   const root=document.getElementById('reviews')
   const find=selector=>root.querySelector(selector)
   const many=selector=>Array.from(root.querySelectorAll(selector))
@@ -50,16 +95,28 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   const chip=p=>'<span class="rv-state rv-'+esc(p.state)+'">'+(p.draft?'Draft':states[p.state]||'Unknown')+'</span>'
   const link=url=>/^https:\/\/github\.com\//.test(url)?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">GitHub ↗</a>':''
   const short=id=>id?.slice(0,8)
-  const githubSetup='Choose an account in Settings → Git & GitHub, or run gh auth login on the server and restart CodeAtlas.'
+  const githubSetup='Choose a review account in the PR or in Project settings → Git & GitHub.'
+  const canChooseAccount=row=>row?.number&&row.repo===config.origin&&!config.demo&&!config.offline
+  const readOnlyReason=(row,data)=>row.source==='git'?'Only Git refs are available. Comments require GitHub API access.':
+    data.readOnlyReason||'GitHub comments are unavailable for this account or the PR is locked.'
+  function reviewAccount(row,data){
+    if(!row.number||row.source==='demo')return ''
+    const author=data.canComment&&data.reviewer?'Posting as @'+esc(data.reviewer):''
+    if(!canChooseAccount(row))return author?'<span class="clip">'+author+'</span>':''
+    const title=author?'Change review account · @'+data.reviewer:readOnlyReason(row,data)
+    return '<button type="button" data-rv="account" aria-haspopup="dialog" title="'+esc(title)+'">'+
+      (author||'Choose review account')+'</button>'
+  }
   const active=()=>root.open
   const dirty=()=>!!find('[data-dirty="true"]')
   const mobile=()=>matchMedia('(max-width:849px)').matches
-  const filesOverlay=()=>matchMedia('(max-width:1080px)').matches
+  const filesOverlay=matchMedia('(max-width:1080px)')
   let config,view,repo='',author='',query='',state='all',path='',preferred='',rows=[],selected,details,focused=-1
   let generation=0,detailId=0,fileId=0,lastHash='',timer,refreshTimer,obsolete=false,loadingList=false
   const authors=new Set(),commitAuthors=new Set()
   let commitAuthor="",commitQuery="",fileQuery=""
   let viewed=new Set(),anchor,diffView,commentFiles=new Map(),refreshing,blockedAccount
+  let draftScope,resume
   function notesKey(){return 'atlas.demoNotes.'+rowKey(selected)+'.'+details.headSha}
   function demoNotes(){
     try{
@@ -73,6 +130,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(!details.pull||!details.headSha)return
     try{
       const saved=JSON.parse(localStorage.getItem(viewKey()))
+      if(saved?.head&&saved.head!==details.headSha&&saved.paths?.length)return true
       if(saved?.head===details.headSha&&Array.isArray(saved.paths)){
         const paths=new Set(saved.paths)
         for(const f of details.files)if(paths.has(f.path))viewed.add(f.path)
@@ -96,10 +154,12 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   function accountChanged(data){
     blockedAccount=data
+    find('.rd-drafts')?.close()
+    markDrafts()
     const notice=find('.rv-notice')
     notice.hidden=false
     notice.textContent=dirty()
-      ?'The GitHub account changed. Copy or cancel your draft, then refresh this review.'
+      ?'The GitHub account changed. Keep or discard your draft, then refresh this review.'
       :'The GitHub account changed. Refresh this review before publishing comments.'
   }
   function proceed(){
@@ -107,11 +167,19 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     find('.rd-input')?.focus()
     const notice=find('.rv-notice')
     notice.hidden=false
-    notice.textContent=selected?.source==='demo'?'Save or cancel your demo comment first.':'Publish or cancel your draft before leaving this diff.'
+    notice.textContent=find('.rd-input')?.disabled?'Wait for the comment to finish saving.':
+      'Choose Keep draft to leave without posting, or Discard draft to delete your text.'
+    notice.dataset.draftMessage=notice.textContent
     return false
   }
   function close(){
     if(!proceed())return
+    if(details?.pull&&draftScope&&blockedAccount!==details){
+      const drafts=reviewDrafts(draftScope)
+      const latest=drafts.find(d=>d.head===details.headSha)
+      if(drafts.length)resume={number:selected.number,repo:selected.repo,source:selected.source,
+        preferred:latest?.path||details.files[focused]?.path,anchor:latest?{...latest.target,head:latest.head}:anchor}
+    }
     generation++;detailId++;fileId++
     clearInterval(refreshTimer);clearTimeout(timer)
     root.close()
@@ -189,7 +257,12 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     root.innerHTML='<div class="rv-top">'+control('close','<span>Code</span>','arrow-left')+
       (window.__TAURI__?.core?.invoke?'<button class="projectPicker" aria-haspopup="dialog" title="Switch project"><strong class="clip">'+esc(getStatus().stats.name)+'</strong>'+icon('chevron-down','small')+'</button>':'<strong class="rv-brand">'+esc(getStatus().stats.name)+'</strong>')+'<i></i>'+
       '<div class="rv-tabs">'+control('pulls','Pull requests')+control('commits','Commits')+'</div>'+
-      '<div class="spacer"></div><span class="rv-live"></span>'+control('refresh','<span>Refresh</span>','refresh-cw')+
+      '<div class="spacer"></div><span class="rv-live"></span>'+
+      '<button type="button" popovertarget="rv-shortcuts" title="Review shortcuts" aria-label="Review shortcuts">'+icon('keyboard')+'</button>'+
+      '<div id="rv-shortcuts" popover><strong>Review shortcuts</strong>'+
+      '<div>Next file <kbd>J</kbd></div><div>Previous file <kbd>K</kbd></div>'+
+      (view==='pulls'?'<div>Toggle viewed <kbd>V</kbd></div><p>Viewed marks are saved in this browser and reset when the PR head SHA changes.</p>':'')+
+      '</div>'+control('refresh','<span>Refresh</span>','refresh-cw')+
       '<button data-rv="close" title="Close (Esc)" aria-label="Close review">'+icon('x')+'</button></div>'+
       '<div class="rv-notice" role="alert" hidden></div><div class="rv-layout">'+
       '<div class="rv-side"><div class="rv-filters"></div><div class="rv-list" aria-label="Review queue"></div>'+
@@ -247,6 +320,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     }
   }
   function rowKey(r){return r.number?r.repo+'#'+r.number:r.sha}
+  const diffPreferences=createDiffPreferences()
   function selectedRow(r){return selected&&(rowKey(selected)===rowKey(r)||!r.number&&selected.sha?.startsWith(r.sha))}
   function list(){
     const current=find('.rv-list')
@@ -303,12 +377,13 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           const {list:batch,source:via,repository,auth}=res.value
           if(quiet&&details?.pull&&selected?.source==='github'&&selected.repo===repository&&
             Object.hasOwn(res.value,'accountId')&&res.value.accountId!==details.accountId){
-            accountChanged(details)
+            if(dirty())accountChanged(details)
+            else void refreshPull()
             return
           }
           if(res.value.limited)warnings.push(repository+' · Showing up to 300 Git refs, prioritizing open PRs.')
           if(!source||via==='git')source=via
-          if(auth==='anonymous')warnings.push('Public GitHub access · '+githubSetup)
+          if(auth==='anonymous')warnings.push('Public GitHub access'+(repository===config.origin?' · '+githubSetup:' · '+repository))
           for(const person of batch.authors)authors.add(person)
           pageRows.push(...batch.items.map(r=>({...r,repo:repository,source:via})))
           more||=batch.more
@@ -370,34 +445,41 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(id!==detailId)return
       details=data
       if(row.source==='demo')data.comments=demoNotes()
+      draftScope=row.number?{repo:row.repo,number:row.number,head:data.headSha,
+        accountId:row.source==='demo'?'demo':draftAccount(data,getStatus().stats.serverId)}:null
       fileQuery=''
-      readViewed()
+      const viewedReset=readViewed()
       if(!row.number)selected={...row,sha:data.sha}
       else selected={...row,...data.pull}
       listHighlight()
       const p=data.pull
       const [title,...rest]=p?[p.title]:data.message.split('\n')
       const description=(p?data.body:rest.join('\n')).trim()
-      const head=p?chip(p)+'<span>#'+p.number+'</span>':'<code>'+esc(short(data.sha))+'</code>'
+      const head=p?chip(p)+'<span class="rv-number">#'+p.number+'</span>':'<code>'+esc(short(data.sha))+'</code>'
       const by=avatar((p||data).author,p?.avatarId)+esc((p||data).author||'Unknown')+' · '+date((p||data).date)
-      const context=p?esc(row.repo)+' · '+esc(data.head)+' → '+esc(data.base):'Parent '+esc(short(data.parent)||'—')
+      const branches=p?esc(data.head)+' → '+esc(data.base):'Parent '+esc(short(data.parent)||'—')
       const files=data.files
       const sum=k=>files.reduce((n,f)=>n+f[k],0)
       work.innerHTML='<div class="rv-summary"><div class="rv-summary-top">'+control('back','List','arrow-left')+head+
-        '<span class="clip">'+by+'</span><div class="spacer"></div>'+
+        '<span class="rv-brief clip" title="'+branches+'">'+branches+'</span>'+
+        '<span class="rv-by clip">'+by+'</span><div class="spacer"></div>'+
         (localRevision()&&localRevision()!==getStatus().sha?control('browse','Browse '+short(localRevision())):'')+
-        control('copy','Copy link','link')+(p?link(p.url):'')+'</div>'+
-        '<h2>'+esc(title)+'</h2><div class="rv-branch">'+context+'</div>'+
-        (description?'<details><summary>Description</summary><div>'+esc(description)+'</div></details>':'')+
+        control('copy','Copy link','link')+(p?link(p.url):'')+reviewAccount(row,data)+
+        '<button type="button" data-rv="summary" aria-expanded="true" aria-controls="rv-description" title="Collapse description" aria-label="Collapse description"><span>Description</span>'+icon('chevron-down')+'</button></div>'+
+        '<div id="rv-description"><h2>'+esc(title)+'</h2><div class="rv-branch">'+(p?esc(row.repo)+' · ':'')+branches+'</div>'+
+        (description?'<details class="rv-body"><summary>Description</summary><div>'+esc(description)+'</div></details>':'')+
         (p?'<details class="rv-comments"><summary></summary><div class="rv-comment-list"></div></details>':'')+
+        (viewedReset?'<small class="rv-warn" role="status">Viewed marks reset because the PR head SHA changed to '+esc(short(data.headSha))+'.</small>':'')+
         (data.truncated?'<small class="rv-warn">Some files or patches are incomplete.</small>':'')+
         (row.source==='demo'?'<div class="rv-demo">Demo · Use + on a line to try comments in this tab only.'+control('clear-notes','Clear demo comments')+'</div>':'')+
-        (p&&row.source==='github'&&!data.canComment?'<small class="rv-warn">Read-only review · '+esc(githubSetup)+'</small>':'')+
-        '</div><div class="rv-filesbar">'+control('toggle-files','<span>'+files.length+(files.length===1?' file':' files')+'</span>','list-tree')+
+        (p&&row.source!=='demo'&&!data.canComment?'<small class="rv-warn">Read-only · '+esc(readOnlyReason(row,data))+'</small>':'')+
+        '</div></div><div class="rv-filesbar">'+control('toggle-files',files.length>1?'<span class="rv-counter"></span>':files.length?'Files':'0 files','list-tree')+
+        (files.length>1?control('prev','','arrow-up')+control('next','','arrow-down'):'')+
         '<span class="rv-green">+'+sum('additions')+'</span><span class="rv-red">−'+sum('deletions')+'</span>'+
-        '<div class="spacer"></div>'+(p&&files.length?control('viewed','Viewed')+control('unread','Next unread'):'')+
-        '<span class="rv-counter"></span>'+control('prev','','arrow-up')+control('next','','arrow-down')+'</div>'+
-        '<div class="rv-main"><div class="rv-files">'+
+        (p?'<button type="button" data-rv="drafts" hidden></button>':'')+
+        '<div class="spacer"></div>'+(p&&files.length>1?'<span class="rv-progress" role="status"></span>'+control('unread','Next unread'):'')+
+        (p&&files.length?control('viewed','Mark viewed'):'')+'</div>'+
+        '<div class="rv-main'+(files.length<=1?' rv-collapsed':'')+'"><div class="rv-files" id="rv-tree">'+
         (files.length>4?'<input id="rv-findfile" type="search" placeholder="Filter files" aria-label="Filter changed files">':'')+
         '<div class="rv-filelist"></div></div><div class="rv-diff"></div></div>'
       const search=find('#rv-findfile')
@@ -410,10 +492,20 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           }
         }
       }
-      find('[data-rv="prev"]').title='Previous file (K)'
-      find('[data-rv="next"]').title='Next file (J)'
+      const tree=find('[data-rv="toggle-files"]')
+      tree.disabled=!files.length
+      tree.setAttribute('aria-controls','rv-tree')
+      syncTree()
+      if(files.length>1){
+        find('[data-rv="prev"]').title='Previous file (K)'
+        find('[data-rv="next"]').title='Next file (J)'
+      }
       renderFiles()
       let chosen=files.findIndex(f=>f.path===(preferred||path)||f.previousPath&&(f.previousPath===(preferred||path)))
+      if(chosen<0&&draftScope&&!preferred){
+        const recent=reviewDrafts(draftScope).find(d=>d.head===data.headSha)
+        if(recent)chosen=files.findIndex(f=>f.path===recent.path)
+      }
       if(chosen<0)chosen=files.findIndex(f=>f.path.endsWith('.cs')&&!viewed.has(f.path))
       if(chosen<0)chosen=files.findIndex(f=>!viewed.has(f.path))
       const matching=files[chosen]?.path===preferred&&(!requested?.head||requested.head===data.headSha)
@@ -425,7 +517,6 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       preferred=''
       if(files.length)await showFile(Math.max(0,chosen),matching?requested:null)
       else{
-        find('.rv-main').classList.add('rv-collapsed')
         find('.rv-diff').innerHTML=note(data.truncated?description||'Files unavailable.':'No files changed.')
         setLink()
       }
@@ -450,6 +541,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     }
     const list=find('.rv-comments')
     if(list){
+      list.hidden=!comments.length
       list.querySelector('summary').textContent=comments.length+' inline '+(comments.length===1?'comment':'comments')
       list.querySelector('.rv-comment-list').innerHTML=comments.map((c,i)=>{
         const location=esc(c.path||'File unavailable')+(c.fileLevel?' · File comment':
@@ -459,7 +551,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           ' · File outside this diff</small><p>'+esc(c.body)+'</p>'+link(c.url)+'</article>'
         return '<button type="button" data-rvcomment="'+i+'"><strong>'+location+'</strong><small>'+author+
           ' · '+esc((c.body||'').slice(0,150))+'</small></button>'
-      }).join('')||note('No inline comments.')
+      }).join('')
     }
     find('.rv-filelist').innerHTML=details.files.map((f,i)=>{
       if(fileQuery&&!f.path.toLowerCase().includes(fileQuery))return ''
@@ -482,7 +574,85 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(index!==focused||!diffView)await showFile(index)
     if(details===data&&index===focused)diffView?.revealComment(comment)
   }
+  function markDrafts(){
+    const button=find('[data-rv="drafts"]')
+    if(!button)return
+    const drafts=blockedAccount===details?[]:reviewDrafts(draftScope)
+    const paths=new Set(drafts.map(d=>d.path))
+    const older=drafts.some(d=>d.head!==draftScope.head)
+    const warning=find('.rv-draft-warning')
+    if(!older)warning?.remove()
+    else if(!warning)find('#rv-description')?.insertAdjacentHTML('beforeend',
+      '<small class="rv-warn rv-draft-warning" role="status">This PR has older drafts. Open Drafts and check the original lines before copying your text.</small>')
+    button.hidden=!drafts.length
+    button.innerHTML='✎ <span>Drafts</span> '+drafts.length+(older?' !':'')
+    button.title=older?'Drafts from an older revision. Check line positions manually.':'Drafts saved in this tab'
+    button.setAttribute('aria-label',button.title+' ('+drafts.length+')')
+    for(const file of many('[data-rvfile]')){
+      const marker=file.querySelector('.rd-draft-mark')
+      if(!paths.has(details.files[+file.dataset.rvfile].path))marker?.remove()
+      else if(!marker)file.insertAdjacentHTML('beforeend','<span class="rd-draft-mark" title="Draft saved in this tab" aria-label="Saved draft">✎</span>')
+    }
+  }
+  function showDrafts(){
+    const drafts=reviewDrafts(draftScope)
+    const dialog=document.createElement('dialog')
+    dialog.className='rd-drafts'
+    dialog.setAttribute('aria-label','Drafts in this tab')
+    dialog.innerHTML='<div class="bar"><strong>Drafts in this tab · #'+selected.number+'</strong><div class="spacer"></div><button>Close</button></div>'+
+      drafts.map((draft,i)=>{
+        const {target,path,head,body}=draft
+        const previous=head!==draftScope.head
+        const line=target.line?(target.side==='LEFT'?'−':'+')+target.line:'File'
+        const location=esc(path)+' · '+line+(target.commentId?' · Reply #'+target.commentId:'')+' · '+esc(short(head))
+        return '<article><strong>'+location+'</strong>'+
+          (previous?'<p class="rv-warn">Older revision. Check the line in the current diff and copy your text to a new comment manually.</p>':'')+
+          (target.text?'<code>'+esc(target.text)+'</code>':'')+
+          '<p class="rd-draft-text">'+esc(body)+'</p><div class="bar">'+
+          (!previous&&details.files.some(f=>f.path===path)?'<button data-resume="'+i+'">Resume draft</button>':'')+
+          '<button data-copy="'+i+'">Copy text</button><button data-discard="'+i+'">Discard draft</button></div></article>'
+      }).join('')+'<div class="rd-error" role="alert"></div>'
+    dialog.querySelector('button').onclick=()=>dialog.close()
+    dialog.onclose=()=>dialog.remove()
+    dialog.onkeydown=event=>event.stopPropagation()
+    dialog.onclick=async event=>{
+      event.stopPropagation()
+      const button=event.target.closest('button')
+      if(!button)return
+      const {resume,copy,discard}=button.dataset
+      const draft=drafts[resume??copy??discard]
+      if(!draft)return
+      if(copy!=null){
+        try{await navigator.clipboard.writeText(draft.body);button.textContent='Copied'}
+        catch{
+          getSelection().selectAllChildren(button.closest('article').querySelector('.rd-draft-text'))
+          button.textContent='Press Ctrl+C'
+        }
+      }else if(discard!=null){
+        const store=githubDrafts({...draftScope,head:draft.head,path:draft.path})
+        if(!store.save(draft.target,'')){
+          dialog.querySelector('.rd-error').textContent='Could not discard the draft. '+store.error
+          return
+        }
+        dialog.close()
+        markDrafts()
+        if(draft.head===draftScope.head&&draft.path===details.files[focused]?.path)void showFile(focused,anchor)
+      }else{
+        dialog.close()
+        const index=details.files.findIndex(f=>f.path===draft.path)
+        await showFile(index,draft.target,{...draft.target,commentId:draft.target.commentId||0})
+        if(index===focused&&diffView&&!find('.rd-input')){
+          const notice=find('.rv-notice')
+          notice.hidden=false
+          notice.textContent='This line is unavailable. Open Drafts to compare and copy your text manually.'
+        }
+      }
+    }
+    find('.rv-work').append(dialog)
+    dialog.showModal()
+  }
   function markFile(){
+    markDrafts()
     for(const el of many('[data-rvfile]')){
       el.classList.toggle('rv-current',+el.dataset.rvfile===focused)
       el.classList.toggle('rv-read',viewed.has(details.files[+el.dataset.rvfile].path))
@@ -492,15 +662,39 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const checked=viewed.has(details.files[focused]?.path)
       toggle.disabled=focused<0
       toggle.setAttribute('aria-pressed',checked)
-      toggle.textContent=(checked?'✓ ':'')+'Viewed '+viewed.size+'/'+details.files.length
-      toggle.title='Mark file as viewed in this browser (V)'
-      find('[data-rv="unread"]').disabled=!details.files.some((f,i)=>i!==focused&&!viewed.has(f.path))
+      toggle.textContent=checked?'✓ Viewed':'Mark viewed'
+      toggle.title=(checked?'Mark unread':'Mark viewed')+' (V) · Saved locally for this PR head SHA'
+      if(details.files.length>1){
+        find('.rv-progress').textContent=viewed.size+' of '+details.files.length+' viewed'
+        find('[data-rv="unread"]').disabled=!details.files.some((f,i)=>i!==focused&&!viewed.has(f.path))
+      }
     }
+    if(details.files.length<2)return
     find('[data-rv="prev"]').disabled=focused<=0
     find('[data-rv="next"]').disabled=focused<0||focused>=details.files.length-1
-    find('.rv-counter').textContent=focused<0?'':(focused+1)+' / '+details.files.length
+    find('.rv-counter').textContent=focused<0?details.files.length+' files':'File '+(focused+1)+' of '+details.files.length
   }
-  async function showFile(i,position){
+  function syncTree(){
+    const tree=find('[data-rv="toggle-files"]')
+    if(!tree)return
+    const classes=find('.rv-main').classList
+    const expanded=filesOverlay.matches?classes.contains('rv-expanded'):!classes.contains('rv-collapsed')
+    tree.setAttribute('aria-expanded',expanded)
+    tree.title=expanded?'Hide changed files':'Show changed files'
+  }
+  filesOverlay.addEventListener('change',syncTree)
+  function compactSummary(compact){
+    const summary=find('.rv-summary')
+    const toggle=find('[data-rv="summary"]')
+    summary.classList.toggle('rv-compact',compact)
+    toggle.setAttribute('aria-expanded',!compact)
+    toggle.title=compact?'Show description':'Collapse description'
+    toggle.setAttribute('aria-label',toggle.title)
+    const body=find('.rv-body')
+    if(!compact&&body)body.open=true
+    summary.scrollTop=0
+  }
+  async function showFile(i,position,focusDraft){
     if(!details?.files[i]||!proceed())return
     if(fileQuery&&!details.files[i].path.toLowerCase().includes(fileQuery)){
       find('#rv-findfile').value=fileQuery=''
@@ -513,7 +707,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     anchor=null
     focused=i;markFile();setLink()
     find('[data-rvfile="'+i+'"]')?.scrollIntoView({block:'nearest'})
-    if(filesOverlay())find('.rv-main').classList.remove('rv-expanded')
+    if(filesOverlay.matches){
+      find('.rv-main').classList.remove('rv-expanded')
+      syncTree()
+    }
     dest.innerHTML=loading('Loading diff…')
     try{
       let file=data.files[i]
@@ -558,15 +755,36 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const canComment=(demo||data.canComment)&&!file.truncated&&!file.binary
       const commentHint=canComment?null:
         !row.number?'This is a commit diff. Open the pull request in Pull requests to comment on its changed lines.':
-        row.source==='git'?'Read-only Git refs. '+githubSetup+' Then refresh the PR.':
-        !data.canComment?githubSetup+' Locked PRs do not accept comments.':
+        !data.canComment?'Read-only · '+readOnlyReason(row,data):
         file.binary?'Binary files do not support new line comments.':
         'This patch is incomplete. Open the PR on GitHub to start a new line comment.'
-      const draftStore=github?githubDrafts({repo:row.repo,number:row.number,head:data.headSha,path,accountId:data.accountId}):null
+      const draftStore=(github||demo)&&blockedAccount!==data?githubDrafts({...draftScope,path}):null
       diffView=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,
+        viewMode:diffPreferences(rowKey(row)),
         onComment:submitComment,onReply:github?input=>submitComment(input,true):null,draftStore,
+        focusDraft,onDraftChange:message=>{
+          if(seq!==fileId)return
+          if(blockedAccount===data&&!dirty())return void refreshPull()
+          markDrafts()
+          const notice=find('.rv-notice')
+          if(message){notice.hidden=false;notice.textContent=message}
+          else if(!dirty()&&notice.textContent===notice.dataset.draftMessage)notice.hidden=true
+        },
         reviewer:github?{login:data.reviewer,avatarId:data.reviewerAvatarId}:null,
         demo,onSelect,focusLine:position?.line,focusSide:position?.side})
+      const scroll=dest.querySelector('.rd-scroll')
+      // Replacing a focused diff control (or hiding the files overlay) can
+      // leave focus on the body. Preserve keyboard navigation through J/K.
+      if(active()&&document.activeElement===document.body)scroll?.focus({preventScroll:true})
+      // Fold once per file so reopening the description keeps it visible while reading.
+      scroll?.addEventListener('scroll',function startReading(){
+        if(scroll.scrollTop<32||!scroll.isConnected)return
+        scroll.removeEventListener('scroll',startReading)
+        compactSummary(true)
+      })
+      if(commentHint&&!data.canComment&&canChooseAccount(row)){
+        dest.querySelector('.rd-comment-hint span')?.insertAdjacentHTML('beforeend',' '+reviewAccount(row,data))
+      }
       if(commentHint&&!demo&&/^https:\/\/github\.com\//.test(data.pull?.url)){
         const files=document.createElement('a')
         files.textContent='Files changed on GitHub ↗'
@@ -581,6 +799,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   async function open(next='pulls',initial={}){
     if(!getStatus()?.sha||!proceed())return
+    if(next==='pulls'){
+      if(resume&&!initial.number)initial=resume
+      resume=null
+    }
     if(!active()){
       lastHash=location.hash
       root.showModal()
@@ -626,6 +848,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         notice.hidden=true
       }
       const sameDiff=sameAccount&&fresh.headSha===data.headSha&&fresh.canComment===data.canComment&&
+        fresh.readOnlyReason===data.readOnlyReason&&fresh.reviewer===data.reviewer&&
         fresh.pull.title===data.pull.title&&fresh.pull.state===data.pull.state&&fresh.pull.draft===data.pull.draft&&
         fresh.body===data.body&&fresh.base===data.base&&fresh.head===data.head&&
         fresh.files.length===data.files.length&&fresh.files.every((file,index)=>
@@ -642,7 +865,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(!sameDiff){
         if(background||dirty()){
           notice.hidden=false
-          notice.textContent=dirty()?'This PR changed. Copy or cancel your draft before refreshing the review.':
+          notice.textContent=dirty()?'This PR changed. Keep or discard your draft before refreshing the review.':
             'This PR changed. Refresh to load the latest revision.'
           live.textContent='Review changed'
           return
@@ -681,6 +904,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(b.dataset.rvcomment!=null)return findComment(details?.comments?.[+b.dataset.rvcomment])
     const action=b.dataset.rv
     if(!action)return
+    if(action==='summary')return compactSummary(b.getAttribute('aria-expanded')==='true')
     if(action==='copy'){
       try{await navigator.clipboard.writeText(location.href);b.textContent='Copied'}catch{b.textContent='Copy failed'}
       setTimeout(()=>{if(b.isConnected)b.innerHTML=icon('link')+'Copy link'},1500)
@@ -692,6 +916,15 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     }
     if(!proceed())return
     clearTimeout(timer)
+    if(action==='account'&&canChooseAccount(selected)&&!obsolete){
+      const data=details
+      return chooseReviewAccount(selected.number,()=>{
+        if(!active()||obsolete||details!==data)return
+        if(!proceed())return accountChanged(data)
+        // Re-resolve Git refs through GitHub and check the PR for the new reviewer.
+        void load({refresh:true,initial:{...selected,source:'github',preferred:data.files[focused]?.path,anchor}})
+      })
+    }
     readFilters()
     if(Object.hasOwn(states,action)){state=action;markFilters();return load()}
     switch(action){
@@ -711,6 +944,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       case 'retry':return choose(selected)
       case 'retry-file':return showFile(focused)
       case 'browse':return browse()
+      case 'drafts':return showDrafts()
       case 'clear-notes':
         if(selected?.source==='demo'){
           sessionStorage.removeItem(notesKey())
@@ -728,11 +962,15 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         return
       case 'prev':return showFile(focused-1)
       case 'next':return showFile(focused+1)
-      case 'toggle-files':return find('.rv-main').classList.toggle(filesOverlay()?'rv-expanded':'rv-collapsed')
+      case 'toggle-files':
+        find('.rv-main').classList.toggle(filesOverlay.matches?'rv-expanded':'rv-collapsed')
+        return syncTree()
     }
   })
-  root.addEventListener('keydown',event=>{
-    if(event.target.closest('textarea,input,select')||event.ctrlKey||event.metaKey||event.altKey)return
+  document.addEventListener('keydown',event=>{
+    if(!active()||event.defaultPrevented||event.isComposing)return
+    if(event.target!==document.body&&event.target.closest('dialog')!==root)return
+    if(event.target.closest('textarea,input,select,[contenteditable=true]')||event.ctrlKey||event.metaKey||event.altKey)return
     if(event.code==='KeyV'&&!event.repeat)toggleViewed()
     if(event.code==='KeyJ'||event.code==='KeyK'){
       event.preventDefault()

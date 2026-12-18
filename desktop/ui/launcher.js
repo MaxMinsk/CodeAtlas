@@ -328,6 +328,7 @@ for(const button of document.querySelectorAll('[data-view]')){
       else view.removeAttribute('aria-current')
       document.getElementById(view.dataset.view).hidden=!selected
     }
+    $('main').scrollTop=0
   })
 }
 filter.addEventListener('input',renderProjects)
@@ -414,7 +415,7 @@ accountPicker.addEventListener('change',async()=>{
 })
 automatic.checked=localStorage.getItem('autoUpdate')!=='off'
 automatic.addEventListener('change',()=>localStorage.setItem('autoUpdate',automatic.checked?'on':'off'))
-banner.addEventListener('click',()=>{$('[data-view="settings"]').click();$('#updates-title').scrollIntoView()})
+banner.addEventListener('click',()=>$('[data-view="settings"]').click())
 async function checkUpdate(){
   if(updating||savingAccount)return
   updating=true

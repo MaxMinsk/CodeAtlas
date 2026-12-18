@@ -127,17 +127,22 @@ internal sealed partial class GithubReviews
         if (!IsSha(head) || await Revision(number,token)!=head)
             throw new ReviewException(409,"The PR changed while its files were loading. Reload the review.");
         var item = ParsePull(pull);
-        string? author=null;
-        if(AuthMode!="anonymous" && !Flag(pull,"locked"))
+        string? author=null,readOnlyReason=null;
+        if(Flag(pull,"locked")) readOnlyReason="This pull request is locked on GitHub.";
+        else if(AuthMode=="anonymous") readOnlyReason="No GitHub account is signed in for this review.";
+        else
         {
             try { author=await Identity(token); }
-            catch(ReviewException e) when(e.Status is 401 or 403 or 404 or 409) { /* read-only */ }
+            catch(ReviewException e) when(e.Status is 401 or 403 or 404 or 409)
+            {
+                readOnlyReason="GitHub could not verify the review account.";
+            }
         }
         return new PullDetails(item, Text(pull, "body"), Text(Child(pull, "base"), "ref"),
             Text(Child(pull, "head"), "ref"), head, files.Items, comments.Items,
             files.Truncated || comments.Truncated || Number(pull, "changed_files") > files.Items.Length
                 || files.Items.Any(file => file.Truncated),
-            author!=null,AccountId,author,author==null?null:reviewer?.AvatarId);
+            author!=null,AccountId,author,author==null?null:reviewer?.AvatarId,readOnlyReason);
     }
 
     public async Task<ReviewComment> Comment(int number, string head, string path, int line, string side, string body,

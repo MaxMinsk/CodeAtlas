@@ -139,8 +139,8 @@ const fileFind=createFileFind({code,getFile:()=>file,cursor:()=>({line,col}),sho
     }else highlight()
   }
 })
-const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet})
-const keys = {'Pull requests':'Alt 9','Git history':'Alt 8','Search Everywhere':'Ctrl / ⌘ K','Find in File':'Ctrl / ⌘ F','Find in Files':'Ctrl / ⌘ Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
+const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet,chooseReviewAccount})
+const keys = {'Pull requests':'Alt 9','Next / previous file in review':'J / K','Mark file viewed locally in PR':'V','Git history':'Alt 8','Search Everywhere':'Ctrl / ⌘ K','Find in File':'Ctrl / ⌘ F','Find in Files':'Ctrl / ⌘ Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
 const setProjectName=projectMenu({icon,esc})
 if(setProjectName)keys['Open or switch projects']='Ctrl / ⌘ O'
@@ -815,11 +815,11 @@ async function saveReport(){
       setTimeout(()=>URL.revokeObjectURL(link.href),60000)
     }
   }catch(error){
-    notify(typeof error==='string'?error:'Diagnostics unavailable. Try Settings in the desktop launcher.')
+    notify(typeof error==='string'?error:'Diagnostics unavailable. Try Desktop settings in the launcher.')
   }finally{savingReport=false}
 }
 function settings(){
-  modal('Settings',`<div class="settings">
+  modal('Project settings',`<div class="settings">
     <div class="settingsNav" role="group" aria-label="Settings sections">
       <button type="button" data-settings-section="appearance" aria-pressed="true">Appearance</button>
       <button type="button" data-settings-section="git" aria-pressed="false">Git &amp; GitHub</button>
@@ -829,7 +829,8 @@ function settings(){
   </div>`)
   const root=dialog.querySelector('.settings'), panel=root.querySelector('.settingsPanel')
   function appearance(){
-    panel.innerHTML=`<div class="settingsPreference"><span>Editor font size</span><div class="fontControls">${btn('smaller','Decrease font size','minus')}
+    panel.innerHTML=`<p class="settingsNote">Appearance is saved locally for this project address until you change it or clear site data.</p>
+      <div class="settingsPreference"><span>Editor font size</span><div class="fontControls">${btn('smaller','Decrease font size','minus')}
       <output id="fontSize" aria-live="polite">${parseInt(getComputedStyle(code).fontSize)} px</output>${btn('bigger','Increase font size','','＋')}
       <button id="fontReset" type="button" data-action="resetFont" ${options.size?'':'disabled'}>Reset</button></div></div>
       <label class="settingsPreference">Show Git blame<input id="settingsBlame" type="checkbox" ${blame?'checked':''}></label>
@@ -846,42 +847,49 @@ function settings(){
     section.setAttribute('aria-pressed','true')
     panel.setAttribute('aria-label',section.textContent)
     if(section.dataset.settingsSection==='appearance')return appearance()
-    panel.innerHTML=`<div class="settingsToolsBar"><strong>Local tools and authentication</strong>
-      <button type="button" title="Refresh Git and GitHub status" aria-label="Refresh Git and GitHub status">${icon('refresh-cw')}<span>Refresh</span></button>
-    </div><div class="settingsTools"></div>`
-    const refreshStatus=panel.querySelector('.settingsToolsBar button'), content=panel.querySelector('.settingsTools')
-    async function loadTools(){
-      refreshStatus.disabled=true
-      content.innerHTML='<p class="settingsNote" role="status">Checking Git and GitHub…</p>'
-      try{
-        const tools=await api('tools')
-        if(dialog.open && content.isConnected)renderGitSettings(content,tools,refreshStatus)
-      }catch{
-        if(dialog.open && content.isConnected)content.firstElementChild.textContent='Could not load Git and GitHub settings.'
-      }finally{
-        refreshStatus.disabled=false
-      }
-    }
-    refreshStatus.addEventListener('click',loadTools)
-    void loadTools()
+    gitSettings(panel)
   })
 }
-function renderGitSettings(panel,tools,refreshStatus){
+function chooseReviewAccount(number,onChanged){
+  modal('Review account · #'+esc(number),'<div class="settings settingsPanel"></div>')
+  gitSettings(dialog.querySelector('.settingsPanel'),onChanged)
+}
+function gitSettings(panel,onChanged){
+  panel.innerHTML=`<div class="settingsToolsBar"><strong class="clip">${esc(status?.stats?.name||'Git & GitHub')}</strong>
+    <button type="button" title="Refresh Git and GitHub status" aria-label="Refresh Git and GitHub status">${icon('refresh-cw')}<span>Refresh</span></button>
+  </div><div class="settingsTools"></div>`
+  const refreshStatus=panel.querySelector('.settingsToolsBar button'), content=panel.querySelector('.settingsTools')
+  async function loadTools(){
+    refreshStatus.disabled=true
+    content.innerHTML='<p class="settingsNote" role="status">Checking Git and GitHub…</p>'
+    try{
+      const tools=await api('tools')
+      if(dialog.open && content.isConnected)renderGitSettings(content,tools,refreshStatus,onChanged)
+    }catch{
+      if(dialog.open && content.isConnected)content.firstElementChild.textContent='Could not load Git and GitHub settings.'
+    }finally{
+      refreshStatus.disabled=false
+    }
+  }
+  refreshStatus.addEventListener('click',loadTools)
+  void loadTools()
+}
+function renderGitSettings(panel,tools,refreshStatus,onChanged){
   const accounts=tools.accounts.filter(account=>account.mode==='git' || account.mode==='gh')
   const rows=[
-    ['Git',tools.git??'Not found'],['GitHub CLI',tools.gh??'Not found'],['Git Credential Manager',tools.manager?.split('+')[0]??'Not found'],
     ['Repository',tools.repository??'No GitHub repository'],
     ['Authentication',authLabels[tools.mode]??tools.mode]
   ]
-  if(tools.account)rows.push(['Active account',tools.account])
+  if(tools.account)rows.push(['Review account','@'+tools.account])
+  if(!onChanged)rows.push(['Git',tools.git??'Not found'],['GitHub CLI',tools.gh??'Not found'],['Git Credential Manager',tools.manager?.split('+')[0]??'Not found'])
   const health=tools.accountHealth
   const showAccounts=tools.repository && !['offline','demo'].includes(tools.mode)
-  if(showAccounts && health){
+  if(!onChanged && showAccounts && health){
     const count=(status,total)=>status==='failed'?'Check failed':status==='unavailable'?'Unavailable':String(total)
     rows.push(['Saved sign-ins','gh · '+count(health.ghStatus,health.ghAccountCount)+'   /   Git Credential Manager · '+count(health.gitStatus,health.gitAccountCount)])
   }
-  if(tools.cacheEnabled===false)rows.push(['Review cache','Disabled · --no-cache'])
-  else if(tools.cacheLimitBytes>0){
+  if(!onChanged && tools.cacheEnabled===false)rows.push(['Review cache','Disabled · --no-cache'])
+  else if(!onChanged && tools.cacheLimitBytes>0){
     const format=value=>value.toLocaleString(undefined,{maximumFractionDigits:1})
     const limit=format(tools.cacheLimitBytes/1e9)+' GB'
     const bytes=tools.cacheUsedBytes
@@ -893,6 +901,7 @@ function renderGitSettings(panel,tools,refreshStatus){
   panel.innerHTML='<dl class="settingsFacts">'+rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')+'</dl>'
     +(tools.message?`<p class="settingsNote">${esc(tools.message)}</p>`:'')
   if(showAccounts){
+    panel.insertAdjacentHTML('afterbegin','<p class="settingsNote" id="reviewScope">Comments and replies use this account in all tabs for this repository until the project restarts. Desktop updates and terminal sign-ins stay unchanged.</p>')
     const help=document.createElement('div')
     const note=text=>{
       const p=document.createElement('p')
@@ -912,12 +921,11 @@ function renderGitSettings(panel,tools,refreshStatus){
   }
   if(!tools.canSwitch || !accounts.length)return
   const current=accounts.findIndex(account=>account.mode===tools.mode && account.login===tools.account)
-  panel.insertAdjacentHTML('beforeend',`<form class="settingsAccount">
-    <label for="settingsAccount">GitHub account</label>
-    <div><select id="settingsAccount" required><option value="">Choose an account</option>
-    ${accounts.map((account,index)=>`<option value="${index}" ${index===current?'selected':''}>${esc(account.login)} · ${authLabels[account.mode]}</option>`).join('')}
+  panel.insertAdjacentHTML('afterbegin',`<form class="settingsAccount">
+    <label for="settingsAccount">Review account</label>
+    <div><select id="settingsAccount" aria-describedby="reviewScope" required><option value="">Choose an account</option>
+    ${accounts.map((account,index)=>`<option value="${index}" ${index===current?'selected':''}>@${esc(account.login)} · ${authLabels[account.mode]}</option>`).join('')}
     </select><button type="submit" disabled>Use account</button></div>
-    <p class="settingsNote">Applies to this repository in all tabs until CodeAtlas restarts. Your system Git account stays unchanged.</p>
     <p class="settingsError" role="alert" hidden></p>
   </form>`)
   const form=panel.querySelector('form'), select=form.querySelector('select'), button=form.querySelector('button')
@@ -937,8 +945,17 @@ function renderGitSettings(panel,tools,refreshStatus){
         method:'POST',headers:{'Content-Type':'application/json','X-CodeAtlas-Session':snapshot.stats.serverId},
         body:JSON.stringify({mode,login})
       })
-      if(response.ok){location.reload();return}
       const result=await response.json().catch(()=>null)
+      if(response.ok){
+        if(onChanged){
+          if(dialog.open&&panel.isConnected)dialog.close()
+          onChanged()
+        }else if(dialog.open&&panel.isConnected){
+          refreshStatus.disabled=false
+          renderGitSettings(panel,result,refreshStatus)
+        }
+        return
+      }
       throw Error(result?.error||'Could not switch GitHub accounts.')
     }catch(failure){
       error.textContent=failure.message || 'Could not switch GitHub accounts.'
@@ -1034,7 +1051,7 @@ Object.assign(handlers,{
 })
 
 async function handle(e){
-  if(reviews.active()||e.target.closest('#mdPreview'))return
+  if((reviews.active()&&!dialog.contains(e.target))||e.target.closest('#mdPreview'))return
   if(!status?.files&&!e.target.closest('[data-action="status"],[data-action="settings"],[data-action="saveReport"],[data-action="dismiss"],dialog'))return
   const el=e.target.closest('[data-id]')
   popup.hidden=true

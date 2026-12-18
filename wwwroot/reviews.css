@@ -1,5 +1,7 @@
 #pulls{font-size:13px;color:#e6e9f0;gap:6px}
 .rd-comment-hint a{color:#a7c5ff}
+.rd-comment-hint [data-rv=account]{display:inline-flex;margin:2px 4px;background:#303f58;color:#bcd4ff}
+.rd-comment-hint [data-rv=account]:hover{background:#415677}
 .rv-symbols{position:fixed;inset:auto;margin:0;min-width:min(254px,94vw);max-width:94vw;max-height:78vh;padding:5px;overflow:auto;background:#2b2d31;color:var(--text);border:1px solid #484b52;box-shadow:0 12px 36px #0008;border-radius:8px;font-size:13px}
 .rv-symbols::backdrop{background:transparent}
 .rv-symbols .rv-signature{margin:7px 10px 10px;max-width:min(420px,83vw);font:12px var(--mono);color:#b9bfcb;white-space:nowrap}
@@ -39,10 +41,15 @@ header .nav{margin-left:auto}
 .rv-tabs{height:100%;gap:0}
 .rv-tabs button{height:100%;border-radius:0;padding:0 16px;color:#acb3c2;border-bottom:2px solid transparent}
 .rv-tabs .rv-active{border-color:var(--blue);color:white;background:#32343a}
-.rv-live,.rv-counter{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rv-live,.rv-progress{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+#rv-shortcuts{inset:46px 12px auto auto;margin:0;padding:14px;width:min(270px,94vw);color:var(--text);background:var(--bar);border:1px solid #494d55;border-radius:8px;box-shadow:0 10px 26px #0006}
+#rv-shortcuts div{display:flex;align-items:center;margin-top:8px}
+#rv-shortcuts kbd{border:1px solid #555a64;border-radius:4px;color:#b9d5ff;padding:1px 6px}
+#rv-shortcuts p{line-height:1.5;font-size:12px;color:#afb5c1;margin:10px 0 0;padding-top:8px;border-top:1px solid #44474e}
 .rv-notice{padding:8px 15px;color:#efc18c;border-bottom:1px solid #674829;background:#3e3327}
 .rv-layout{flex:1;display:grid;min-height:0;grid-template-columns:clamp(284px,24vw,380px) minmax(0,1fr)}
 .rv-side,.rv-work{display:flex;flex-direction:column;min-height:0;min-width:0}
+.rv-work{container:review / inline-size}
 .rv-side{background:var(--side);border-right:1px solid var(--line)}
 .rv-filters{display:grid;gap:10px;padding:13px;border-bottom:1px solid var(--border);flex:none}
 #reviews select,#reviews input{font:inherit;padding:6px 8px;min-width:0;width:100%;border:1px solid #494c55;background:#1f2023;border-radius:5px;color:var(--text)}
@@ -85,17 +92,29 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .rv-busy:before{content:'';width:12px;height:12px;border:2px solid #494d56;border-top-color:#86b1f5;border-radius:100%;animation:rvspin .8s linear infinite}
 @keyframes rvspin{to{transform:rotate(360deg)}}
 .rv-list>button:not(.rv-row),.rv-work>button,.rv-diff>button{margin:6px auto;color:var(--blue);padding:8px 14px}
-.rv-summary{padding:12px 19px 15px;max-height:32vh;overflow:auto;background:#232529;user-select:text}
+.rv-summary{padding:8px 15px 11px;max-height:32vh;overflow:auto;background:#232529;user-select:text}
 .rv-summary-top{font-size:12px;color:#aeb6c4}
+.rv-summary:not(.rv-compact) .rv-summary-top{flex-wrap:wrap}
+.rv-summary-top [data-rv=account]{display:block;max-width:210px;overflow:hidden;text-overflow:ellipsis;color:#bcd4ff;background:#303f58}
+.rv-summary-top [data-rv=account]:hover{background:#415677}
+.rv-summary-top [data-rv=summary]{color:#a2bce6;gap:4px}
+.rv-summary-top [aria-expanded=true][data-rv=summary] svg{transform:rotate(180deg)}
+.rv-summary-top [aria-expanded=true][data-rv=summary] span,.rv-summary:not(.rv-compact) .rv-brief{display:none}
+.rv-summary.rv-compact{padding-block:4px}
+.rv-compact #rv-description,.rv-compact .rv-summary-top :is(.rv-state,.rv-by,a,[data-rv=copy],[data-rv=browse]){display:none}
+.rv-compact .rv-brief{font:12px var(--mono);color:#bdc5d2}
+.rv-compact .rv-number{font-weight:600;color:#e0e5ee}
+.rv-compact .rv-number:before{content:"PR ";white-space:pre}
 .rv-summary-top a{color:#96bdfc;text-decoration:none;padding:5px 7px;white-space:nowrap}
 .rv-summary-top a:hover{text-decoration:underline}
 .rv-summary-top [data-rv=back],.rv-work>[data-rv=back]{display:none}
-.rv-summary h2{font-size:clamp(16px,1.3vw,21px);font-weight:550;line-height:1.4;overflow-wrap:anywhere;margin:8px 0;color:#f0f2f5}
+.rv-summary h2{font-size:clamp(16px,1.3vw,21px);font-weight:550;line-height:1.4;overflow-wrap:anywhere;margin:5px 0;color:#f0f2f5}
 .rv-branch{color:#adb5c2;font:12px/1.5 var(--mono);overflow-wrap:anywhere}
 .rv-demo{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#a5bddf;font-size:12px;margin-top:6px}
 .rv-demo button{color:#b3c9ed;font-size:12px}
 .rv-demo button[hidden]{display:none}
-.rv-summary details{margin-top:9px;color:#b0b6c4}
+.rv-summary details{margin-top:7px;color:#b0b6c4}
+.rv-summary details:not([open]){display:inline-block;margin-right:18px}
 .rv-summary summary{cursor:pointer;color:#a2bce6;font-size:12px;user-select:none}
 .rv-summary details div{white-space:pre-wrap;line-height:1.55;overflow-wrap:anywhere;margin-top:8px}
 .rv-summary .rv-comment-list{display:grid;gap:4px}
@@ -108,6 +127,8 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .rv-warn{display:block;color:#edbd83;font-size:12px;margin-top:9px}
 .rv-filesbar{height:37px;flex:none;background:var(--bar);border-block:1px solid var(--border);padding:0 9px}
 .rv-filesbar button{padding:4px 6px}
+.rv-filesbar [data-rv=toggle-files][aria-expanded=true]{background:#394456;color:#d5e5ff}
+.rv-counter{font-variant-numeric:tabular-nums}
 .rv-red,.rv-green{font:12px var(--mono)}
 .rv-green,.rv-added{color:#89c6a0}
 .rv-red,.rv-removed{color:#e59292}
@@ -131,10 +152,24 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .rv-filesbar [data-rv=viewed][aria-pressed=true]{color:#a1deb4;background:#264439}
 .rv-filesbar [data-rv=unread]{color:#98baf3}
 .rv-filesbar button:disabled{opacity:.5;cursor:default}
+.rv-filesbar:not(:has(.rv-counter))+.rv-main .rd-stats{display:none}
 .rv-files b{margin-left:auto;font-size:11px;color:#a6c6ff}
 .rv-diff{flex:1;min-width:0;min-height:0;overflow:hidden}
-.rv-diff .rd-scroll{user-select:text}
-.rv-main.rv-collapsed .rv-files{display:none}
+.rv-diff .rd-scroll{user-select:text;scroll-padding-top:calc(var(--size) * var(--lh) + 8px)}
+.rv-diff .rd-hunk{position:sticky;top:0;z-index:2;max-height:25vh;overflow:auto}
+@container review (max-width:760px){
+  .rv-filesbar{gap:4px}
+  .rv-filesbar [data-rv=drafts] span{display:none}
+  .rv-filesbar:has([data-rv=drafts]:not([hidden])) :is(.rv-red,.rv-green){display:none}
+}
+@container review (max-width:660px){
+  .rv-filesbar [data-rv=unread],.rv-filesbar:has(.rv-counter) :is(.rv-green,.rv-red){display:none}
+  .rv-filesbar{font-size:12px;gap:3px;padding-inline:5px}
+  .rv-filesbar button{padding-inline:4px}
+}
+@media(min-width:1081px){
+  .rv-main.rv-collapsed .rv-files{display:none}
+}
 @media(max-width:1080px){
   #pulls span{display:none}
   #pulls:after{content:"PR"}
@@ -152,20 +187,35 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
   .rv-top{gap:3px;padding:0 6px}
 }
 @media(max-width:620px){
-  .rv-filesbar [data-rv=unread],.rv-filesbar .rv-counter{display:none}
-  .rv-filesbar{font-size:12px;gap:3px;padding-inline:5px}
   #reviews .rd-header{padding-inline:8px;gap:5px}
   #reviews .rd-open{font-size:11px}
   #reviews .rd-stats{display:none}
-  .rv-summary-top{flex-wrap:wrap;gap:3px}
-  .rv-summary-top .clip{max-width:30vw}
+  .rv-summary-top{gap:3px}
+  .rv-summary-top .rv-by{max-width:30vw}
+  .rv-compact .rv-summary-top:has([data-rv=account]){flex-wrap:wrap}
+  .rv-compact .rv-summary-top:has([data-rv=account]) .rv-brief{order:1;flex:0 0 100%}
+  .rv-compact [data-rv=account]{max-width:calc(100% - 240px)}
   .rv-top{font-size:12px}
   header .search{min-width:0}
   header{gap:4px;padding-inline:6px}
   #branch{max-width:16vw}
   .historyTools{flex-wrap:wrap}
 }
+@media(max-width:450px){
+  .rv-progress{display:none}
+  .rv-compact [data-rv=account]{max-width:calc(100% - 190px)}
+  .rv-compact [data-rv=back]{font-size:0;gap:0}
+  .rv-compact .rv-number:before{content:none}
+}
 @media(max-width:420px){
+  .rv-tabs button{padding-inline:6px}
+  .rv-top>button{padding-inline:5px}
+  .rv-top .projectPicker{min-width:0}
+  .rv-top .projectPicker strong{display:none}
   header .brand,#pulls+div.nav{display:none}
   header button[data-action=history] svg:last-child{display:none}
+}
+@media(max-width:360px){
+  .rv-top{gap:1px;padding-inline:2px}
+  .rv-tabs button{padding-inline:4px}
 }

@@ -93,7 +93,7 @@ internal sealed partial class GithubReviews
             else if(account.Mode=="gh"&&account.Login!="")
                 value=await Probe("gh",["auth","token","--hostname","github.com","--user",account.Login],token,savedGh:true);
             if(string.IsNullOrEmpty(value)||!Regex.IsMatch(value,@"\A[A-Za-z0-9_.~+/-]+=*\z"))
-                throw new ReviewException(401,"No usable GitHub sign-in for this account. Check Settings → Git & GitHub.");
+                throw new ReviewException(401,"No usable GitHub sign-in for this account. Check Project settings → Git & GitHub.");
             return authorization=new AuthenticationHeaderValue("Bearer",value);
         }
         finally {accountLock.Release();}
@@ -110,7 +110,7 @@ internal sealed partial class GithubReviews
             throw new ReviewException(403,"GitHub returned a different account. Check the selected sign-in.");
         var first=Interlocked.CompareExchange(ref reviewer,new Reviewer(login,avatars?.Observe(user)),null);
         if(first!=null&&!first.Login.Equals(login,StringComparison.OrdinalIgnoreCase))
-            throw new ReviewException(409,"The active GitHub user changed. Select an account in Settings or restart CodeAtlas.");
+            throw new ReviewException(409,"The active GitHub user changed. Select a review account in Project settings or restart CodeAtlas.");
         return login;
     }
 
@@ -140,7 +140,7 @@ internal sealed partial class GithubReviews
         // the API sign-in for this HTTPS request only. Keep it out of argv.
         var value=selected!=null ? (await AccountAuthorization(token)).Parameter : accessToken;
         if (string.IsNullOrWhiteSpace(value))
-            throw new ReviewException(401,"Select a GitHub account in Settings → Git & GitHub.");
+            throw new ReviewException(401,"Select a review account in Project settings → Git & GitHub.");
         info.Environment["CODEATLAS_REVIEW_AUTH"]="Authorization: Basic "+
             Convert.ToBase64String(Encoding.UTF8.GetBytes("x-access-token:"+value));
         info.ArgumentList.Add("--config-env=http."+url+".extraHeader=CODEATLAS_REVIEW_AUTH");

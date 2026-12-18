@@ -230,12 +230,12 @@ sealed class ReviewObjects
         }
         if (Has("couldn't find remote ref")) return Problem("missingRef","PR head is no longer available. Refresh the review.",404);
         if (Has("repository not found") || Has("error: 404"))
-            return Problem("notFound","GitHub could not find the repository or denied access to its contents. Check the account in Settings → Git & GitHub.",404);
+            return Problem("notFound","GitHub could not find the repository or denied access to its contents. Check the account in Project settings → Git & GitHub.",404);
         if (Has("SAML") || Has("single sign-on")) return Problem("sso","GitHub requires organization SSO for this account.",403);
         if (Has("error: 403") || Has("access denied")) return Problem("denied","GitHub denied Git read access. Check repository permissions and organization SSO.",403);
         if (Has("authentication failed") || Has("could not read username") || Has("could not read password") ||
             Has("terminal prompts disabled") || Has("error: 401") || Has("permission denied (publickey"))
-            return Problem("authentication","Git authentication failed. Choose an account with read access in Settings → Git & GitHub.",401);
+            return Problem("authentication","Git authentication failed. Choose an account with read access in Project settings → Git & GitHub.",401);
         if (Has("host key verification failed")) return Problem("hostKey","Git could not verify the SSH host key. Check your GitHub SSH configuration.");
         if (Has("could not resolve") || Has("failed to connect") || Has("connection timed out"))
             return Problem("network","Git could not connect to GitHub. Check your network or VPN.");

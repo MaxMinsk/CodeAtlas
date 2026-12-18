@@ -57,7 +57,7 @@ jobs:
           rustup default stable
           npm ci
           node tests/markdown.mjs
-          node --test tests/file-find.mjs tests/drafts.mjs tests/review-navigation.mjs
+          node --test tests/file-find.mjs tests/drafts.mjs tests/review-navigation.mjs tests/diff-preferences.mjs
           npm run desktop:prepare
           host=desktop/backend/CodeAtlas
           if [[ "$RUNNER_OS" == Windows ]]; then host="$host.exe"; fi

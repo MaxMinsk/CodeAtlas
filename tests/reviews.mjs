@@ -145,6 +145,9 @@ else if (method == "GET" && endpoint.StartsWith("search/issues?"))
 }
 else if (method == "GET" && endpoint == repo + "/pulls/7") result = pull;
 else if (method == "GET" && endpoint == repo + "/pulls/8") result = new { head = new { sha = onDemandSha } };
+else if (method == "GET" && endpoint == repo + "/pulls/9") result = new {
+    number = 9, locked = true, pull.title, pull.state, pull.user, pull.head, pull.@base, pull.updated_at };
+else if (method == "GET" && endpoint.StartsWith(repo + "/pulls/9/")) result = Array.Empty<object>();
 else if (method == "GET" && endpoint == repo + "/pulls?state=open&sort=updated&direction=desc&per_page=100")
     result = new[] { pull };
 else if (method == "GET" && endpoint == repo + "/pulls/7/files?per_page=100&page=1")
@@ -259,6 +262,11 @@ try{
     await request('reviews/avatar/-5',{},404)
     await request('reviews/avatar/other',{},404)
     assert.equal(pull.canComment,true)
+    assert(!pull.readOnlyReason)
+    const locked=await request('pull',{number:9,source:'github'})
+    assert.equal(locked.canComment,false)
+    assert.match(locked.readOnlyReason,/locked/)
+    assert(!locked.reviewer)
     assert.equal(pull.truncated,false)
     assert.deepEqual(pull.files.map(file=>file.path),['Game.cs','Other.cs'])
     assert.equal(pull.comments[0].body,commentBody)

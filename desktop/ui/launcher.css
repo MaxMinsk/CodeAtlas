@@ -42,7 +42,7 @@ small{color:var(--muted)}
 .brand{display:flex;align-items:center;gap:10px;margin:0 9px 34px;font-size:19px;font-weight:650;letter-spacing:-.35px}
 .brand img{width:31px;height:31px}
 .sidebar nav{display:grid;gap:4px}
-.nav-button{justify-content:flex-start;min-height:38px;padding:0 10px;color:#bdbece}
+.nav-button{justify-content:flex-start;min-height:38px;padding:0 10px;color:#bdbece;white-space:normal;text-align:left}
 .nav-button[aria-current=page]{background:#3a334e;border-color:#4a3e63;color:#f2edff;font-weight:600}
 .nav-button[aria-current=page] svg{color:#c3b1ff}
 .sidebar-version{margin:auto 9px 0;color:#a2a5b6;font-size:12px}
@@ -93,7 +93,10 @@ main>section{max-width:1120px;margin-inline:auto}
 .tool-list dd.tool-missing{color:#edc890}
 .settings-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:13px}
 .settings-card .message{margin-top:11px;margin-bottom:0}
+.update-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.update-header h2{margin-bottom:3px}
 .update-account{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:7px;margin:13px 0 5px;max-width:490px}
+.update-account .field{grid-template-rows:auto auto}
 #account-note{display:block;font-size:12px}
 .settings-card .toggle{margin-top:10px}
 dialog{position:fixed;width:min(630px,calc(100vw - 36px));max-height:calc(100vh - 54px);margin:auto;padding:0;border:1px solid #484a5b;border-radius:10px;color:var(--text);background:#25262f;box-shadow:0 18px 65px #0008;overflow:auto;scrollbar-color:#505263 transparent}

@@ -253,7 +253,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
 
 let nextHintId = 0
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, commentHint }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, commentHint, viewMode }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -336,7 +336,8 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     mode.append(toggle)
     panel.append(hintPanel)
   }
-  let isSplit = false
+  const layout = viewMode?.state ?? {split:false, wrap:false, splitWrap:true}
+  let isSplit = layout.split
   let selected, composer, outsideComments, replyFallback
   let openLine = firstNewLine || 1
   if (open) {
@@ -389,6 +390,11 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     closeComposer()
     const line = reply?.line ?? restored?.target.line ?? (side === 'LEFT' ? row.left : row.right)
     const target = { line, side, commentId: reply?.id, text: row?.text }
+    restored ??= draftStore?.load({ line, side, commentId: reply?.id || 0 })
+    if (restored && !reply && restored.target.text !== row.text) {
+      onDraftChange?.('The saved line has changed. Open Drafts to compare the original text.')
+      return
+    }
     if (row) select(row, side)
     const form = element('form', 'rd-composer')
     form.tabIndex = -1
@@ -403,9 +409,14 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const error = element('div', 'rd-error')
     error.setAttribute('role', 'alert')
     const actions = element('div', 'rd-composer-actions')
-    const hint = element('span', 'rd-submit-hint', demo ? 'Demo · Saved in this tab only' : 'Ctrl+Enter to publish')
+    const idleHint = demo ? 'Demo · This tab only' : 'Ctrl+Enter to publish'
+    const hint = element('span', 'rd-submit-hint', idleHint)
     hint.setAttribute('role', 'status')
-    const cancel = button('Cancel', 'rd-cancel')
+    const cancel = button('Discard draft', 'rd-cancel')
+    const keep = button('Keep draft', 'rd-keep')
+    const copy = button('Copy text', 'rd-copy')
+    copy.hidden = true
+    keep.disabled = true
     const submitLabel = demo ? 'Save demo comment' : 'Publish to GitHub'
     const publish = element('button', 'rd-publish', submitLabel)
     publish.type = 'submit'
@@ -417,16 +428,30 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       posting.insertAdjacentHTML('afterbegin', avatar(login, reviewer?.avatarId))
       actions.append(posting)
     }
-    actions.append(cancel, publish)
+    actions.append(copy, cancel, keep, publish)
     form.append(label, error, actions)
     const draft = { row, side, node: form, input, trigger, hint, error, publish, target, pending: false, saved: Boolean(restored) }
     composer = draft
     if (reply) placeReply()
     else (side === 'LEFT' ? row.leftNotes : row.rightNotes).append(form)
     const syncInput = () => {
-      if (input.value) root.dataset.dirty = 'true'
-      else delete root.dataset.dirty
+      keep.disabled = !input.value
       publish.disabled = !input.value.trim() || Boolean(reply && !replyThreads.has(reply.id))
+    }
+    const save = () => {
+      const saved = draftStore?.save(target, input.value)
+      copy.hidden = Boolean(saved)
+      if (!saved) {
+        root.dataset.dirty = 'true'
+        if (draftStore?.unverified) draft.saved = true
+        copy.textContent = 'Copy text'
+        hint.textContent = 'Draft not saved. ' + (draftStore?.error || 'No active review session.')
+        return false
+      }
+      if (draft.saved !== Boolean(input.value)) onDraftChange?.()
+      draft.saved = Boolean(input.value)
+      hint.textContent = draft.saved ? 'Saved in this tab. Choose Keep draft to leave.' : idleHint
+      return true
     }
     if (restored) {
       syncInput()
@@ -434,19 +459,33 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     }
     input.addEventListener('input', () => {
       syncInput()
-      if (draftStore) {
-        const saved = draftStore.save(target, input.value)
-        if (saved) draft.saved = Boolean(input.value)
-        hint.textContent = saved ? (input.value ? 'Draft saved in this tab.' : 'Ctrl+Enter to publish')
-          : 'Draft could not be saved in this tab.'
+      root.dataset.dirty = 'true'
+      if (save() && !input.value) delete root.dataset.dirty
+    })
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(input.value)
+        copy.textContent = 'Copied'
+      } catch {
+        input.select()
+        copy.textContent = 'Press Ctrl+C'
       }
+    })
+    keep.addEventListener('click', () => {
+      if (save()) {
+        closeComposer(true)
+        onDraftChange?.()
+      } else revealComposer(draft)
     })
     cancel.addEventListener('click', () => {
       if (draft.saved && !draftStore?.save(target, '')) {
-        error.textContent = 'The saved draft could not be cleared. Try Cancel again.'
+        root.dataset.dirty = 'true'
+        error.textContent = 'Could not discard the saved draft. ' + (draftStore?.error || 'Storage unavailable.')
+        copy.hidden = false
         return
       }
       closeComposer(true)
+      onDraftChange?.()
     })
     form.addEventListener('keydown', event => {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing) {
@@ -459,17 +498,19 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       const body = input.value.trim()
       if (draft.pending || publish.disabled || !body) return
       draft.pending = true
-      input.disabled = publish.disabled = cancel.disabled = true
+      root.dataset.dirty = 'true'
+      input.disabled = publish.disabled = cancel.disabled = keep.disabled = true
       form.focus({ preventScroll: true })
       publish.textContent = demo ? 'Saving…' : 'Publishing…'
       error.textContent = ''
       try {
         const result = reply ? await onReply({ commentId: reply.id, body })
           : await onComment({ path: file.path, line, side, body })
-        draftStore?.save(target, '')
+        const cleared = !draft.saved || draftStore.save(target, '')
         if (root.firstChild !== panel) return
         if (result && !commentCards.has(commentKey(result))) updateComments([...comments, result])
         closeComposer(true)
+        onDraftChange?.(cleared ? '' : 'Comment sent. Could not remove the saved draft. Discard it before continuing.')
       } catch (failure) {
         if (root.firstChild !== panel) return
         error.textContent = failure?.message || 'Could not save the comment.'
@@ -496,7 +537,6 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     event.stopPropagation()
     if (composer.pending || event.isComposing) return
     if (root.dataset.dirty === 'true') {
-      composer.hint.textContent = 'Draft kept. Use Cancel to discard it.'
       composer.input.focus({ preventScroll: true })
     } else closeComposer(true)
   })
@@ -721,29 +761,36 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     lines.replaceChildren(fragment)
   }
 
+  const maxLine = rows.reduce((last,row) => Math.max(last,row.left || 0,row.right || 0), 0)
+  lines.style.setProperty('--rd-digits', String(maxLine).length + 'ch')
   updateComments(comments)
-  renderLayout()
-  let unifiedWrap = false
+  applyLayout()
+  function applyLayout() {
+    setWrap(isSplit ? layout.splitWrap : layout.wrap)
+    panel.classList.toggle('rd-split', isSplit)
+    split.setAttribute('aria-pressed', String(isSplit))
+    scroller.setAttribute('aria-label', isSplit ? 'Side-by-side diff' : 'Unified diff')
+    renderLayout()
+  }
   function setWrap(active) {
     panel.classList.toggle('rd-wrap', active)
     wrap.setAttribute('aria-pressed', String(active))
     if (active) scroller.scrollLeft = 0
   }
   wrap.addEventListener('click', () => {
-    setWrap(!panel.classList.contains('rd-wrap'))
+    const field = isSplit ? 'splitWrap' : 'wrap'
+    layout[field] = !layout[field]
+    setWrap(layout[field])
+    viewMode?.save()
   })
   split.addEventListener('click', () => {
     const anchor = composer?.row ? composer : selected
     const previous = anchor && displayRow(anchor.row, anchor.side)
     const top = previous?.getBoundingClientRect().top
     if (selected) displayRow(selected.row, selected.side).classList.remove('rd-selected')
-    if (!isSplit) unifiedWrap = panel.classList.contains('rd-wrap')
-    isSplit = !isSplit
-    setWrap(isSplit || unifiedWrap)
-    panel.classList.toggle('rd-split', isSplit)
-    split.setAttribute('aria-pressed', String(isSplit))
-    scroller.setAttribute('aria-label', isSplit ? 'Side-by-side diff' : 'Unified diff')
-    renderLayout()
+    layout.split = isSplit = !isSplit
+    applyLayout()
+    viewMode?.save()
     if (selected) select(selected.row, selected.side)
     if (anchor) scroller.scrollTop += displayRow(anchor.row, anchor.side).getBoundingClientRect().top - top
     scroller.scrollLeft = 0
@@ -762,7 +809,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const row = selected?.row || byLine.get('RIGHT:' + firstNewLine) || rows.find(row => row.left > 0)
     if (row) startComposer(row, addHeaderComment, null, null, selected?.side)
   })
-  const restored = draftStore?.load()
+  const restored = draftStore?.load(focusDraft || (focusLine ? { line: focusLine, side } : null))
   if (restored?.target.commentId && typeof onReply === 'function') {
     const target = restored.target
     const thread = replyThreads.get(target.commentId)

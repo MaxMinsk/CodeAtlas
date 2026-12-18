@@ -28,6 +28,26 @@
 .sd-tree summary{padding:4px 5px;font-size:11px;cursor:pointer;color:#b1bfd4}
 .rv-files .sd-tree button{padding:4px;min-height:25px;font:11px/1.45 var(--mono);color:#c8ceda;gap:5px}
 .sd-tree .sd-marker{width:15px;text-align:center}
+.sd-move{grid-column:1/-1;border-left:3px solid #8972be;min-width:0;background:#24262d}
+.sd-move .sd-move-head{width:calc(100cqw - 3px);min-height:34px;background:#292a36;gap:6px;flex-wrap:wrap}
+.sd-move .sd-marker{font-weight:500}
+.sd-move .sd-name{max-width:48cqw}
+.sd-move .sd-toggle{margin-left:auto;color:#d5c7fa;border:1px solid #514965;border-radius:4px;font-size:11px}
+.sd-move .sd-toggle:hover{background:#413751}
+.sd-move .sd-destination{display:block;max-width:42cqw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sd-preview{background:#202228;color:#cdd0d8}
+.sd-preview-line{display:grid;grid-template-columns:repeat(2,var(--rd-number-width)) 27px minmax(0,1fr)}
+.sd-preview-line.rd-remove{background:#37272b}
+.sd-preview-line.rd-add{background:#213329}
+.sd-preview-line .rd-code{cursor:pointer}
+.sd-preview-line .rd-code:hover{box-shadow:inset 0 -1px #ffffff26}
+.sd-preview-line .sd-number{display:block;text-align:right;font:inherit;font-size:12px;padding:0 8px;color:#9ba8bb;border-right:1px solid #ffffff10}
+.sd-preview-line .sd-number:hover{color:#c6ddff;text-decoration:underline}
+.sd-prefix{position:relative;text-align:center;user-select:none}
+.sd-preview-line:hover .rd-add-comment{opacity:1}
+.rd-remove .sd-prefix{color:#dba3a9}
+.rd-add .sd-prefix{color:#8fd2a5}
+.sd-skip{font:11px/22px 'Segoe UI',system-ui,sans-serif;padding-left:18px;color:#99a3b3;background:#252931}
 @container rd-panel (max-width:520px){
  .sd-tools{padding:4px 6px}
  .sd-action{padding-inline:5px}

@@ -5,7 +5,8 @@ using Microsoft.CodeAnalysis.Text;
 
 // Line numbers are physical (not #line mapped), one-based and inclusive.
 record SemanticBlock(int OldStart, int OldCount, int NewStart, int NewCount);
-record SemanticMember(string Name, string Kind, int OldStart, int OldEnd, int NewStart, int NewEnd, bool Moved);
+record SemanticMember(string Name, string Kind, int OldStart, int OldEnd, int NewStart, int NewEnd, bool Moved,
+    bool StandaloneMethod=false);
 record TypeScope(string Name, int Start, int End);
 record SemanticComparison(bool Parsed, SemanticMember[] Members, string Kind,
     string[]? BlockKinds = null, TypeScope[]? Types = null);
@@ -82,12 +83,12 @@ internal static class SemanticComparer
             pairs.TryGetValue(current, out var previous);
             var memberKind = previous == null ? "added" : Classify(previous.Span, current.Span);
             result.Add(new(current.Name, memberKind, previous?.Start ?? 0, previous?.End ?? 0,
-                current.Start, current.End, false));
+                current.Start, current.End, false,current.StandaloneMethod && previous?.StandaloneMethod!=false));
         }
         foreach (var scope in right.Members.Where(pairs.ContainsKey).GroupBy(m => m.Container))
             MarkMoves(scope.ToArray(), pairs, result, blocks, token);
         foreach (var previous in left.Members.Where(m => !used.Contains(m)))
-            result.Add(new(previous.Name, "removed", previous.Start, previous.End, 0, 0, false));
+            result.Add(new(previous.Name, "removed", previous.Start, previous.End, 0, 0, false,previous.StandaloneMethod));
         return new(true, result.ToArray(), kind, blockKinds, right.Types.ToArray());
     }
 
@@ -149,7 +150,7 @@ internal static class SemanticComparer
     }
 
     private sealed record Member(string Container, string Label, string Signature, int Kind,
-        TextSpan Span, int Start, int End, int Index)
+        TextSpan Span, int Start, int End, int Index, bool StandaloneMethod)
     {
         public string Name => Label + Signature;
         public (string, int, string, string) Key(bool exact) => (Container, Kind, Label, exact ? Signature : "");
@@ -202,8 +203,12 @@ internal static class SemanticComparer
                 int start = node.GetLeadingTrivia().FirstOrDefault(IsComment) is { RawKind: not 0 } doc ? doc.FullSpan.Start : node.SpanStart;
                 int end = node.GetTrailingTrivia().LastOrDefault(IsComment) is { RawKind: not 0 } tail ? tail.FullSpan.End : node.Span.End;
                 start = Math.Max(node.FullSpan.Start, lines.GetLineFromPosition(start).Start);
+                // A compact view may replace entire lines only. Never fold a
+                // neighbour that shares a declaration's first or last line.
+                bool standalone=node is MethodDeclarationSyntax && start==lines.GetLineFromPosition(start).Start &&
+                    Text.AsSpan(end,Math.Max(0,lines.GetLineFromPosition(end-1).End-end)).Trim().IsEmpty;
                 Members.Add(new(ns + ":" + owner, prefix + name.Label, name.Signature, node.RawKind,
-                    TextSpan.FromBounds(start, end), Line(start), Line(end - 1), Members.Count));
+                    TextSpan.FromBounds(start, end), Line(start), Line(end - 1), Members.Count,standalone));
             }
         }
 
@@ -251,6 +256,11 @@ internal static class SemanticComparer
         }
     }
 
+    internal static string MethodKey(MethodDeclarationSyntax method)
+    {
+        var name=Describe(method)!.Value;
+        return Compact(method.ReturnType)+" "+name.Label+name.Signature;
+    }
     private static string Compact(SyntaxNode node) => string.Concat(node.DescendantTokens().Select(t => t.Text));
     private static string TypeName(BaseTypeDeclarationSyntax node) => node.Identifier.Text +
         (node is TypeDeclarationSyntax { TypeParameterList: {} args } ? Compact(args) : "");

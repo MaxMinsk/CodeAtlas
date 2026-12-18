@@ -188,6 +188,31 @@ static class CommitReview
     private static int Count(ReadOnlySpan<char> value) =>
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int count) ? count : int.MaxValue;
 
+    // NUL-delimited raw metadata gives exact paths (including quotes and
+    // newlines) in patch order. One bounded Git invocation for a whole range.
+    internal static IEnumerable<(string Path,string Patch)> MethodPatches(GitSource git,string from,string to,int limit)
+    {
+        var (output,truncated)=git.RunLimited(limit,[..DiffArgs(to,from,true),"--raw","-z","--patch","--unified=3",
+            "--src-prefix=a/","--dst-prefix=b/","--",":(top,icase,glob)**/*.cs"]);
+        if (truncated) yield break;
+        int split=output.IndexOf("\0\0",StringComparison.Ordinal);
+        if (split<0) yield break;
+        var fields=output[..split].Split('\0');
+        var patches=output[(split+2)..].Split("\ndiff --git ",StringSplitOptions.None);
+        var paths=new List<string>();
+        for (int i=0;i<fields.Length;)
+        {
+            string metadata=fields[i++];
+            if (!metadata.StartsWith(':') || i>=fields.Length) yield break;
+            char status=metadata[metadata.LastIndexOf(' ')+1];
+            if (status=='R') i++;
+            if (i>=fields.Length || status is not ('R' or 'M' or 'A' or 'D')) yield break;
+            paths.Add(fields[i++]);
+        }
+        if (paths.Count!=patches.Length) yield break;
+        for (int i=0;i<paths.Count;i++) yield return (paths[i],patches[i]);
+    }
+
     private static string[] DiffArgs(string hash, string? parent, bool renames)
     {
         string[] args = ["--no-literal-pathspecs", "diff-tree", "-r", "--no-commit-id", "--no-color",

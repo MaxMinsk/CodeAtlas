@@ -163,7 +163,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
     current = entry
     if (entry) entry.element.tabIndex = 0
   }
-  const visible = entry => entry.row.node.isConnected && !entry.row.hunk?.body.hidden && !entry.row.node.closest('[hidden]')
+  const visible = entry => entry.element.isConnected && !entry.element.closest('[hidden]')
   function syncTabStop() {
     if (!current || !visible(current)) setCurrent(entries.find(visible))
   }
@@ -198,7 +198,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
         span.setAttribute('aria-keyshortcuts', 'F12 Control+B Shift+F12 Alt+F7')
         span.tabIndex = -1
         span.title = 'Symbol actions · Ctrl+Click for declaration · Alt+Click for usages'
-        const entry = { row, id: piece.id, line: row.right, column: piece.start + 1, element: span }
+        const entry = { row:row.origin || row, id: piece.id, line: row.right, column: piece.start + 1, element: span }
         if (!row.extra) entries.push(entry)
         byToken.set(span, entry)
         symbols.push(entry)
@@ -269,7 +269,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
     if (entry && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
       ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
       const step = event.key === 'ArrowLeft' ? -1 : 1
-      const sequence = scroller.querySelector('.sd-extra')
+      const sequence = scroller.querySelector('.sd-extra,.sd-preview')
         ? Array.from(scroller.querySelectorAll('.rd-symbol'),symbol=>byToken.get(symbol)).filter(Boolean)
         : entries
       for (let i = sequence.indexOf(entry) + step; sequence[i]; i += step) {
@@ -710,6 +710,29 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     return pair
   }
 
+  function previewCode(row,origin,prefix,old) {
+    const code=element('code','rd-code')
+    highlight(code,row.text)
+    applyInline(code,row.inline)
+    if (commentable && origin && origin.text===row.text) {
+      const side=old?'LEFT':'RIGHT'
+      const add=button('+','rd-add-comment')
+      add.title='Comment on '+(old?'old line '+origin.left:'new line '+origin.right)
+      add.setAttribute('aria-label',add.title)
+      add.onclick=()=>startComposer(origin,origin.node.querySelector('.rd-add-comment'),null,null,side)
+      prefix.append(add)
+    }
+    if (origin?.right && origin.text===row.text) {
+      // Keep symbol actions bound to the actual head row. A preview for
+      // another file must never resolve those line numbers in this file.
+      const item={...row,extra:true,origin,code,right:origin.right}
+      rowData.set(code,item)
+      code.classList.add('sd-preview-code')
+      enhanceContext?.(item)
+    }
+    return code
+  }
+
   function contextChanged(first,last) {
     syncTabStop?.()
     if (!selected?.row.extra || selected.row.right<first || selected.row.right>last) return
@@ -949,7 +972,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   updateComments(comments)
   applyLayout()
   if (comparison && hasLines && !file.truncated && !file.binary) {
-    smart = smartDiff({panel,scroller,lines,rows,hunks,comparison,select,revealRow,buildContext,contextChanged,
+    smart = smartDiff({panel,scroller,lines,rows,hunks,comparison,select,revealRow,buildContext,contextChanged,previewCode,
       isSplit:()=>isSplit,syncTabStop:()=>syncTabStop?.()})
   }
   function applyLayout() {
@@ -1011,7 +1034,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   if (navigation) syncTabStop = attachNavigation(navigation, rows, scroller, navStatus, retry,
     () => root.firstChild === panel, select, () => selected, enhance=>{
       enhanceContext=enhance
-      for (const node of lines.querySelectorAll('.sd-extra')) enhance(rowData.get(node))
+      for (const node of lines.querySelectorAll('.sd-extra,.sd-preview-code')) enhance(rowData.get(node))
     })
   return { updateComments, revealComment, step:smart?.step,
     folds: () => ({ file: scroller.inert, hunks: hunks.filter(h => h.body?.hidden).map(h => h.index) }) }

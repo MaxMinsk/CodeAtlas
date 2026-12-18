@@ -19,7 +19,8 @@ class A {
 var moved=Diff(members,members.Replace("    void M(int x) { f = x; }\n","").Replace("    int f;","    void M(int x) { f = x + 1; }\n    int f;"));
 Check(moved.Parsed && moved.Kind=="modified","failed to parse");
 Check(moved.Types!.Single()==new TypeScope("A",2,8),"type scope");
-Check(moved.Members.Single(m=>m.Moved)==new SemanticMember("A.M(int)","modified",6,6,3,3,true),"moved and edited overloaded method");
+Check(moved.Members.Single(m=>m.Moved)==new SemanticMember("A.M(int)","modified",6,6,3,3,true,true),"moved and edited overloaded method");
+Check(!Diff("class A { void M(){} }","class A {}").Members.Single().StandaloneMethod,"shared line cannot fold");
 Check(moved.Members.Single(m=>m.Name=="A.M(string)").Kind=="unchanged","matched wrong overload");
 Check(moved.Members.Any(m=>m.Name=="A.A()") && moved.Members.Any(m=>m.Name=="A.Value"),"constructor/property");
 const string ab="class C {\nvoid A() {}\nvoid B() {}\n}";

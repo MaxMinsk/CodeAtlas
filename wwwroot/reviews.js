@@ -989,6 +989,12 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         ...(data.pullHead?{id:data.sha}:{}),...(accountId?{accountId}:{})}:{id:data.sha,path}
       const comparison=config.smartDiff?{
         path,sha:data.headSha||data.sha,current,
+        hasFile:target=>data.files.some(f=>f.path===target),
+        jump:(target,line,side)=>{
+          if(!current())return
+          const index=data.files.findIndex(f=>f.path===target)
+          if(index>=0)void showFile(index,{line,side})
+        },
         load:()=>request('review/compare',compareParams,null,signal),
         onTree:create=>{
           if(!current())return

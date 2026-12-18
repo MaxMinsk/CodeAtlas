@@ -30,6 +30,18 @@ function commit(next){
   writeFileSync(join(repo,'RewardClock.cs'),source.join('\n'))
   writeFileSync(join(repo,'Read me.md'),next?'new\n':'old\n')
   writeFileSync(join(repo,'Bad.cs'),next?'class Incomplete {\n':'class Complete {}\n')
+  const claim=['    public int Claim(int coins)','    {','        int total = coins + 1;',
+    '        if (total '+(next?'<=':'<')+' 10) return 0;', '        return total;', '    }']
+  const restore=['    public void Restore()', '    {','        Load();', '    }']
+  const moved=[...claim,'',...restore,'    void Different() { '+(next?'Write':'Read')+'(); }']
+  for(const [name,destination] of [['Old Clock',false],['New Clock',true]]) {
+    writeFileSync(join(repo,name+'.cs'),['partial class Clock','{',
+      ...(destination===next?moved:[]),...(destination&&next?['    public int Unrelated => 42;']:[]),'}',''].join('\n'))
+  }
+  const update=['    public int Adjust(int n)','    {','        return n + '+(next?'2':'1')+';', '    }','']
+  writeFileSync(join(repo,'Adjust.cs'),['class Example','{',...(next?[]:update),...pad(4),'',...(next?update:[]),'}',''].join('\n'))
+  for(const name of ['First','Second','Third'])
+    writeFileSync(join(repo,name+'.cs'),['class '+name,'{',...(next===(name==='Third')?['    void Same() { A(); }']:[]),'}',''].join('\n'))
   git('add','.')
   git('-c','user.name=Test','-c','user.email=fixture@example.invalid','commit','--no-gpg-sign','-qm',next?'Refine rewards':'Base')
   return git('rev-parse','HEAD')
@@ -68,6 +80,8 @@ try {
   assert.equal(data.afterSha,sha)
   assert.equal(data.analysis.parsed,true)
   assert(data.analysis.members.some(m=>m.moved&&m.name.includes('SaveState')))
+  assert.equal(data.moves.length,1)
+  assert.deepEqual(data.moves[0].before.lines,data.moves[0].after.lines)
   for(const kind of ['comments','format','modified'])assert(data.analysis.blockKinds.includes(kind),kind)
   const warm=await compare()
   assert.equal(warm.cache,'hit')
@@ -77,6 +91,14 @@ try {
   assert.equal((await compare()).cache,'miss')
   assert.equal((await compare('Read me.md')).analysis,null)
   assert.equal((await compare('Bad.cs')).analysis.parsed,false)
+  const cross=await compare('New Clock.cs')
+  assert.equal(cross.moves.length,2,JSON.stringify(cross.moves))
+  assert(!cross.moves.some(move=>move.before.lines.join('').includes('Different')),'Shared parentheses are insufficient')
+  assert.equal(cross.moves[0].before.path,'Old Clock.cs')
+  assert.equal(cross.moves[0].after.path,'New Clock.cs')
+  assert.deepEqual((await compare('Old Clock.cs')).moves,cross.moves)
+  assert.equal((await compare('Third.cs')).moves.length,0,'Ambiguous transfers stay visible')
+  assert.equal((await compare('Adjust.cs')).moves.length,1)
   browser=await chromium.launch({executablePath:process.env.CODEATLAS_CHROMIUM||
     process.env['ProgramFiles(x86)']+'/Microsoft/Edge/Application/msedge.exe',headless:true})
   const page=await browser.newPage({viewport:{width:1560,height:960}})
@@ -87,6 +109,11 @@ try {
   await loc('.sd-methods:visible').waitFor()
   assert.equal(await loc('.rd-file-path').textContent(),path)
   assert.equal(await loc('.sd-tree .sd-entry').count(),4)
+  assert.equal(await loc('.sd-move:visible').count(),2)
+  assert.equal(await loc('.rd-remove:visible .rd-code').filter({hasText:'private void SaveState'}).count(),0)
+  await loc('.sd-move .sd-toggle').first().click()
+  await loc('.rd-remove .rd-code').filter({hasText:'private void SaveState'}).waitFor()
+  await loc('.sd-move .sd-toggle').first().click()
   assert.match(await loc('.rd-hunk').allTextContents().then(x=>x.join(' ')),/RewardClock.TryReset/)
   if(process.env.CODEATLAS_SMART_PREVIEW)await page.screenshot({path:'.atlas/smart-ui.png'})
   await loc('.sd-tools .sd-step').last().click()
@@ -125,8 +152,56 @@ try {
   await loc('[data-rvfile]').filter({hasText:'Read me.md'}).click()
   await loc('.sd-status').filter({hasText:'Text diff'}).waitFor()
   assert.equal(await loc('.sd-filter').count(),0)
+  const openFile=async path=>{
+    await loc('[data-rvfile]').filter({hasText:path}).click()
+    await loc('.sd-status').filter({hasText:'C#'}).waitFor()
+  }
+  await openFile('Adjust.cs')
+  assert.equal(await loc('.sd-move:visible').count(),2)
+  assert.deepEqual(await loc('.sd-preview:visible .rd-inline').allTextContents(),['1','2'])
+  await openFile('New Clock.cs')
+  assert.equal(await loc('.sd-move:visible').count(),2)
+  assert.equal(await loc('.sd-preview:visible').count(),1)
+  assert.deepEqual(await loc('.sd-preview:visible .rd-inline').allTextContents(),['<','<='])
+  await loc('.rd-row .rd-code').filter({hasText:'Unrelated'}).waitFor()
+  await loc('.sd-preview .rd-symbol').filter({hasText:'total'}).first().waitFor()
+  if(process.env.CODEATLAS_SMART_PREVIEW)await page.screenshot({path:'.atlas/move-preview.png'})
+  await loc('.rd-split-button').click()
+  await loc('.sd-preview .rd-add button.sd-number').click()
+  assert.match(await loc('.rd-selected:visible').textContent(),/total <= 10/)
+  assert.equal(await loc('.sd-preview:visible').count(),0)
+  await loc('.sd-move .sd-toggle').first().click()
+  await loc('.sd-preview .rd-remove button.sd-number').click()
+  await loc('.rd-file-path').filter({hasText:'Old Clock.cs'}).waitFor()
+  await loc('.sd-status').filter({hasText:'C#'}).waitFor()
+  assert.match(await loc('.rd-selected:visible').textContent(),/total < 10/)
+  await loc('.sd-destination').last().click()
+  await loc('.rd-file-path').filter({hasText:'New Clock.cs'}).waitFor()
+  await loc('.sd-status').filter({hasText:'C#'}).waitFor()
+  assert.match(await loc('.rd-selected:visible').textContent(),/void Restore/)
+  await openFile('Third.cs')
+  assert.equal(await loc('.sd-move').count(),0)
+  // Exercise the PR composer against the real Git response without posting.
+  const patch=await (await fetch(base+'/api/commit/file?'+new URLSearchParams({sha,id:sha,path:'New Clock.cs'}))).json()
+  await page.evaluate(async ({patch,cross})=>{
+    const {renderDiff}=await import('/diff.js')
+    window.pr=renderDiff(document.querySelector('.rv-diff'),{file:patch,canComment:true,
+      onComment:()=>{throw Error('A test comment must stay local')},
+      comparison:{path:patch.path,sha:cross.afterSha,current:()=>true,hasFile:()=>true,
+        onTree:()=>{},load:async()=>cross}})
+  },{patch,cross})
+  await loc('.sd-preview .rd-add .rd-add-comment').click()
+  await loc('.rd-input').fill('Verify boundary')
+  assert.match(await loc('.rd-composer-label').textContent(),/new line 6/)
+  assert.match(await loc('.rd-selected:visible').textContent(),/total <= 10/)
+  await loc('.rd-split-button').click()
+  assert.equal(await loc('.rd-input:visible').inputValue(),'Verify boundary')
+  await page.evaluate(()=>window.pr.updateComments([{id:100,line:10,side:'RIGHT',author:'Alex',body:'Check this method'}]))
+  assert(await loc('.rd-comment:visible').count())
+  await loc('.rd-row .rd-code').filter({hasText:'void Restore'}).waitFor()
+  assert.equal(await loc('.sd-preview .rd-remove .rd-add-comment').count(),0)
   assert.deepEqual(errors,[])
-  console.log('PASS verified context, cache hit and repair, filters, navigation, moves, method expansion and plain diff fallback')
+  console.log('PASS verified context, cache, filters, navigation, edited and pure moves, cross-file jumps, ambiguity, drafts and discussions')
 }finally{
   if(browser)await browser.close()
   if(server&&server.exitCode===null){const exit=once(server,'exit');server.kill();await exit}

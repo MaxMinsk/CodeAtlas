@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {preparePairs, splitPairs} from '../wwwroot/diff-pairing.js'
+import {methodEdits, preparePairs, splitPairs} from '../wwwroot/diff-pairing.js'
+
+test('moved method edits use original coordinates on both sides and bound alignment work',()=>{
+  const lines=['void F()', '{', '    var x = 1;', '    A();', '    B();', '    C();', '    D();', '    E();', '}']
+  const before={start:20,lines}
+  const after={start:98,lines:lines.with(2,'    var x = 2;').toSpliced(7,0,'    Added();')}
+  const budget={cells:1000}
+  assert.deepEqual(methodEdits({before,after:before},budget),[])
+  const edits=methodEdits({before,after},budget)
+  assert.equal(edits.filter(e=>e.kind==='gap').length,1)
+  assert.deepEqual(edits.filter(e=>e.kind==='remove').map(e=>e.left),[22])
+  assert.deepEqual(edits.filter(e=>e.kind==='add').map(e=>e.right),[100,105])
+  assert.equal(methodEdits({before,after},{cells:10}),null)
+})
 
 function compare(before, after) {
   const removed = before.map(text => ({kind:'remove', text}))

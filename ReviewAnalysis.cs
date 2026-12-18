@@ -7,12 +7,14 @@ using Microsoft.CodeAnalysis.CSharp;
 sealed class ReviewAnalysis(Options options)
 {
     private readonly string folder=Path.Combine(SnapshotStore.CacheRoot(options),"review-comparisons");
-    private const int Schema=1;
+    private const int Schema=2;
     private const int MaxEntry=4*1024*1024;
     private const long Budget=64L*1024*1024;
     private int writes;
 
-    public object Analyze(ReviewSourcePair source,UnityGraph? graph,CancellationToken token)
+    private readonly ReviewMoves moves=new();
+
+    public object Analyze(ReviewSourcePair source,UnityGraph? graph,GitSource git,IReadOnlyList<ReviewFile>? files,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         string path=source.File.Path;
@@ -46,7 +48,7 @@ sealed class ReviewAnalysis(Options options)
         var removed=blocks.Where(b=>b.OldCount>0)
             .SelectMany(b=>new ArraySegment<string>(source.Before,b.OldStart-1,b.OldCount)).ToArray();
         return new {path,source.BeforeSha,source.AfterSha,source.After,removed,oldLength=source.Before.Length,
-            analysis,blocks,cache};
+            analysis,blocks,cache,moves=moves.Find(source,analysis,git,files,token)};
     }
 
     private SemanticComparison? Read(string key,int count)

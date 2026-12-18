@@ -20,7 +20,7 @@ sealed partial class ReviewSources
         return pair;
     }
 
-    public async Task<ReviewSourcePair> Read(GitSource git,string sha,string path,string? id,
+    public async Task<(ReviewSourcePair Pair,IReadOnlyList<ReviewFile>? Files)> Read(GitSource git,string sha,string path,string? id,
         int? number,string? head,GitPulls? local,GithubReviews? github,bool isOrigin,int maxKiB,CancellationToken token)
     {
         CommitReview.ValidatePath(path);
@@ -30,11 +30,11 @@ sealed partial class ReviewSources
             if (head==null) throw new ArgumentException("PR head required.");
             if (github!=null)
             {
-                var (parent,file)=await github.SourceFile(n,head,id,path,token);
+                var (parent,file,files)=await github.SourceFile(n,head,id,path,token);
                 Validate(file,maxKiB);
                 string revision=id??head;
                 var key=(github.ComparisonScope,revision,parent,file);
-                if (pairs.TryGetValue(key,out ReviewSourcePair? cached) && cached!=null) return cached;
+                if (pairs.TryGetValue(key,out ReviewSourcePair? cached) && cached!=null) return (cached,files);
                 string[] after=[];
                 if (file.Status!="removed")
                 {
@@ -50,25 +50,25 @@ sealed partial class ReviewSources
                     }
                     after=Lines(text??await github.SourceText(revision,path,maxKiB,token));
                 }
-                return Remember(key,Reconstruct(file,after,parent,revision,maxKiB,token));
+                return (Remember(key,Reconstruct(file,after,parent,revision,maxKiB,token)),files);
             }
             if (local==null) throw new ArgumentException("Select a review provider.");
             if (id==null)
             {
                 var from=await local.ComparisonBase(sha,n,head,token);
                 var key=(n,from,head,path);
-                if (pairs.TryGetValue(key,out ReviewSourcePair? cached) && cached!=null) return cached;
-                return Remember(key,ReadLocal(from,head,CommitReview.PatchBetween(git,from,head,path)));
+                if (pairs.TryGetValue(key,out ReviewSourcePair? cached) && cached!=null) return (cached,null);
+                return (Remember(key,ReadLocal(from,head,CommitReview.PatchBetween(git,from,head,path))),null);
             }
             sha=await local.VerifyCommit(sha,n,head,id,token);
         }
 
         if (id==null) throw new ArgumentException("Commit required.");
         var commitKey=(sha,id,path);
-        if (pairs.TryGetValue(commitKey,out ReviewSourcePair? previous) && previous!=null) return previous;
+        if (pairs.TryGetValue(commitKey,out ReviewSourcePair? previous) && previous!=null) return (previous,null);
         var commit=CommitReview.PatchWithRange(git,sha,id,path);
         var pair=ReadLocal(commit.From,commit.To,commit.File);
-        return id==commit.To ? Remember(commitKey,pair) : pair;
+        return (id==commit.To ? Remember(commitKey,pair) : pair,null);
 
         ReviewSourcePair ReadLocal(string? from,string to,ReviewFile file)
         {
@@ -197,7 +197,7 @@ internal sealed partial class GithubReviews
             .SetSize(size).SetAbsoluteExpiration(TimeSpan.FromMinutes(5)));
     }
 
-    internal async Task<(string? Parent,ReviewFile File)> SourceFile(int number,string head,string? id,
+    internal async Task<(string? Parent,ReviewFile File,IReadOnlyList<ReviewFile> Files)> SourceFile(int number,string head,string? id,
         string path,CancellationToken token)
     {
         if (!IsSha(head) || id!=null && !IsSha(id)) throw new ArgumentException("Invalid review revision.");
@@ -216,7 +216,7 @@ internal sealed partial class GithubReviews
             }
         }
         var file=set.Files.FirstOrDefault(f=>f.Path==path) ?? throw new KeyNotFoundException();
-        return (set.Parent,file);
+        return (set.Parent,file,set.Files);
     }
 
     internal async Task<string> SourceText(string sha,string path,int maxKiB,CancellationToken token)

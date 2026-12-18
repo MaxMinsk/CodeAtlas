@@ -169,6 +169,13 @@ else if (method == "GET" && endpoint == repo + "/commits/" + first)
             patch="@@ -1 +1 @@\n-public class Game { }\n+public class Game { int Coins; int Points() => Coins; }" } } };
 else if (method == "GET" && endpoint == repo + "/pulls/9") result = new {
     number = 9, locked = true, pull.title, pull.state, pull.user, pull.head, pull.@base, pull.updated_at };
+else if (method == "GET" && endpoint == repo + "/pulls/9/files?per_page=100&page=1")
+    result = new[] {
+        new { filename="Old.cs",status="removed",additions=0,deletions=4,
+            patch="@@ -1,4 +0,0 @@\n-class A\n-{\n-    int Add(int n) => n + 1;\n-}" },
+        new { filename="New.cs",status="added",additions=4,deletions=0,
+            patch="@@ -0,0 +1,4 @@\n+class B\n+{\n+    int Add(int n) => n + 2;\n+}" }
+    };
 else if (method == "GET" && endpoint.StartsWith(repo + "/pulls/9/")) result = Array.Empty<object>();
 else if (method == "GET" && endpoint == repo + "/pulls?state=open&sort=updated&direction=desc&per_page=100")
     result = new[] { pull };
@@ -375,6 +382,13 @@ try{
     assert(!pull.readOnlyReason)
     const locked=await request('pull',{number:9,source:'github'})
     assert.equal(locked.canComment,false)
+    const beforeMoves=readCalls()
+    const moved=await request('review/compare',{source:'github',number:9,head,path:'Old.cs',accountId:locked.accountId})
+    assert.equal(moved.moves.length,1)
+    assert.equal(moved.moves[0].before.start,3)
+    assert.equal(moved.moves[0].after.path,'New.cs')
+    assert.deepEqual(moved.moves[0].after.lines,['    int Add(int n) => n + 2;'])
+    assert.equal(readCalls(),beforeMoves,'Method moves use the verified PR patches without downloading other files')
     assert.match(locked.readOnlyReason,/locked/)
     assert(!locked.reviewer)
     assert.equal(pull.truncated,false)

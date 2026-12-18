@@ -1,3 +1,5 @@
+import {methodEdits} from './diff-pairing.js'
+
 // Keep patch rows immutable. The semantic layer only decorates them and fills
 // verified gaps, so review comments always target the original GitHub patch.
 const el = (tag, cls, text) => {
@@ -77,7 +79,7 @@ function contextGaps(hunks, data) {
 }
 
 export function smartDiff({panel, scroller, lines, rows, hunks, comparison, select, revealRow,
-  buildContext, contextChanged, isSplit, syncTabStop}) {
+  buildContext, contextChanged, previewCode, isSplit, syncTabStop}) {
   const groups = changeGroups(rows)
   if (!groups.length) return
   const tools = el('div','sd-tools')
@@ -95,6 +97,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   let data, gaps=[], members=[], visible=groups, current=-1
   const filters = new Set(), exceptions = new Set()
   const lookup = new Map()
+  const cards = [], cardByRow = new Map()
   for (const group of groups) for (const row of group.rows) lookup.set(row,group)
   const container = row => row.node.closest('.rd-pair') || row.node
   const center = node => {
@@ -122,7 +125,10 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   }
   function reveal(row) {
     const group = lookup.get(row)
-    if (group?.hidden) { exceptions.add(group); applyFilters() }
+    const card = cardByRow.get(row)
+    if (group?.hidden) exceptions.add(group)
+    if (card?.compact) card.original=true
+    if (group?.hidden || card?.compact) applyFilters()
   }
   function applyFilters() {
     visible = []
@@ -144,6 +150,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
         container(group.rows[0]).before(group.notice)
       }
     }
+    layoutMoves()
     counter()
     syncTabStop()
   }
@@ -233,6 +240,118 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
     expandMember(m)
     focus(row)
   }
+
+  function setupMoves() {
+    if (!data.moves?.length) return
+    const budget={cells:2000000}
+    const byStart=new Map()
+    for (const m of members) {
+      if (!m.standaloneMethod) continue
+      if (m.oldStart) byStart.set(-m.oldStart,m)
+      if (m.newStart) byStart.set(m.newStart,m)
+    }
+    const left=new Map(),right=new Map()
+    for (const row of rows) {
+      if (row.left) left.set(row.left,row)
+      if (row.right) right.set(row.right,row)
+    }
+    for (const move of data.moves) {
+      const {before,after}=move
+      const remote=before.path!==after.path
+      const m=before.path===data.path?byStart.get(-before.start):byStart.get(after.start)
+      if (!m || (remote && !comparison.hasFile(before.path===data.path?after.path:before.path))) continue
+      const edits=methodEdits(move,budget)
+      if (!edits || edits.length>300) continue
+      const pure=!edits.length
+      if (remote) { m.moved=true; m.kind=pure?'unchanged':'modified' }
+      for (const old of [true,false]) {
+        const side=old?before:after, other=old?after:before
+        if (side.path!==data.path) continue
+        const own=old?left:right
+        const hits=side.lines.map((_,i)=>own.get(side.start+i)).filter(r=>r?.kind===(old?'remove':'add'))
+        if (!hits.length) continue
+        const group=lookup.get(hits[0])
+        const complete=hits.length===side.lines.length && hits.every(row=>lookup.get(row)===group)
+        // Partial Git hunks can share closing braces with other declarations.
+        // Only a completely covered method can replace its original rows.
+        if (pure && !complete) continue
+        const node=el('section','sd-move')
+        const header=el('div','sd-scope sd-move-head')
+        node.append(header)
+        const card={node,group,hits,complete,member:m,original:hits.some(r=>r.node.classList.contains('rd-selected'))}
+        const go=(location,isOld,line=location.start)=>{
+          const side=isOld?'LEFT':'RIGHT'
+          if (location.path!==data.path) return comparison.jump(location.path,line,side)
+          const row=(isOld?left:right).get(line) || target(m,isOld)
+          if (row) focus(row,side)
+        }
+        const path=remote?other.path.split('/').pop()+':':''
+        const label=(old?'To ':'From ')+path+'L'+other.start+' ↗'
+        const jumpTitle=(old?'Jump to destination':'Jump to original')+' · '+other.path+':'+other.start
+        header.append(el('span','sd-marker sd-moved','↕ '+description(m)),
+          action(m.name,'Show original · '+m.name,()=>go(side,old),'sd-name'),
+          action(label,jumpTitle,()=>go(other,!old),'sd-destination'))
+        const toggle=action('','',()=>{
+          card.original=card.compact
+          applyFilters()
+          toggle.focus({preventScroll:true})
+        },'sd-toggle')
+        card.toggle=toggle
+        header.append(toggle)
+        // For a local move show the edit once, at the destination.
+        if (!pure && (remote || !old)) {
+          const preview=card.preview=el('div','sd-preview')
+          for (const edit of edits) {
+            if (edit.kind==='gap') {
+              preview.append(el('div','sd-skip','⋯ '+edit.count+' unchanged lines'))
+              continue
+            }
+            const isOld=edit.kind==='remove' || edit.kind==='context' && old
+            const location=isOld?before:after, line=isOld?edit.left:edit.right
+            const item=el('div','sd-preview-line rd-'+edit.kind)
+            const jump=()=>go(location,isOld,line)
+            const number=(site,n,previous)=>n==null?el('span','sd-number'):
+              action(String(n),'Open '+site.path+':'+n,()=>go(site,previous,n),'sd-number')
+            const prefix=el('span','sd-prefix',edit.kind==='remove'?'−':edit.kind==='add'?'+':'')
+            const code=previewCode(edit,location.path===data.path?(isOld?left:right).get(line):null,prefix,isOld)
+            code.addEventListener('click',e=>{
+              if (!e.target.closest('.rd-symbol') && window.getSelection()?.isCollapsed!==false) jump()
+            })
+            item.append(number(before,edit.left,true),number(after,edit.right,false),prefix,code)
+            preview.append(item)
+          }
+          node.append(preview)
+        }
+        cards.push(card)
+        for (const row of hits) cardByRow.set(row,card)
+      }
+    }
+  }
+
+  function layoutMoves() {
+    if (!cards.length) return
+    // Never remove a neighbouring change in the other column of a split pair.
+    const shared=new Set()
+    if (isSplit()) for (const card of cards) for (const row of card.hits) {
+      if (container(row).querySelectorAll('.rd-row').length>1) shared.add(card)
+    }
+    for (const card of cards) {
+      const {node,group,hits,preview,toggle}=card
+      const notes=hits.some(r=>r.leftNotes.childElementCount || r.rightNotes.childElementCount)
+      const foldable=card.complete && !shared.has(card) && !notes
+      node.hidden=group.hidden
+      if (!node.hidden) container(hits[0]).before(node)
+      card.compact=!node.hidden && !card.original && (foldable || !!preview)
+      toggle.hidden=!foldable && !preview
+      if (preview) preview.hidden=!card.compact
+      if (card.compact && foldable) for (const row of hits) container(row).hidden=true
+      toggle.textContent=card.compact ? (foldable?'Show original':'Hide comparison') :
+        (preview?'Compare changes':'Fold move')
+      toggle.title=toggle.textContent
+      toggle.setAttribute('aria-label',toggle.title)
+      toggle.setAttribute('aria-expanded',String(preview?card.compact:!card.compact))
+    }
+  }
   function tree() {
     if (!members.length) return
     const tree=el('details','sd-tree')
@@ -257,14 +376,18 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
     }
     for (const group of groups) {
       if (!group.scope) continue
-      container(group.rows[0]).before(group.scope)
+      container(group.scopeRow || group.rows[0]).before(group.scope)
     }
     applyFilters()
-    if (anchor) scroller.scrollTop+=container(anchor.rows[0]).getBoundingClientRect().top-top
+    if (anchor) {
+      const first=anchor.rows[0], card=cardByRow.get(first)
+      scroller.scrollTop+=(card?.compact?card.node:container(first)).getBoundingClientRect().top-top
+    }
   }
 
   function setupMembers(analysis) {
     members=analysis.members.filter(m=>(m.moved || m.kind!=='unchanged') && (target(m,false)||target(m,true)))
+    setupMoves()
     if (members.length) {
       methods.append(new Option('Members · '+members.length,''))
       for (const [i,m] of members.entries()) methods.append(new Option(m.name+' · '+description(m),i))
@@ -275,7 +398,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
     for (const m of members) {
       for (const old of [false,true]) {
         const hit=target(m,old)
-        if (!hit) continue
+        if (!hit || cardByRow.has(hit)) continue
         const group=lookup.get(hit)
         if (!scopes.has(group)) scopes.set(group,new Map())
         scopes.get(group).set(m,old)
@@ -288,6 +411,11 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       if (!group || row!==group.rows[0]) continue
       group.kind=analysis.blockKinds[group.index]
       const items=scopes.get(group)
+      const firstMove=cardByRow.get(row)
+      if (firstMove && hunk) {
+        hunk.node.textContent=hunk.text.split('@@',2).join('@@')+'@@ '+firstMove.member.name
+        hunk=null
+      }
       if (!items) {
         if (hunk) {
           const n=group.newStart ?? data.blocks[group.index].newStart
@@ -298,6 +426,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       } else {
         const scope=group.scope=el('div','sd-scope')
         const [member,old]=items.entries().next().value
+        group.scopeRow=target(member,old)
         const title=items.size>1 ? member.name+'  +'+(items.size-1) : member.name
         const label=el('span','sd-marker sd-'+(member.moved?'moved':member.kind),description(member))
         scope.append(label,action(title,'Show full member · '+member.name,()=>visitMember(member,old),'sd-name'))

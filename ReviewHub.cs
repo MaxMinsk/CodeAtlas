@@ -171,8 +171,8 @@ sealed class ReviewHub
                         throw new ReviewException(409,"The review account changed. Refresh the review.");
                 }
                 else if (id==null) throw new ReviewException(400,"Select a commit.");
-                var pair=await sources.Read(git,sha,path,id,number,head,local,github,isOrigin,options.MaxKiB,token);
-                var result=comparisons.Analyze(pair,isOrigin?graph(pair.AfterSha)??graph(sha):null,token);
+                var (pair,files)=await sources.Read(git,sha,path,id,number,head,local,github,isOrigin,options.MaxKiB,token);
+                var result=comparisons.Analyze(pair,isOrigin?graph(pair.AfterSha)??graph(sha):null,git,files,token);
                 if (github!=null && github!=accounts.Github(repo!))
                     throw new ReviewException(409,"The review account changed. Refresh the review.");
                 return result;

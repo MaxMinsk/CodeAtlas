@@ -108,3 +108,34 @@ export function* splitPairs(removed, added) {
     if (u < removed.length) yield [removed[i++], added[j++]]
   }
 }
+
+// Align the two method bodies independently of Git's file-level hunks.
+// Retain physical line numbers for jumps, including when the files differ.
+export function methodEdits({before,after},budget) {
+  const a=before.lines, b=after.lines
+  if (a.length===b.length && a.every((s,i)=>s===b[i])) return []
+  const work=(a.length+1)*(b.length+1)
+  if (work>budget.cells || Math.max(a.length,b.length)>1500) return null
+  budget.cells-=work
+  const pairs=align(a,b,(x,y)=>x===y?1:0)
+  const rows=[]
+  let left=0,right=0
+  for (const [i,j] of [...pairs,[a.length,b.length]]) {
+    while (left<i) rows.push({kind:'remove',left:before.start+left,text:a[left++]})
+    while (right<j) rows.push({kind:'add',right:after.start+right,text:b[right++]})
+    if (i<a.length) rows.push({kind:'context',left:before.start+i,right:after.start+j,text:a[i]})
+    left=i+1
+    right=j+1
+  }
+  preparePairs(rows)
+  // Only one context line around each edit. Breaks between edits are explicit.
+  const result=[]
+  let last=-1
+  for (const [i,row] of rows.entries()) {
+    if (row.kind==='context' && (rows[i-1]?.kind??'context')==='context' && (rows[i+1]?.kind??'context')==='context') continue
+    if (last>=0 && last<i-1) result.push({kind:'gap',count:i-last-1})
+    result.push(row)
+    last=i
+  }
+  return result
+}

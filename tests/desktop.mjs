@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync,existsSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,realpathSync,readdirSync,readFileSync,rmSync,writeFileSync,existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {delimiter,dirname,join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -11,7 +11,9 @@ import {fileURLToPath} from 'node:url'
 const atlas=process.argv[2]?resolve(process.argv[2]):fileURLToPath(new URL('../bin/Release/net10.0/CodeAtlas.dll',import.meta.url))
 const command=atlas.endsWith('.dll')?'dotnet':atlas
 const entry=atlas.endsWith('.dll')?[atlas]:[]
-const workspace=mkdtempSync(join(tmpdir(),'CodeAtlas desktop '))
+// Git returns physical paths on macOS, where /var is a symlink to /private/var.
+// Use that same root for the repository, nested Unity folder and port checks.
+const workspace=realpathSync.native(mkdtempSync(join(tmpdir(),'CodeAtlas desktop ')))
 const repo=join(workspace,'repo')
 const cwd=join(workspace,'unrelated')
 const project=join(repo,'Unity Project')

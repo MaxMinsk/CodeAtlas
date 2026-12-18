@@ -2,6 +2,7 @@ import {projectMenu} from './projects.js'
 import {createFileFind} from './file-find.js'
 import {createReviews} from './reviews.js'
 import {indexLabel} from './review-navigation.js'
+import {addCopyLocation,placeMenu} from './line-menu.js'
 const $ = s => document.querySelector(s)
 const $$ = s => [...document.querySelectorAll(s)]
 const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -129,7 +130,7 @@ function buildTree(resetFolds=false){
 }
 const folds = new Set()
 const documents = new Map(), symbols = new Map()
-let status, file, tabs=[], mode='solution', visible=!compact(), line=1, col=1, selected=null
+let status, file, tabs=[], mode='solution', visible=!compact(), line=1, endLine=0, col=1, selected=null
 let result, kind='usages', resultIndex=-1, pinnedCommit='', blame=options.blame??(innerWidth>=1150)
 let visits=[], pos=-1, request=0, scope='all', suggestions=[], choice=0, timer, searchSerial=0
 const labels = {usages:'Find Usages',implementations:'Implementations',calls:'Outgoing Calls'}
@@ -375,9 +376,16 @@ function preserveScroll(render){
   code.scrollLeft=left
 }
 function highlight(){
-  $$('#code .focus,#code .related,#code .current').forEach(el=>el.classList.remove('focus','related','current'))
+  $$('#code .focus,#code .related,#code .current,#code .linked-line').forEach(el=>el.classList.remove('focus','related','current','linked-line'))
   const current=$(`[data-line="${line}"]`)
   current?.classList.add('current')
+  if(endLine){
+    for(let row=current;row;row=row.nextElementSibling){
+      if(!row.dataset.line)continue
+      if(+row.dataset.line>endLine)break
+      row.classList.add('linked-line')
+    }
+  }
   const matches=selected==null?[]:$$('#code [data-id="'+selected+'"]')
   for(const node of matches)node.classList.add(current?.contains(node)&&+node.dataset.col===col?'focus':'related')
   $('#marks').innerHTML=file.lines.length?[...new Set([line,...matches.map(n=>+n.closest('.line').dataset.line)])].map(n=>`<span style="top:${(n-1)/file.lines.length*100}%" class="${n===line?'here':''}" data-number="${n}"></span>`).join(''):''
@@ -397,10 +405,11 @@ function reveal(center=false){
   if(focus)focus.scrollIntoView({block:'nearest',inline:'nearest'})
 }
 function remember(){
-  if(pos>=0)visits[pos]={file:file.path,line,column:col,scroll:(previewing()?mdPreview:code).scrollTop,source:!previewing()}
+  if(pos>=0)visits[pos]={file:file.path,line,endLine,column:col,scroll:(previewing()?mdPreview:code).scrollTop,source:!previewing()}
 }
-function setPosition(n,c=1,autoSelect=true){
+function setPosition(n,c=1,autoSelect=true,last=0){
   line=Math.max(1,Math.min(n,file.lines.length))
+  endLine=Number.isSafeInteger(last)&&last>=line&&n===line?Math.min(last,file.lines.length):0
   col=c
   const tokens=file.pending?[]:file.tokens[line-1]||[]
   selected=tokens.find(t=>t.start+1<=c&&c<=t.start+t.length)?.id??null
@@ -416,6 +425,7 @@ function updateLocation(){
     if(mdAnchor)params.set('anchor',mdAnchor)
   }else{
     params.set('line',line)
+    if(endLine)params.set('endLine',endLine)
     params.set('col',col)
     if(isMarkdown(file.path))params.set('source','1')
   }
@@ -446,7 +456,8 @@ async function openFile(hit,record=true,first=false){
   }
   folds.clear()
   if(!tabs.includes(data.path))tabs.push(data.path)
-  setPosition(hit.line||1,hit.column||1)
+  setPosition(hit.line||1,hit.column||1,true,hit.endLine)
+  if(hit.endLine&&endLine!==hit.endLine)toast('The linked lines are outside this file.')
   expandPath()
   if(compact())visible=false
   renderSide()
@@ -469,7 +480,7 @@ async function updateOpenFile(){
     next.blameReady=true
   }
   file=next
-  setPosition(line,col,false)
+  setPosition(line,col,false,endLine)
   preserveScroll(renderCode)
   renderSide()
   loadBlame()
@@ -711,17 +722,18 @@ async function updateSearch(){
     (!data.length?'<div class="pad muted">'+(!q.trim()?'Start typing to search the codebase':'No matches')+'</div>':'')
 }
 async function menu(id,x,y){
-  const s=await symbol(id)
-  if(selected!==id||dialog.open)return
-  popup.innerHTML='<div class="clip">'+esc(s.signature)+'</div>'+
+  const doc=file, n=line
+  const s=id==null?null:await symbol(id).catch(()=>null)
+  if(doc!==file||line!==n||(id!=null&&selected!==id)||dialog.open||reviews.active())return
+  popup.innerHTML=!s?'':'<div class="clip">'+esc(s.signature)+'</div>'+
     btn('definition','Go to Declaration','corner-down-left','Go to Declaration<kbd>Ctrl B</kbd>')+
     btn('usages','Find Usages','search','Find Usages ('+s.usages.length+')<kbd>Alt F7</kbd>')+
     btn('implementations','Implementations','list-tree','Implementations ('+s.implementations.length+')')+
     btn('calls','Outgoing Calls','network','Outgoing Calls ('+s.calls.length+')')+
     (['Method','Constructor'].includes(s.kind)?btn('diagram','Call Hierarchy','git-fork','Call Hierarchy'):'')
+  addCopyLocation(popup,doc.path,n)
   popup.hidden=false
-  popup.style.left=Math.max(4,Math.min(innerWidth-popup.offsetWidth-10,x))+'px'
-  popup.style.top=Math.max(4,Math.min(innerHeight-popup.offsetHeight-10,y+10))+'px'
+  placeMenu(popup,x,y+5)
 }
 let nodes=[]
 async function diagram(id){
@@ -1115,7 +1127,16 @@ async function handle(e){
   }
 }
 document.addEventListener('click',handle)
-document.addEventListener('contextmenu',e=>{if(e.target.closest('[data-id]')){e.preventDefault();handle(e)}})
+code.addEventListener('contextmenu',e=>{
+  const row=e.target.closest('.line')
+  if(!row||reviews.active()||!file||window.getSelection()?.isCollapsed===false)return
+  e.preventDefault()
+  const token=e.target.closest('[data-id]')
+  popup.hidden=true
+  setPosition(+row.dataset.line,token?+token.dataset.col:1,false)
+  highlight()
+  menu(token?selected:null,e.clientX,e.clientY)
+})
 code.addEventListener('scroll',()=>popup.hidden=true)
 document.addEventListener('keydown',e=>{
   if(reviews.active())return
@@ -1458,7 +1479,7 @@ async function start(){
     const method=!direct&&status.ready&&status.stats.demo?
       (await documentFor(initial)).members.find(m=>m.declaration.kind==='Method'):null
     if(request!==seq)return
-    const hit=direct?{file:hash.get('file'),line:+hash.get('line'),column:+hash.get('col'),anchor:hash.get('anchor'),source:hash.get('source')==='1'||+hash.get('line')>1}:method?.declaration||{file:initial}
+    const hit=direct?{file:hash.get('file'),line:+hash.get('line'),endLine:+hash.get('endLine'),column:+hash.get('col'),anchor:hash.get('anchor'),source:hash.get('source')==='1'||+hash.get('line')>1}:method?.declaration||{file:initial}
     await openFile(hit,true,true)
     if(revision&&hash.has('file')&&!direct)toast('Requested path is outside this index. Opened the first available file.')
     if(hash.has('pr')||hash.has('commit'))void reviews.fromLink(hash)

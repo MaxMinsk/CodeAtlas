@@ -79,10 +79,36 @@ try {
   await fold.press('Space')
   assert(await scroll.isVisible())
   await checkReviewMarkdown(page)
+  await checkLocations(page)
   assert.deepEqual(external,[])
   assert.deepEqual(errors,[])
   console.log('PASS: folding, split view, keyboard navigation, Markdown comments, drafts, scroll and deep links')
 }finally{await browser.close()}
+
+async function checkLocations(page){
+  await page.evaluate(()=>{
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
+    const link=(repo,range)=>'https://github.com/'+repo+'/blob/'+'b'.repeat(40)+'/Foo%20Bar/First%23Test.cs'+range
+    const body='<details open><summary>Additional Locations</summary>\n\n'+
+      '[Inside]('+link('Example/App','#L7')+') [Outside]('+link('Other/App','#L7')+')\n\n</details>'
+    window.render({file:{path:'New/Name.cs',previousPath:'Old/Name.cs',patch:'@@ -5,2 +9,2 @@\n-old\n+new\n same'},
+      comments:[{id:1,line:9,body}],navigation:null,locations:{repo:'example/app',open:hit=>window.hit=hit}})
+  })
+  await page.locator('button.rc-location').click()
+  assert.deepEqual(await page.evaluate(()=>window.hit),{file:'Foo Bar/First#Test.cs',line:7,endLine:7,commit:'b'.repeat(40)})
+  assert.equal(await page.locator('a.rc-location').textContent(),'Outside')
+  async function copy(selector,expected){
+    await page.locator(selector).click({button:'right'})
+    await page.locator('.rv-symbols .copy-location').click()
+    assert.equal(await page.evaluate(()=>window.copied),expected)
+  }
+  await copy('.rd-remove .rd-code','Old/Name.cs:5')
+  await copy('.rd-add .rd-code','New/Name.cs:9')
+  await copy('.rd-context .rd-number:first-child','Old/Name.cs:6')
+  await page.locator('.rd-split-button').click()
+  await copy('.rd-left .rd-context .rd-code','Old/Name.cs:6')
+  await copy('.rd-right .rd-context .rd-code','New/Name.cs:10')
+}
 
 async function checkReviewMarkdown(page){
   const sha='abcdef0123'.repeat(4)

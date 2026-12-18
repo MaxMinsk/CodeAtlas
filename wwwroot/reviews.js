@@ -276,11 +276,15 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     return details && (!selected.number||selected.repo===config.origin) ? details.headSha||details.sha : null
   }
   function revisionParams(id,row){
+    const pullHead=details.pullHead||(details.headSha&&id!==details.headSha?details.headSha:null)
     return row.number?{id,number:row.number,repo:row.repo,source:row.source,
-      ...(details?.pullHead?{pullHead:details.pullHead}:{})}:{id}
+      ...(pullHead?{pullHead}:{})}:{id}
   }
-  async function browse(line,hit){
-    const id=localRevision()
+  function commentLocations(){
+    if(!details.pull||!localRevision())return
+    return {repo:selected.repo,open:hit=>browse(hit.line,hit,hit.commit)}
+  }
+  async function browse(line,hit,id=localRevision()){
     if(!id||obsolete||opening||!proceed())return
     const seq=fileId
     const target=details.files[focused]
@@ -312,7 +316,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       url.searchParams.set('revision',id)
       savePosition()
       url.searchParams.set('back',location.hash.slice(1))
-      if(path)url.hash=new URLSearchParams({file:path,line:hit?.line||line||1,col:hit?.column||1})
+      if(path)url.hash=new URLSearchParams({file:path,line:hit?.line||line||1,col:hit?.column||1,
+        ...(hit?.endLine?{endLine:hit.endLine,source:1}:{})})
       location.assign(url)
     }catch(error){
       if(seq===fileId)notice.textContent=error.message
@@ -659,7 +664,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       c.outdated||!c.line?' · Outdated'+(c.originalLine?' line '+esc(c.originalLine):''):' · Line '+esc(c.line))
     const author=avatar(c.author,c.avatarId)+esc(c.author||'GitHub user')
     row.innerHTML='<strong>'+location+'</strong><small>'+author+' · </small>'
-    const body=renderCommentBody(c.body)
+    const body=renderCommentBody(c.body,matched?null:commentLocations())
     if(matched){
       row.type='button'
       row.dataset.rvcomment=i
@@ -973,7 +978,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const draftStore=(github||demo)&&blockedAccount!==data?githubDrafts({...draftScope,path}):null
       const saved=row.number&&!position&&!focusDraft?positions.get(positionKey(),path):null
       diffView=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,
-        viewMode:diffPreferences(rowKey(row)),folds:saved?.folds,
+        locations:commentLocations(),viewMode:diffPreferences(rowKey(row)),folds:saved?.folds,
         onComment:submitComment,onReply:github?input=>submitComment(input,true):null,draftStore,
         focusDraft,onDraftChange:message=>{
           if(seq!==fileId)return

@@ -99,6 +99,8 @@ main{flex:1;min-width:0;display:flex;flex-direction:column}
 #code{overflow:auto;flex:1;outline:none;padding:10px 0 45px;font:var(--size)/var(--lh) var(--mono);font-variant-ligatures:none;tab-size:4;user-select:text}
 .line,.lens{display:flex;width:max-content;min-width:100%}
 .line.current{background:#292f3a}
+.line.linked-line{background:#29384d;box-shadow:inset 3px 0 var(--blue)}
+.line.linked-line .lineno{color:#a9cbff}
 .line pre{margin:0;white-space:pre;font:inherit;padding:0 25px 0 6px;min-height:calc(var(--size) * var(--lh));position:relative}
 #code.wrapLines .line{width:100%;align-items:flex-start}
 #code.wrapLines .line pre{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -164,7 +166,10 @@ footer svg{width:13px;height:13px}
 .scope.active{box-shadow:inset 0 -2px var(--accent)}
 #popup{position:fixed;padding:5px;z-index:10;min-width:232px;max-width:94vw}
 #popup button,.opt{width:100%;padding:7px 10px;display:flex;gap:10px;align-items:center}
-#popup .clip{font:12px var(--mono);color:#9ba3b1;max-width:420px;margin:6px 10px 10px}
+#popup>.clip{font:12px var(--mono);color:#9ba3b1;max-width:420px;margin:6px 10px 10px}
+button.copy-location .clip{margin-left:auto;max-width:min(180px,34vw);font:11px var(--mono);color:#abb5c7;direction:rtl;text-align:left}
+button+button.copy-location{margin-top:4px;border-top:1px solid var(--border);border-radius:0 0 5px 5px}
+.location-copied{position:fixed;z-index:15;bottom:42px;left:50%;transform:translateX(-50%);max-width:90vw;overflow-wrap:anywhere;pointer-events:none;background:#2b2d31;color:var(--text);border:1px solid #484b52;box-shadow:0 12px 36px #0007;padding:9px 15px;border-radius:8px;font-size:13px}
 #toast{position:fixed;bottom:40px;left:50%;transform:translateX(-50%);padding:9px 15px;z-index:15}
 .pad{padding:12px}
 #overlay:has(.settings){width:min(510px,94vw)}

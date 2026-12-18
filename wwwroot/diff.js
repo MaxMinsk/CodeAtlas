@@ -1,5 +1,6 @@
 import {avatar} from './avatars.js'
 import {renderCommentBody} from './comment-markdown.js'
+import {addCopyLocation,placeMenu,reviewMenu} from './line-menu.js'
 
 const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 const keywords = new Set((
@@ -83,7 +84,7 @@ function githubLink(value) {
   }
 }
 
-function displayComment(comment) {
+function displayComment(comment, locations) {
   const card = element('article', 'rd-comment')
   const heading = element('div', 'rd-comment-heading')
   const author = element('strong', '', comment.author || 'GitHub user')
@@ -104,7 +105,7 @@ function displayComment(comment) {
     link.rel = 'noopener noreferrer'
     heading.append(link)
   }
-  card.append(heading, renderCommentBody(comment.body))
+  card.append(heading, renderCommentBody(comment.body, locations))
   return card
 }
 
@@ -262,7 +263,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
 
 let nextHintId = 0
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, commentHint, viewMode, folds }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, locations, commentHint, viewMode, folds }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -616,9 +617,21 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       gutter.append(add)
     }
     node.append(oldLine, newLine, gutter, code)
+    const oldSide = event => oldCopy || row.right == null || (!isSplit && event.target === oldLine && row.left != null)
     node.addEventListener('click', event => {
       if (event.target.closest('.rd-symbol')) return
-      select(row, oldCopy || (!isSplit && event.target === oldLine && row.left != null) ? 'LEFT' : undefined)
+      select(row, oldSide(event) ? 'LEFT' : 'RIGHT')
+    })
+    node.addEventListener('contextmenu', event => {
+      if (event.target.closest('.rd-symbol') || window.getSelection()?.isCollapsed === false) return
+      event.preventDefault()
+      const left = oldSide(event)
+      select(row, left ? 'LEFT' : 'RIGHT')
+      const menu = reviewMenu('Line actions')
+      addCopyLocation(menu, left ? file.previousPath || file.path : file.path, left ? row.left : row.right)
+      document.body.append(menu)
+      menu.showModal()
+      placeMenu(menu, event.clientX, event.clientY)
     })
     return node
   }
@@ -723,7 +736,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       }
       const side = normalizeSide(anchor.side)
       const row = anchor.outdated || anchor.fileLevel ? undefined : byLine.get(side + ':' + anchor.line)
-      const card = displayComment(comment)
+      const card = displayComment(comment, locations)
       card.tabIndex = -1
       commentCards.set(key, { card, row, side })
       const threadKey = anchor.inReplyToId ? String(anchor.inReplyToId) : commentKey(anchor)

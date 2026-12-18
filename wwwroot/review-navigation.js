@@ -1,3 +1,5 @@
+import {addCopyLocation,placeMenu,reviewMenu} from './line-menu.js'
+
 export function indexLabel(item){
   if(!item)return ''
   switch(item.state){
@@ -120,27 +122,21 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
   }
 
   let latest=0
-  async function activate({id,action,element}){
+  async function activate({id,action,element,line}){
     if(!current())return
     const serial=++latest
-    const popup=document.createElement('dialog')
-    popup.className='rv-symbols'
-    popup.setAttribute('aria-label','Symbol actions')
-    popup.addEventListener('close',()=>popup.remove(),{once:true})
-    popup.addEventListener('click',event=>{
-      if(event.target===popup||event.target.closest('[data-dismiss]'))popup.close()
-    })
+    const popup=reviewMenu('Symbol actions')
     function show(html,list=false){
       popup.classList.toggle('rv-matches',list)
       popup.innerHTML=html
+      if(!list)addCopyLocation(popup,path,line)
       if(!popup.open){
         document.body.append(popup)
         popup.showModal()
       }
       popup.scrollTop=0
       const rect=element.getBoundingClientRect()
-      popup.style.left=(list?(innerWidth-popup.offsetWidth)/2:Math.max(6,Math.min(innerWidth-popup.offsetWidth-6,rect.left)))+'px'
-      popup.style.top=(list?innerHeight*.13:Math.max(6,Math.min(innerHeight-popup.offsetHeight-6,rect.bottom+6)))+'px'
+      placeMenu(popup,list?(innerWidth-popup.offsetWidth)/2:rect.left,list?innerHeight*.13:rect.bottom+6)
       popup.querySelector('button:not([data-dismiss])')?.focus({preventScroll:true})
     }
     function follow(hit){

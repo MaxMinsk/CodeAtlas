@@ -25,10 +25,13 @@ try{
     'Assets/Features/Events/Runtime/RewardView.cs','Assets/Shared/UI/Badge.cs','Docs/A & B/<reward>.md']
   const files=paths.map((path,i)=>({path,status:i===3?'added':'modified',additions:1,deletions:1,
     patch:'@@ -1 +1 @@\n-    var reward = 10;\n+    var reward = '+(11+i)+';'}))
+  const oldCommit='c'.repeat(40)
+  let requestedRevision
   const review={pull,body:'',base:'develop',head:'feature/rewards',headSha:'b'.repeat(40),files,
     canComment:true,reviewer:'Noah',accountId:'fixture',comments:[
       {path:paths[2],author:'Sofia',line:1,id:14,side:'RIGHT',body:'### Check the test\n\n**Medium Severity**\n\n<!-- note -->'},
-      {path:'Other.cs',author:'Max',line:2,id:15,side:'RIGHT',body:'See **previous revision**.'}]}
+      {path:'Other.cs',author:'Max',line:2,id:15,side:'RIGHT',body:'See **previous revision**.\n\n'+
+        '<details open><summary>Additional Locations</summary>\n\n[Other](https://github.com/'+repo+'/blob/'+oldCommit+'/Other.cs#L2)\n\n</details>'}]}
   await page.route('**/*',route=>{
     const path=new URL(route.request().url()).pathname
     if(path==='/')return route.fulfill({contentType:'text/html',body:
@@ -38,6 +41,10 @@ try{
     if(path==='/api/pulls')return route.fulfill({json:{repository:repo,accountId:'fixture',source:'github',
       list:{items:[pull],total:1,authors:[pull.author]}}})
     if(path==='/api/pull')return route.fulfill({json:review})
+    if(path==='/api/revision'){
+      requestedRevision=new URL(route.request().url()).searchParams
+      return route.fulfill({status:404,json:{error:'This commit is not listed in the pull request.'}})
+    }
     if(path!=='/vendor/markdown.js'&&!/^\/[\w.-]+$/.test(path))return route.abort()
     return route.fulfill({path:resolve('wwwroot',path.slice(1))})
   })
@@ -65,6 +72,13 @@ try{
   assert.match(await preview.textContent(),/Medium Severity Check the test/)
   assert.doesNotMatch(await preview.textContent(),/###|\*\*|<!--/)
   assert.equal(await loc('.rv-comment-unmatched .rd-comment-body strong').textContent(),'previous revision')
+  await loc('.rv-comment-unmatched button.rc-location').click()
+  await loc('.rv-notice').filter({hasText:'not listed'}).waitFor()
+  assert.equal(requestedRevision.get('repo'),repo)
+  assert.equal(requestedRevision.get('number'),String(pull.number))
+  assert.equal(requestedRevision.get('pullHead'),review.headSha)
+  assert.equal(requestedRevision.get('id'),oldCommit)
+  await active(1)
   await preview.click()
   await active(2)
   assert.equal(await loc('.rd-comment-body h3').textContent(),'Check the test')

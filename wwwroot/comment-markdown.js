@@ -21,7 +21,22 @@ function sourceText(text) {
     .replace(/\[(https:\/\/[^\]\s]+)\]\(\1\)/g, '$1')
 }
 
-function formatLink(link) {
+// Use the permalink itself, not the display text. The review backend checks
+// membership before it opens a linked commit other than the current PR head.
+function reviewLocation(url, review) {
+  if (!review) return
+  const match = /^\/([^/]+\/[^/]+)\/blob\/([0-9a-f]{40}|[0-9a-f]{64})\/(.+)$/i.exec(url.pathname)
+  const range = /^#L(\d+)(?:-L(\d+))?$/.exec(url.hash)
+  if (!match || !range || match[1].toLowerCase() !== review.repo.toLowerCase()) return
+  const line = Number(range[1]), endLine = Number(range[2] || range[1])
+  if (!Number.isSafeInteger(line) || !Number.isSafeInteger(endLine) || line < 1 || endLine < line) return
+  let file
+  try { file = decodeURIComponent(match[3]) } catch { return }
+  if (/[\\\u0000-\u001f\u007f]/.test(file) || file.split('/').some(part => !part || part === '.' || part === '..')) return
+  return {file, line, endLine, commit:match[2].toLowerCase()}
+}
+
+function formatLink(link, review) {
   let url
   try { url = new URL(link.getAttribute('href')) } catch {}
   const cursor = url?.origin === 'https://cursor.com'
@@ -40,6 +55,16 @@ function formatLink(link) {
     link.className = 'rc-action'
   } else if (link.closest('details') && url.origin === 'https://github.com' && /^#L\d+(-L\d+)?$/.test(url.hash)) {
     link.className = 'rc-location'
+    const hit = reviewLocation(url, review)
+    if (hit) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'rc-location'
+      button.title = 'Open in CodeAtlas · ' + hit.file + url.hash + ' · ' + hit.commit.slice(0, 8)
+      button.append(...link.childNodes)
+      button.onclick = () => review.open(hit)
+      link.replaceWith(button)
+    }
   }
 }
 
@@ -69,7 +94,7 @@ function formatReport(body) {
   }
 }
 
-export function renderCommentBody(text = '') {
+export function renderCommentBody(text = '', review) {
   const body = document.createElement('div')
   body.className = 'rd-comment-body'
   // The template is inert. Keep image labels without loading remote assets, including
@@ -78,7 +103,7 @@ export function renderCommentBody(text = '') {
   template.innerHTML = markdown.render(sourceText(text || ''))
   for (const img of template.content.querySelectorAll('img')) img.replaceWith(img.alt)
   body.append(DOMPurify.sanitize(template.content, policy))
-  for (const link of body.querySelectorAll('a')) formatLink(link)
+  for (const link of body.querySelectorAll('a')) formatLink(link, review)
   formatReport(body)
   return body
 }

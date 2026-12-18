@@ -8,16 +8,11 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
   }
   async function prepare(report){
     while(current()){
-      if(getStatus().stats.monitor?.building&&getStatus().stats.monitor.target!==sha){
-        report('Waiting for index…')
-        await pause(1000)
-        continue
-      }
       try{
-        await request('revision',params,{})
+        await request('revision',{...params,keepSource:true},{})
         return
       }catch(error){
-        if(error.status!==409||!error.message.includes('Another revision is indexing'))throw error
+        if(error.status!==409||!error.retryable)throw error
         report('Waiting for index…')
         await pause(1500)
       }
@@ -25,12 +20,8 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
   }
   async function load(report){
     const base=getStatus()
-    // Give quick file/PR switches a chance to settle before starting a build.
-    if(sha!==base.sha&&(base.stats.monitor?.target!==sha||base.stats.monitor.failed)){
-      await pause(250)
-      check()
-      await prepare(report)
-    }
+    // A different SHA in the monitor may just be a background build. Check
+    // the local pool before asking GitHub to validate a new admission.
     let retried=false
     while(true){
       check()
@@ -39,19 +30,24 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
         // Passing sha avoids downloading the entire repository file list.
         state=await request('status',{revision:sha,sha})
       }catch(error){
-        if(error.status!==410||retried)throw error
+        if(error.status!==410)throw error
+      }
+      check()
+      if((!state||state.stats.error)&&!retried&&sha!==base.sha){
         retried=true
+        await pause(250)
+        check()
         await prepare(report)
         continue
       }
-      check()
+      if(!state)throw Error('The revision was evicted. Reopen this file to refresh.')
       if(state.stats.serverId!==base.stats.serverId)throw Error('Server restarted. Refresh the review.')
       if(state.stats.error)throw Error(state.stats.error)
       if(state.ready){
         if(state.sha!==sha)throw Error('The snapshot changed. Refresh this review.')
         break
       }
-      report('Indexing '+Math.floor(state.stats.overall)+'%')
+      report(state.stats.busy?'Indexing '+Math.floor(state.stats.overall)+'%':'Waiting for index…')
       await pause(850)
     }
     const data=await request('file',{path,sha,blame:false})

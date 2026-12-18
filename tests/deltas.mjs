@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdirSync,mkdtempSync,readdirSync,rmSync,statSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,readdirSync,rmSync,statSync,symlinkSync,utimesSync,writeFileSync} from 'node:fs'
 import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
 import {basename,dirname,join,resolve} from 'node:path'
@@ -61,6 +61,12 @@ public static class ${name} {
   }
   write('Assets/CStable/Historical.cs','namespace DeltaFixture; public class HistoricalOnly {}')
   const earlier=commit('Historical workspace')
+  const variants=[]
+  for(let i=0;i<4;i++){
+    write('Assets/CStable/Variant.cs',`namespace DeltaFixture; public class Variant { public int Get() => ${i}; }`)
+    variants.push(commit('Historical variant '+i))
+  }
+  git('rm','Assets/CStable/Variant.cs')
   git('mv','Assets/CStable/Historical.cs','Assets/CStable/Moved.cs')
   write('Assets/CStable/AAInserted.cs','namespace DeltaFixture; public class NewFile {}')
   write(changed,`namespace DeltaFixture;
@@ -74,7 +80,7 @@ public static class Switchboard {
     public static int Later() => 29;
 }`)
   const primary=commit('Current workspace')
-  return {earlier,primary}
+  return {earlier,primary,variants}
 }
 
 async function withServer(options,run){
@@ -204,8 +210,57 @@ async function readReview(primary,earlier,expected){
   })
 }
 
+function exerciseBudget(recentlyRead){
+  const root=join(workspace,'budget')
+  const deltas=join(root,'review-deltas')
+  const old=new Date('2000-01-01T00:00:00Z')
+  const entry=(directory,name,size=8,accessed=old)=>{
+    const path=join(directory,name)
+    mkdirSync(directory,{recursive:true})
+    writeFileSync(path,Buffer.alloc(size))
+    utimesSync(path,accessed,old)
+    return path
+  }
+  const profile=number=>join(deltas,String(number).repeat(64))
+  const name=number=>String(number).repeat(40)+'.delta'
+  const leastRecent=entry(profile(1),name(1))
+  const hit=entry(profile(1),name(2),8,recentlyRead)
+  const otherProfile=entry(profile(2),name(3),8,new Date('2010-01-01T00:00:00Z'))
+  const oversized=entry(profile(2),name(4),24,new Date())
+  const branch=entry(join(root,'snapshots','1'.repeat(64)),'1'.repeat(40)+'.atlas',32)
+  const unrelated=entry(profile(1),'manual.delta',32)
+  const invalidProfile=entry(join(deltas,'unmanaged'),name(3),32)
+  const outside=entry(join(workspace,'elsewhere'),name(3),32)
+  symlinkSync(dirname(outside),profile(3),process.platform==='win32'?'junction':'dir')
+  const link=join(profile(1),name(5))
+  try{symlinkSync(outside,link,'file')}
+  catch(error){if(process.platform!=='win32' || error.code!=='EPERM')throw error}
+  const hasLink=existsSync(link)
+
+  // Exercise the real eviction policy with 16 bytes instead of allocating a 5 GB fixture.
+  const source=join(workspace,'TrimDeltas.cs')
+  writeFileSync(source,`using System.Reflection;
+var store = Assembly.LoadFrom(args[0]).GetType("SnapshotStore")!;
+store.GetMethod("TrimReviewDeltas", BindingFlags.NonPublic | BindingFlags.Static)!
+    .Invoke(null, new object[] { args[1], 16L });`)
+  const project=join(workspace,'TrimDeltas.csproj')
+  const nuget=join(workspace,'NuGet.Config')
+  const out=join(workspace,'trim-bin')
+  writeFileSync(project,'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>')
+  writeFileSync(nuget,'<configuration><packageSources><clear /></packageSources></configuration>')
+  execFileSync('dotnet',['build',project,'-o',out,'--configfile',nuget],{timeout:30000})
+  execFileSync('dotnet',[join(out,'TrimDeltas.dll'),dll,deltas],{timeout:10000})
+
+  assert(!existsSync(oversized),'An entry above the entire budget should be removed first')
+  assert(!existsSync(leastRecent),'The least recently used delta should be removed across profiles')
+  for(const file of [hit,otherProfile,branch,unrelated,invalidProfile,outside])assert(existsSync(file),file)
+  assert(existsSync(join(profile(3),name(3))),'The linked profile should be untouched')
+  if(hasLink)assert(existsSync(link),'The linked entry should be untouched')
+  console.log('PASS: review delta byte budget, cross-profile LRU, and excluded files')
+}
+
 try{
-  const {earlier,primary}=fixture()
+  const {earlier,primary,variants}=fixture()
   const before=await readReview(primary,earlier,'saved')
   const [delta]=cacheFiles('.delta',earlier)
   const [full]=cacheFiles('.atlas',primary)
@@ -222,7 +277,19 @@ try{
   assert(earlierSymbol.usages.some(usage=>usage.file===changed))
   assert.equal(laterSymbol.usages.length,0)
   assert(before.search.find(result=>result.q==='Earlier').hits.some(hit=>hit.file===changed))
+  const old=new Date('2000-01-01T00:00:00Z')
+  utimesSync(delta,old,old)
   assert.deepEqual(await readReview(primary,earlier,'hit'),before,'Restored revision differs from its initial index')
+  assert(statSync(delta).atimeMs>old.getTime(),'A cache hit should refresh the last access time')
+  await withServer([],async server=>{
+    const main=await server.ready()
+    for(const revision of variants){
+      await server.open(main,revision)
+      assert.equal((await server.ready(revision)).stats.cache.state,'saved')
+    }
+  })
+  assert.equal(cacheFiles('.delta').length,5,'Retain all review deltas within the disk budget')
+  exerciseBudget(statSync(delta).atime)
 
   await withServer(['--ref',earlier,'--no-cache'],async server=>{
     const independent=await server.ready()

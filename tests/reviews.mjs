@@ -69,6 +69,11 @@ const fakeGh=String.raw`
 using System.Text.Json;
 
 void Log(string row) => File.AppendAllText(Environment.GetEnvironmentVariable("REVIEW_FIXTURE_LOG")!, row + "\n");
+if(args.SequenceEqual(new[]{"--version"})){Console.WriteLine("gh version test");return 0;}
+if(args.Contains("--json") && args.Contains("hosts")){
+    Console.WriteLine("octocat\nreviewer");
+    return 0;
+}
 if (args.SequenceEqual(new[] {"auth", "status", "--hostname", "github.com"}))
 {
     Log("auth");
@@ -95,7 +100,22 @@ var comment = new { id = 11, user, body = "Fixture comment", path = "Game.cs", l
 object result;
 bool more = false;
 int status = 200;
-if (method == "POST" && endpoint == repo + "/pulls/7/comments" && args.Contains("--input"))
+if (method == "GET" && endpoint=="user") result=user;
+else if (method == "GET" && endpoint==repo+"/pulls?state=open&per_page=1") result=new[]{pull};
+else if (method=="GET" && endpoint.StartsWith(repo+"/pulls/comments/"))
+{
+    int id=int.Parse(endpoint.Split('/').Last());
+    result=new { id, pull_request_url="https://api.github.com/"+repo+"/pulls/"+(id==13?8:7),
+        in_reply_to_id=id==12?11:(int?)null };
+}
+else if (method=="POST" && endpoint==repo+"/pulls/7/comments/11/replies" && args.Contains("--input"))
+{
+    using var document=JsonDocument.Parse(Console.In.ReadToEnd());
+    if(document.RootElement.GetProperty("body").GetString()!="Fixture reply")return 5;
+    result=new { id=15, user, body="Fixture reply", in_reply_to_id=11, comment.path, comment.side, comment.line };
+    status=201;
+}
+else if (method == "POST" && endpoint == repo + "/pulls/7/comments" && args.Contains("--input"))
 {
     using var document = JsonDocument.Parse(Console.In.ReadToEnd());
     var payload = document.RootElement;
@@ -131,7 +151,15 @@ else if (method == "GET" && endpoint == repo + "/pulls/7/files?per_page=100&page
     result = new[] { new { filename = "Other.cs", status = "added", additions = 1, deletions = 0,
         patch = "@@ -0,0 +1 @@\n+public class Other { }" } };
 }
-else if (method == "GET" && endpoint == repo + "/pulls/7/comments?per_page=100&page=1") result = new[] { comment };
+else if (method == "GET" && endpoint == repo + "/pulls/7/comments?per_page=100&page=1")
+{
+    result = new object[] { comment, new { id=12L, in_reply_to_id=11L, user=new { login="reviewer" },
+        body="A reply", path="Game.cs", side="RIGHT", line=1, original_line=1 } };
+    more=true;
+}
+else if (method == "GET" && endpoint == repo + "/pulls/7/comments?per_page=100&page=2")
+    result = new object[] { new { id=13, user, path="Other.cs", side="LEFT", line=(int?)null,
+        original_line=5, body="Earlier version" },new { id=14,user,subject_type="file",path="Game.cs",body="File note" }};
 else return 5;
 Console.WriteLine($"HTTP/2.0 {status}");
 if (more) Console.WriteLine("Link: <https://api.github.com/" + repo + "/pulls/7/files?per_page=100&page=2>; rel=\"next\"");
@@ -213,9 +241,29 @@ try{
     assert.equal(pull.truncated,false)
     assert.deepEqual(pull.files.map(file=>file.path),['Game.cs','Other.cs'])
     assert.equal(pull.comments[0].body,commentBody)
-    const publish=(status,headers,body)=>request('pull/comment',{number:7},status,post(headers,body))
+    assert.equal(pull.comments[1].author,'reviewer')
+    assert.equal(pull.comments[1].inReplyToId,11)
+    assert.equal(pull.comments[2].outdated,true)
+    assert.equal(pull.comments[2].originalLine,5)
+    assert.equal(pull.comments[3].fileLevel,true)
+    assert.equal(pull.reviewer,'octocat')
+    assert(pull.accountId)
+    assert.equal((await request('pulls',{state:'open'})).accountId,pull.accountId)
+    const publish=(status,headers,body)=>request('pull/comment',{number:7},status,post(headers,{accountId:pull.accountId,...body}))
     const headers={origin:address,'X-CodeAtlas-Session':session}
+    const tools=await request('tools',{})
+    assert.equal(tools.account,'octocat')
+    assert.equal(tools.mode,'gh')
+    assert.equal(tools.cacheLimitBytes,5_000_000_000)
+    assert.equal(tools.cacheEnabled,false)
+    assert.equal(tools.cacheUsedBytes,null)
+    assert.equal(tools.gh,'gh version test')
+    assert.deepEqual(tools.accounts.filter(a=>a.mode==='gh').map(a=>a.login),['octocat','reviewer'])
+    await request('tools/account',{},403,post({origin:address},{mode:'gh',login:'reviewer'}))
+    await request('tools/account',{},400,post(headers,{mode:'gh',login:'unknown'}))
+    await request('tools/account',{},401,post(headers,{mode:'gh',login:'reviewer'}))
     const beforeGuard=readCalls()
+    assert.match((await publish(409,headers,{accountId:'previous'})).error,/account changed/)
     await publish(403,{...headers,origin:'https://untrusted.example'})
     await publish(403,{origin:address})
     assert.equal(readCalls(),beforeGuard)
@@ -223,17 +271,35 @@ try{
     await publish(422,headers,{line:999})
     assert.doesNotMatch(readCalls(),/^POST /m)
     assert.equal((await publish(200,headers)).body,commentBody)
-    assert.deepEqual(readCalls().trimEnd().split('\n').slice(-4),[
+    assert.deepEqual(readCalls().trimEnd().split('\n').slice(-5),[
       'GET repos/Fixture/Game/pulls/7',
       'GET repos/Fixture/Game/pulls/7/files?per_page=100&page=1',
+      'GET user',
       'GET repos/Fixture/Game/pulls/7',
       'POST repos/Fixture/Game/pulls/7/comments'
+    ])
+    const reply=(status,fields={},h=headers)=>request('pull/reply',{number:7},status,
+      post(h,{accountId:pull.accountId,commentId:11,body:' Fixture reply ',...fields}))
+    await reply(403,{}, {...headers,origin:'https://untrusted.example'})
+    await reply(409,{accountId:'previous'})
+    await reply(400,{body:'  '})
+    await reply(409,{head:'b'.repeat(40)})
+    await reply(409,{commentId:12})
+    await reply(409,{commentId:13})
+    assert.doesNotMatch(readCalls(),/^POST .*replies/m)
+    const result=await reply(200)
+    assert.equal(result.body,'Fixture reply')
+    assert.equal(result.inReplyToId,11)
+    assert.deepEqual(readCalls().trimEnd().split('\n').slice(-4),[
+      'GET repos/Fixture/Game/pulls/comments/11','GET user',
+      'GET repos/Fixture/Game/pulls/7','POST repos/Fixture/Game/pulls/7/comments/11/replies'
     ])
   })
   const beforeOffline=readCalls()
   await withServer(['--offline'],async ({request,address,session})=>{
     const config=await request('reviews')
     assert.equal(config.offline,true)
+    assert.equal((await request('tools',{})).mode,'offline')
     assert.deepEqual(config.repositories,[])
     await request('pulls',{},404)
     await request('pull',{number:7,source:'github'},404)
@@ -261,6 +327,10 @@ try{
     assert.equal(watched.ready,true)
     assert.equal(watched.sha,head)
     assert.equal(watched.stats.review,true)
+    const usage=await request('tools')
+    assert.equal(usage.cacheEnabled,true)
+    assert.equal(usage.cacheEntries,1)
+    assert.equal(usage.cacheUsedBytes,watched.stats.cache.bytes)
     assert.match((await request('file',{sha:head,path:'Game.cs'})).lines[0],/int Score/)
 
     const revision=(id,expected)=>request('revision',{id,number:8,source:'github'},expected,{
@@ -310,7 +380,7 @@ try{
       const updated=await request('status',{revision:updatedHead})
       assert.equal(updated.ready,true)
       assert.match((await request('file',{sha:updatedHead,path:'Game.cs'})).lines[0],/int HighScore/)
-      await request('status',{revision:onDemandHead},410)
+      assert.equal((await request('status',{revision:onDemandHead})).ready,true)
       assert.equal((await request('file',{path:'Game.cs'})).lines[0],'public class Game { }')
       console.log('PASS: changed PR head warmed after an active review expired, primary stayed available')
     }

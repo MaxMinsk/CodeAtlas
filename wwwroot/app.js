@@ -14,15 +14,29 @@ const shortName = path => base(path).replace(/\.cs$/,'')
 const pathOf = name => status.files.find(p=>base(p)===name)
 const panel = $('#results'), code = $('#code'), dialog = $('#overlay'), popup = $('#popup')
 const compact = () => innerWidth<=759
-const options = JSON.parse(localStorage.atlasOptions||'{}')
+const options = {}
+try{
+  const saved=JSON.parse(localStorage.atlasOptions||'{}')
+  if(Number.isInteger(saved?.size))options.size=Math.min(22,Math.max(11,saved.size))
+  for(const key of ['wrap','blame'])if(typeof saved?.[key]==='boolean')options[key]=saved[key]
+}catch{/* Storage may be blocked or contain settings from a previous version. */}
 const routeParams=new URLSearchParams(location.search)
 const revision=routeParams.get('revision')
+const revisionBranch=revision?routeParams.get('branch'):null
+const returnHash=new URLSearchParams((routeParams.get('back')||'').replace(/^#/,'')).toString()
+let reopenBranches=!revision&&routeParams.get('branches')==='1'
+if(reopenBranches){
+  const url=new URL(location.href)
+  url.searchParams.delete('branches')
+  history.replaceState(null,'',url)
+}
 let expired=false
 if(revision){
   const back=$('#reviewBack')
   back.hidden=false
-  back.href='/#'+(routeParams.get('back')||'')
-  back.title='Return to the main index and review'
+  back.href='/#'+returnHash
+  back.title=revisionBranch?'Return to the main index':'Return to the main index and review'
+  if(revisionBranch)back.textContent='← Back'
   document.body.classList.add('revision')
 }
 const closed = new Set()
@@ -47,7 +61,7 @@ function buildTree(resetFolds=false){
 const folds = new Set()
 const documents = new Map(), symbols = new Map()
 let status, file, tabs=[], mode='solution', visible=!compact(), line=1, col=1, selected=null
-let result, kind='usages', resultIndex=-1, pinnedCommit='', blame=innerWidth>=970&&(options.blame??(innerWidth>=1150))
+let result, kind='usages', resultIndex=-1, pinnedCommit='', blame=options.blame??(innerWidth>=1150)
 let visits=[], pos=-1, request=0, scope='all', suggestions=[], choice=0, timer, searchSerial=0
 const labels = {usages:'Find Usages',implementations:'Implementations',calls:'Outgoing Calls'}
 const actions = {}
@@ -55,6 +69,7 @@ const handlers = {}
 const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet})
 const keys = {'Pull requests':'Alt 9','Git history':'Alt 8','Search Everywhere':'Ctrl K','Find in Files':'Ctrl Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
+code.classList.toggle('wrapLines',!!options.wrap)
 function toast(msg){
   clearTimeout(timer)
   $('#toast').textContent=msg
@@ -71,7 +86,9 @@ async function api(route, params={}) {
     else{
       $('#startup').hidden=false
       $('#workspace').hidden=true
-      $('#initialStats').innerHTML='<div class="telemetry">This revision is no longer loaded. <a href="'+esc($('#reviewBack').href)+'">Reopen it from the review</a></div>'
+      const link=revisionBranch?'/?branches=1#'+returnHash:$('#reviewBack').href
+      $('#initialStats').innerHTML='<div class="telemetry">This revision is no longer loaded. <a href="'+esc(link)+'">'+
+        (revisionBranch?'Choose the branch again':'Reopen it from the review')+'</a></div>'
     }
     throw Error('Review snapshot expired')
   }
@@ -124,7 +141,7 @@ function renderSide(){
   graphLink.hidden=mode!=='solution'||!status.stats.unityMode
   graphLink.disabled=!status.ready
   graphLink.querySelector('span').textContent=status.stats.unity?.assemblies??''
-  const heading={solution:'Solution',structure:'Structure',history:'Git · '+esc(status.stats.branch)}[mode]
+  const heading={solution:'Solution',structure:'Structure',history:'Git · '+esc(revisionBranch||status.stats.branch)}[mode]
   $('#sideTitle').innerHTML='<strong>'+heading+'</strong>'+spacer+(mode==='solution'?
     btn('locate','Select Opened File','locate-fixed')+btn('collapse','Collapse / Expand All','chevrons-down-up'):'')+btn('hideSide','Hide','minus')
   let html=''
@@ -386,6 +403,150 @@ function modal(title,body){
   dialog.innerHTML='<div class="bar"><strong>'+title+'</strong>'+spacer+btn('dismiss','Close','x')+'</div>'+body
   if(!dialog.open)dialog.showModal()
 }
+function branches(){
+  const snapshot=status
+  const favoriteKey='atlas.branchFavorites.'+(snapshot.stats.repositoryKey||snapshot.stats.name)
+  const entryKey=entry=>(entry.remote?'remote:':'local:')+entry.name
+  const current=entry=>entry.sha===snapshot.sha && entry.name===(revisionBranch||snapshot.stats.branch)
+  let favorites=new Set()
+  try{
+    const saved=JSON.parse(localStorage.getItem(favoriteKey)||'[]')
+    if(Array.isArray(saved))favorites=new Set(saved)
+  }catch{}
+  modal('Branches',`<div class="branches">
+    <div class="branchFilters">
+      <label>${icon('search')}<input type="search" aria-label="Filter branches" aria-keyshortcuts="ArrowDown ArrowUp Enter" placeholder="Search branches" autocomplete="off"></label>
+      <select aria-label="Branch type"><option value="">All branches</option><option value="local">Local</option><option value="remote">Remote-tracking</option></select>
+      <button type="button" class="branchRefresh" aria-label="Refresh local Git refs" title="Refresh local Git refs">${icon('refresh-cw')}</button>
+    </div>
+    <div class="branchFootnote"><span title="Use git fetch to update remote-tracking branches.">Local Git refs · update with <code>git fetch</code></span><kbd>↑ ↓ · Enter</kbd></div>
+    <p class="branchNotice" role="status" hidden></p>
+    <span class="visuallyHidden branchSelection" aria-live="polite"></span>
+    <ul class="branchRows" aria-label="Branches"></ul>
+  </div>`)
+  const root=dialog.querySelector('.branches'), input=root.querySelector('input'), filter=root.querySelector('select')
+  const rows=root.querySelector('.branchRows'), notice=root.querySelector('.branchNotice'), refresh=root.querySelector('.branchRefresh')
+  const selection=root.querySelector('.branchSelection')
+  const active=()=>dialog.open && root.isConnected
+  const pinned=entry=>favorites.has(entryKey(entry))
+  let entries=[], visibleEntries=[], selectedIndex=0, opening=false
+  function announce(message){
+    notice.textContent=message
+    notice.hidden=!message
+  }
+  function highlight(index,keyboard=false){
+    rows.children[selectedIndex]?.classList.remove('branchHighlighted')
+    selectedIndex=index
+    const row=rows.children[index]
+    row?.classList.add('branchHighlighted')
+    if(keyboard && row){
+      selection.textContent=visibleEntries[index].name
+      row.scrollIntoView({block:'nearest'})
+    }
+  }
+  function render(keep){
+    const query=input.value.trim().toLowerCase()
+    visibleEntries=entries.filter(entry=>(!filter.value || entry.remote===(filter.value==='remote'))
+      && [entry.name,entry.message,entry.author,entry.sha].some(value=>value.toLowerCase().includes(query)))
+      .sort((a,b)=>Number(current(b))-Number(current(a)) || Number(pinned(b))-Number(pinned(a)))
+    rows.innerHTML=visibleEntries.map((entry,index)=>`<li data-branch-index="${index}"${current(entry)?' class="branchCurrent"':''}>
+      <div class="branchDetails">
+        <div class="branchName"><strong>${esc(entry.name)}</strong>
+          ${current(entry)?'<span class="branchState" aria-current="true">Current</span>':entry.sha===snapshot.sha?'<span class="branchState">Same tip</span>':''}
+          <span class="${entry.remote?'branchRemote':''}">${entry.remote?'Remote-tracking':'Local'}</span></div>
+        <div class="branchCommit" title="${esc(entry.message)}">${esc(entry.message)}</div>
+        <div class="branchMeta"><code title="${esc(entry.sha)}">${esc(entry.sha.slice(0,8))}</code>${[entry.author,entry.date].filter(Boolean).map(value=>`<span>${esc(value)}</span>`).join('')}</div>
+      </div>
+      <div class="branchActions">
+        <button type="button" data-branch-action="pin" aria-pressed="${pinned(entry)}" aria-label="Favorite ${esc(entry.name)}" title="${pinned(entry)?'Remove favorite':'Add favorite'}">${pinned(entry)?'★':'☆'}</button>
+        <button type="button" data-branch-action="copy" aria-label="Copy commit SHA for ${esc(entry.name)}" title="Copy commit SHA">${icon('copy')}</button>
+        <button type="button" data-branch-action="open" aria-label="Open code at ${esc(entry.name)}">Open code</button>
+      </div>
+    </li>`).join('')
+    highlight(Math.max(0,visibleEntries.indexOf(keep)))
+    announce(visibleEntries.length?'':entries.length?'No branches match your search.':'No branches found.')
+  }
+  async function load(){
+    announce('Loading branches…')
+    refresh.disabled=input.disabled=filter.disabled=true
+    rows.replaceChildren()
+    try{
+      entries=await api('branches')
+      if(active())render()
+    }catch(error){
+      if(active())announce(error.message || 'Could not load branches.')
+    }finally{
+      refresh.disabled=input.disabled=filter.disabled=false
+    }
+  }
+  input.addEventListener('input',()=>render())
+  filter.addEventListener('change',()=>render())
+  refresh.addEventListener('click',async()=>{await load();if(active())refresh.focus()})
+  input.addEventListener('keydown',event=>{
+    if(!visibleEntries.length || opening || event.isComposing)return
+    if(event.key==='ArrowUp' || event.key==='ArrowDown'){
+      event.preventDefault()
+      const offset=event.key==='ArrowDown'?1:-1
+      highlight(Math.min(visibleEntries.length-1,Math.max(0,selectedIndex+offset)),true)
+    }else if(event.key==='Enter'){
+      event.preventDefault()
+      void open(visibleEntries[selectedIndex])
+    }
+  })
+  rows.addEventListener('focusin',event=>{
+    const row=event.target.closest('[data-branch-index]')
+    if(row)highlight(Number(row.dataset.branchIndex))
+  })
+  rows.addEventListener('click',async event=>{
+    const button=event.target.closest('[data-branch-action]')
+    if(!button || opening)return
+    const entry=visibleEntries[Number(button.closest('li').dataset.branchIndex)]
+    switch(button.dataset.branchAction){
+      case 'pin':{
+        const key=entryKey(entry)
+        if(!favorites.delete(key))favorites.add(key)
+        try{localStorage.setItem(favoriteKey,JSON.stringify([...favorites]))}catch{}
+        render(entry)
+        rows.children[selectedIndex]?.querySelector('[data-branch-action=pin]').focus()
+        break
+      }
+      case 'copy':
+        try{await navigator.clipboard.writeText(entry.sha);announce('Commit SHA copied.')}
+        catch{announce('Could not copy the commit SHA.')}
+        break
+      case 'open':await open(entry)
+    }
+  })
+  async function open(entry){
+    if(entry.sha===snapshot.sha){dialog.close();return}
+    opening=true
+    const controls=root.querySelectorAll('input,select,button')
+    controls.forEach(control=>{control.disabled=true})
+    announce('Preparing '+entry.name+'…')
+    try{
+      const query=new URLSearchParams({sha:snapshot.sha,id:entry.sha,branch:entry.name,remote:entry.remote})
+      const response=await fetch('/api/revision?'+query,{
+        method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-CodeAtlas-Session':snapshot.stats.serverId},
+        body:'{}'
+      })
+      const data=await response.json().catch(()=>null)
+      if(!response.ok || data?.sha!==entry.sha)throw Error(data?.error||'Could not open this branch.')
+      if(!active())return
+      const url=new URL('/',location.origin)
+      url.searchParams.set('revision',entry.sha)
+      url.searchParams.set('back',revision?returnHash:location.hash.slice(1))
+      url.searchParams.set('branch',entry.name)
+      if(file?.path && isCs(file.path))url.hash=new URLSearchParams({file:file.path,line,col})
+      location.assign(url)
+    }catch(error){
+      if(active())announce(error.message || 'Could not open this branch.')
+    }finally{
+      opening=false
+      controls.forEach(control=>{control.disabled=false})
+    }
+  }
+  void load().then(()=>{if(active())input.focus()})
+}
 function renderSearchScopes(){
   const groups=status.preview?['files']:['all','symbols','files','text']
   if(status.preview)scope='files'
@@ -473,11 +634,151 @@ async function showAssemblies(name){
   $('.assemblyGraph select').onchange=e=>showAssemblies(e.target.value)
   dialog.scrollTop=0
 }
+function saveOptions(){
+  try{localStorage.atlasOptions=JSON.stringify(options)}catch{toast('Settings apply to this tab only.')}
+}
 function resizeFont(delta){
-  options.size=Math.min(22,Math.max(11,(options.size||parseInt(getComputedStyle(code).fontSize))+delta))
-  document.body.style.setProperty('--size',options.size+'px')
-  localStorage.atlasOptions=JSON.stringify(options)
-  if($('#fontSize'))$('#fontSize').textContent=options.size+' px'
+  function applySize(){
+    if(delta===null){
+      delete options.size
+      document.body.style.removeProperty('--size')
+    }else{
+      options.size=Math.min(22,Math.max(11,(options.size||parseInt(getComputedStyle(code).fontSize))+delta))
+      document.body.style.setProperty('--size',options.size+'px')
+    }
+  }
+  if(file)preserveScroll(applySize);else applySize()
+  saveOptions()
+  if($('#fontSize'))$('#fontSize').textContent=parseInt(getComputedStyle(code).fontSize)+' px'
+  if($('#fontReset'))$('#fontReset').disabled=!options.size
+}
+function setBlame(enabled){
+  blame=options.blame=enabled
+  const control=$('#settingsBlame')
+  if(control)control.checked=blame
+  saveOptions()
+  if(!file)return
+  if(innerWidth<970){visible=!blame&&!compact();renderSide()}
+  preserveScroll(renderCode)
+  loadBlame()
+}
+function setWrap(enabled){
+  options.wrap=enabled
+  saveOptions()
+  const render=()=>code.classList.toggle('wrapLines',enabled)
+  if(file)preserveScroll(render);else render()
+  if(enabled)code.scrollLeft=0
+}
+const authLabels={
+  git:'Git Credential Manager',gh:'GitHub CLI',token:'Environment token',
+  anonymous:'Anonymous',offline:'Offline',demo:'Demo'
+}
+function settings(){
+  modal('Settings',`<div class="settings">
+    <div class="settingsNav" role="group" aria-label="Settings sections">
+      <button type="button" data-settings-section="appearance" aria-pressed="true">Appearance</button>
+      <button type="button" data-settings-section="git" aria-pressed="false">Git &amp; GitHub</button>
+    </div>
+    <section class="settingsPanel" aria-label="Appearance"></section>
+    <div class="settingsFooter">${btn('status','Open backend statistics','layers','Backend statistics')}</div>
+  </div>`)
+  const root=dialog.querySelector('.settings'), panel=root.querySelector('.settingsPanel')
+  function appearance(){
+    panel.innerHTML=`<div class="settingsPreference"><span>Editor font size</span><div class="fontControls">${btn('smaller','Decrease font size','minus')}
+      <output id="fontSize" aria-live="polite">${parseInt(getComputedStyle(code).fontSize)} px</output>${btn('bigger','Increase font size','','＋')}
+      <button id="fontReset" type="button" data-action="resetFont" ${options.size?'':'disabled'}>Reset</button></div></div>
+      <label class="settingsPreference">Show Git blame<input id="settingsBlame" type="checkbox" ${blame?'checked':''}></label>
+      <label class="settingsPreference">Wrap long lines<input id="settingsWrap" type="checkbox" ${options.wrap?'checked':''}></label>
+      ${btn('keys','Keyboard Shortcuts','keyboard','Keyboard Shortcuts','opt')}`
+    panel.querySelector('#settingsBlame').addEventListener('change',event=>setBlame(event.target.checked))
+    panel.querySelector('#settingsWrap').addEventListener('change',event=>setWrap(event.target.checked))
+  }
+  appearance()
+  root.querySelector('.settingsNav').addEventListener('click',event=>{
+    const section=event.target.closest('button[data-settings-section]')
+    if(!section || section.getAttribute('aria-pressed')==='true')return
+    root.querySelector('[aria-pressed="true"]').setAttribute('aria-pressed','false')
+    section.setAttribute('aria-pressed','true')
+    panel.setAttribute('aria-label',section.textContent)
+    if(section.dataset.settingsSection==='appearance')return appearance()
+    panel.innerHTML=`<div class="settingsToolsBar"><strong>Local tools and authentication</strong>
+      <button type="button" title="Refresh Git and GitHub status" aria-label="Refresh Git and GitHub status">${icon('refresh-cw')}<span>Refresh</span></button>
+    </div><div class="settingsTools"></div>`
+    const refreshStatus=panel.querySelector('.settingsToolsBar button'), content=panel.querySelector('.settingsTools')
+    async function loadTools(){
+      refreshStatus.disabled=true
+      content.innerHTML='<p class="settingsNote" role="status">Checking Git and GitHub…</p>'
+      try{
+        const tools=await api('tools')
+        if(dialog.open && content.isConnected)renderGitSettings(content,tools,refreshStatus)
+      }catch{
+        if(dialog.open && content.isConnected)content.firstElementChild.textContent='Could not load Git and GitHub settings.'
+      }finally{
+        refreshStatus.disabled=false
+      }
+    }
+    refreshStatus.addEventListener('click',loadTools)
+    void loadTools()
+  })
+}
+function renderGitSettings(panel,tools,refreshStatus){
+  const accounts=tools.accounts.filter(account=>account.mode==='git' || account.mode==='gh')
+  const rows=[
+    ['Git',tools.git??'Not found'],['GitHub CLI',tools.gh??'Not found'],['Git Credential Manager',tools.manager?.split('+')[0]??'Not found'],
+    ['Repository',tools.repository??'No GitHub repository'],
+    ['Authentication',authLabels[tools.mode]??tools.mode]
+  ]
+  if(tools.account)rows.push(['Active account',tools.account])
+  if(tools.cacheEnabled===false)rows.push(['Review cache','Disabled · --no-cache'])
+  else if(tools.cacheLimitBytes>0){
+    const format=value=>value.toLocaleString(undefined,{maximumFractionDigits:1})
+    const limit=format(tools.cacheLimitBytes/1e9)+' GB'
+    const bytes=tools.cacheUsedBytes
+    const [unitSize,unit]=[[1e9,'GB'],[1e6,'MB'],[1e3,'kB']].find(([size])=>bytes>=size)??[1,'B']
+    const used=bytes==null?null:format(bytes/unitSize)+' '+unit
+    const entries=tools.cacheEntries==null?'':' · '+format(tools.cacheEntries)+(tools.cacheEntries===1?' entry':' entries')
+    rows.push(['Review cache',(used===null?limit+' limit':used+' / '+limit)+entries])
+  }
+  panel.innerHTML='<dl class="settingsFacts">'+rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')+'</dl>'
+    +(tools.message?`<p class="settingsNote">${esc(tools.message)}</p>`:'')
+  if(!tools.canSwitch || !accounts.length)return
+  const current=accounts.findIndex(account=>account.mode===tools.mode && account.login===tools.account)
+  panel.insertAdjacentHTML('beforeend',`<form class="settingsAccount">
+    <label for="settingsAccount">GitHub account</label>
+    <div><select id="settingsAccount" required><option value="">Choose an account</option>
+    ${accounts.map((account,index)=>`<option value="${index}" ${index===current?'selected':''}>${esc(account.login)} · ${authLabels[account.mode]}</option>`).join('')}
+    </select><button type="submit" disabled>Use account</button></div>
+    <p class="settingsNote">Applies to this repository in all tabs until CodeAtlas restarts. Your system Git account stays unchanged.</p>
+    <p class="settingsError" role="alert" hidden></p>
+  </form>`)
+  const form=panel.querySelector('form'), select=form.querySelector('select'), button=form.querySelector('button')
+  const error=form.querySelector('.settingsError')
+  const updateButton=()=>{button.disabled=!select.value || Number(select.value)===current}
+  select.addEventListener('change',()=>{error.hidden=true;updateButton()})
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    if(button.disabled)return
+    const {mode,login}=accounts[Number(select.value)]
+    const snapshot=status
+    button.disabled=select.disabled=refreshStatus.disabled=true
+    button.textContent='Switching…'
+    error.hidden=true
+    try{
+      const response=await fetch('/api/tools/account?'+new URLSearchParams({sha:snapshot.sha}),{
+        method:'POST',headers:{'Content-Type':'application/json','X-CodeAtlas-Session':snapshot.stats.serverId},
+        body:JSON.stringify({mode,login})
+      })
+      if(response.ok){location.reload();return}
+      const result=await response.json().catch(()=>null)
+      throw Error(result?.error||'Could not switch GitHub accounts.')
+    }catch(failure){
+      error.textContent=failure.message || 'Could not switch GitHub accounts.'
+      error.hidden=false
+      select.disabled=refreshStatus.disabled=false
+      button.textContent='Use account'
+      updateButton()
+    }
+  })
 }
 function side(m){
   visible=mode!==m||!visible
@@ -486,6 +787,7 @@ function side(m){
 }
 Object.assign(actions,{
   reviews:()=>reviews.open('pulls'),
+  branches,
   commits:()=>reviews.open('commits'),
   fileHistory:()=>reviews.open('commits',{path:file?.path,preferred:file?.path}),
   solution:()=>side('solution'),history:()=>side('history'),structure:()=>side('structure'),
@@ -500,7 +802,7 @@ Object.assign(actions,{
     renderSide()
   },
   back:()=>jump(-1),next:()=>jump(1),
-  blame:()=>{blame=!blame;options.blame=blame;localStorage.atlasOptions=JSON.stringify(options);if(innerWidth<970){visible=!blame&&!compact();renderSide()}renderCode();loadBlame();reveal()},
+  blame:()=>setBlame(!blame),
   share:async()=>{await navigator.clipboard.writeText(location.href);toast('Link to line '+line+' copied')},
   search:()=>search(),text:()=>search('text'),
   dismiss:()=>dialog.close(),
@@ -514,8 +816,8 @@ Object.assign(actions,{
       showStats()
     }
   },
-  settings:()=>modal('Appearance','<div class="pad"><div class="opt">JetBrains Mono'+spacer+btn('smaller','Decrease font size','minus')+'<span id="fontSize">'+parseInt(getComputedStyle(code).fontSize)+' px</span>'+btn('bigger','Increase font size','','＋')+'</div>'+btn('keys','Keyboard Shortcuts','keyboard','Keyboard Shortcuts','opt')+'</div>'),
-  smaller:()=>resizeFont(-1),bigger:()=>resizeFont(1),
+  settings,
+  smaller:()=>resizeFont(-1),bigger:()=>resizeFont(1),resetFont:()=>resizeFont(null),
   keys:()=>modal('Keyboard Shortcuts','<div class="pad">'+Object.entries(keys).map(([k,v])=>'<div class="opt">'+k+'<kbd>'+v+'</kbd></div>').join('')+'</div>'),
   up:()=>chooseHit(resultIndex<0?-1:resultIndex-1),down:()=>chooseHit(resultIndex+1),
   origin:()=>openFile(result.declaration),
@@ -580,8 +882,8 @@ async function handle(e){
   for(let node=e.target;node&&node!==document;node=node.parentElement){
     for(const key of Object.keys(node.dataset||{})){
       if(Object.hasOwn(handlers,key)){
-        if(key==='action'&&!file&&!['status','dismiss','search','text','solution','structure','history','reviews','commits','fileHistory','assemblies',
-          'hideSide','settings','keys','smaller','bigger'].includes(node.dataset[key]))return
+        if(key==='action'&&!file&&!['status','dismiss','search','text','solution','structure','history','branches','reviews','commits','fileHistory','assemblies',
+          'hideSide','settings','keys','smaller','bigger','resetFont'].includes(node.dataset[key]))return
         return handlers[key](node.dataset[key])
       }
     }
@@ -708,11 +1010,14 @@ function monitorView(m){
   const count=m.open==null?'':m.open+(m.open>=100?'+':'')+' open · '+esc(m.source)+' · '
   const poll=m.interval?'<div class="flexStats"><span>PR monitor · '+m.interval+'s</span><span>'+count+when+'</span></div>':''
   const progress=m.target?'<div>Review · '+esc(m.target.slice(0,8))+' · '+(m.ready?'Indexed':m.building?number(m.progress)+'%':'Unavailable')+'</div>':''
-  return poll+progress+(m.error||m.failed?'<div class="warn">'+esc(m.error||m.failed)+'</div>':'')
+  const pool=[m.retained==null?'':number(m.retained)+(m.capacity==null?'':' / '+number(m.capacity))+' retained',
+    m.active==null?'':number(m.active)+' active'].filter(Boolean).join(' · ')
+  return poll+progress+(pool?'<div class="flexStats"><span>Review indexes</span><span>'+pool+'</span></div>':'')
+    +(m.error||m.failed?'<div class="warn">'+esc(m.error||m.failed)+'</div>':'')
 }
 function showStats(){
   const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped||s.cache.warning
-  $('#branch').textContent=s.branch
+  $('#branch').textContent=revisionBranch||s.branch
   if(s.monitor){
     reviews.monitor(s.monitor)
     const count=s.monitor.open
@@ -727,6 +1032,10 @@ function showStats(){
   for(const button of $$('nav [data-action="graph"],nav [data-action="find"]'))button.disabled=!semanticReady()
   if(!file)$('#initialStats').innerHTML=statsPanel(true)
   if(dialog.open&&$('#liveStats'))$('#liveStats').innerHTML=statsPanel()
+  if(reopenBranches&&status.files&&!dialog.open&&!reviews.active()){
+    reopenBranches=false
+    branches()
+  }
   if(requestedAssembly!==null&&status.ready&&s.unityMode&&!dialog.open&&!reviews.active()){
     const name=requestedAssembly
     requestedAssembly=null

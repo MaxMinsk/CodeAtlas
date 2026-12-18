@@ -84,6 +84,12 @@
 .rd-comment-link{margin-left:auto;color:#95bafa;font-size:12px;text-decoration:none}
 .rd-comment-link:hover{text-decoration:underline}
 .rd-comment-body{padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.rd-comment:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.rd-comment-anchor{padding:5px 10px;color:var(--muted);font-size:11px}
+.rd-thread{display:grid;justify-items:start;gap:5px;min-width:0;width:100%;max-width:740px}
+.rd-thread .rd-comment-reply{margin-left:12px;width:calc(100% - 12px)}
+.rd-reply{color:#a4c4f7;font-size:12px;padding:3px 9px}
+.rd-posting-as{color:#b4c6e2;font-size:11px;overflow-wrap:anywhere}
 .rd-composer{padding:10px;display:grid;gap:8px}
 .rd-composer-label{display:grid;gap:6px;font-weight:600}
 .rd-input{display:block;width:100%;resize:vertical;min-height:62px;max-height:220px;border:1px solid #494d56;border-radius:5px;padding:8px 9px;background:var(--bg);color:var(--text);font:13px/1.5 'Segoe UI',system-ui,sans-serif}

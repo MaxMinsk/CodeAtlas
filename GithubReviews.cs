@@ -6,7 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-internal sealed class GithubReviews
+internal sealed partial class GithubReviews
 {
     private const string ApiRoot = "https://api.github.com/";
     private const string ApiVersion = "2022-11-28";
@@ -25,7 +25,7 @@ internal sealed class GithubReviews
     private readonly string? accessToken;
     private readonly Lazy<string?> cli;
 
-    public GithubReviews(string repository)
+    public GithubReviews(string repository,GithubAccount? selected=null)
     {
         if (!Regex.IsMatch(repository, @"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\z")
             || repository.Split('/')[1] is "." or "..")
@@ -33,13 +33,15 @@ internal sealed class GithubReviews
 
         this.repository = repository;
         repositoryPath = $"repos/{repository}";
-        accessToken = new[] { "GH_TOKEN", "GITHUB_TOKEN" }
+        this.selected=selected;
+        accessToken = selected!=null ? null : new[] { "GH_TOKEN", "GITHUB_TOKEN" }
             .Select(Environment.GetEnvironmentVariable)
             .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();
-        cli = new Lazy<string?>(() => accessToken is null ? FindAuthenticatedCli() : null);
+        cli = new Lazy<string?>(() => selected==null && accessToken is null ? FindAuthenticatedCli() : null);
     }
 
-    public string AuthMode => accessToken is not null ? "token" : cli.Value is not null ? "gh" : "anonymous";
+    public string AuthMode => selected?.Mode ?? (accessToken is not null ? "token" : cli.Value is not null ? "gh" : "anonymous");
+    public string AccountId { get; }=Guid.NewGuid().ToString("N");
 
     public async Task<PullPage> List(string state, string? author, string? query, int page, CancellationToken token)
     {
@@ -123,11 +125,17 @@ internal sealed class GithubReviews
         if (!IsSha(head) || await Revision(number,token)!=head)
             throw new ReviewException(409,"The PR changed while its files were loading. Reload the review.");
         var item = ParsePull(pull);
+        string? author=null;
+        if(AuthMode!="anonymous" && !Flag(pull,"locked"))
+        {
+            try { author=await Identity(token); }
+            catch(ReviewException e) when(e.Status is 401 or 403 or 404 or 409) { /* read-only */ }
+        }
         return new PullDetails(item, Text(pull, "body"), Text(Child(pull, "base"), "ref"),
             Text(Child(pull, "head"), "ref"), head, files.Items, comments.Items,
             files.Truncated || comments.Truncated || Number(pull, "changed_files") > files.Items.Length
                 || files.Items.Any(file => file.Truncated),
-            AuthMode != "anonymous" && IsSha(head) && !Flag(pull, "locked"));
+            author!=null,AccountId,author);
     }
 
     public async Task<ReviewComment> Comment(int number, string head, string path, int line, string side, string body,
@@ -153,8 +161,27 @@ internal sealed class GithubReviews
             throw new ReviewException(422, "This line is no longer available for an inline comment. Reload the pull request.");
 
         var payload = JsonSerializer.Serialize(new { body, commit_id = head, path, line, side });
+        await Identity(token);
         CheckReviewHead((await Request(endpoint, token)).Body, head);
         return ParseComment((await Request(endpoint + "/comments", token, payload)).Body);
+    }
+
+    public async Task<ReviewComment> Reply(int number,ReplyRequest input,CancellationToken token)
+    {
+        string endpoint=PullPath(number);
+        if(AuthMode=="anonymous")throw new ReviewException(401,"Sign in to GitHub before replying.");
+        if(!IsSha(input.Head)||input.CommentId<=0||string.IsNullOrWhiteSpace(input.Body)||input.Body.Length>65536)
+            throw new ReviewException(400,"Select a review thread and enter a reply of up to 65,536 characters.");
+        var id=input.CommentId.ToString(CultureInfo.InvariantCulture);
+        var parent=(await Request(repositoryPath+"/pulls/comments/"+id,token)).Body;
+        if(!Text(parent,"pull_request_url").Equals(ApiRoot+endpoint,StringComparison.OrdinalIgnoreCase)||
+            Child(parent,"in_reply_to_id").ValueKind==JsonValueKind.Number||
+            Child(parent,"id") is not {ValueKind:JsonValueKind.Number} parentId || parentId.GetInt64()!=input.CommentId)
+            throw new ReviewException(409,"Choose the root comment of a thread on this pull request.");
+        await Identity(token);
+        CheckReviewHead((await Request(endpoint,token)).Body,input.Head);
+        var payload=JsonSerializer.Serialize(new {body=input.Body.Trim()});
+        return ParseComment((await Request(endpoint+"/comments/"+id+"/replies",token,payload)).Body);
     }
 
     private static void CheckReviewHead(JsonElement pull, string head)
@@ -225,10 +252,16 @@ internal sealed class GithubReviews
     {
         var id = Child(value, "id");
         var line = Child(value, "line");
+        var parent = Child(value,"in_reply_to_id");
+        var original = Child(value,"original_line");
+        bool fileLevel=Text(value,"subject_type")=="file";
         return new ReviewComment(id.ValueKind == JsonValueKind.Number ? id.GetInt64() : 0,
             Author(value), Text(value, "body"), Text(value, "path"),
             line.ValueKind == JsonValueKind.Number ? line.GetInt32() : null,
-            Text(value, "side"), Text(value, "created_at"), Text(value, "html_url"));
+            Text(value, "side"), Text(value, "created_at"), Text(value, "html_url"),
+            parent.ValueKind==JsonValueKind.Number ? parent.GetInt64() : null,
+            original.ValueKind==JsonValueKind.Number ? original.GetInt32() : null,
+            !fileLevel && line.ValueKind==JsonValueKind.Null && original.ValueKind==JsonValueKind.Number,fileLevel);
     }
 
     private static JsonElement Child(JsonElement value, string name) =>
@@ -251,7 +284,9 @@ internal sealed class GithubReviews
             request.Headers.UserAgent.ParseAdd("CodeAtlas/1.0");
             request.Headers.Accept.ParseAdd(Accept);
             request.Headers.Add("X-GitHub-Api-Version", ApiVersion);
-            if (accessToken is not null)
+            if (selected!=null)
+                request.Headers.Authorization=await AccountAuthorization(token);
+            else if (accessToken is not null)
             {
                 if (!Regex.IsMatch(accessToken, @"\A[A-Za-z0-9_.~+/-]+=*\z"))
                     throw new ReviewException(401, "The GitHub token has an invalid format. Check GH_TOKEN or GITHUB_TOKEN.");
@@ -376,6 +411,8 @@ internal sealed class GithubReviews
         };
         foreach (string argument in arguments) info.ArgumentList.Add(argument);
         info.Environment["GH_PROMPT_DISABLED"] = "1";
+        info.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        info.Environment["GCM_INTERACTIVE"] = "never";
         info.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
         info.Environment["GH_NO_EXTENSION_UPDATE_NOTIFIER"] = "1";
         info.Environment["NO_COLOR"] = "1";

@@ -249,7 +249,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
 
 let nextHintId = 0
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, commentHint }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, commentHint }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -333,7 +333,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     panel.append(hintPanel)
   }
   let isSplit = false
-  let selected, composer, outsideComments
+  let selected, composer, outsideComments, replyFallback
   let openLine = firstNewLine || 1
   if (open) {
     open.addEventListener('click', () => onOpen(openLine))
@@ -357,11 +357,14 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
 
   function closeComposer(returnFocus = false) {
     if (!composer) return
-    const { node, trigger } = composer
+    const { node, trigger, target } = composer
     composer = undefined
     delete root.dataset.dirty
     node.remove()
-    if (returnFocus) trigger.focus({ preventScroll: true })
+    replyFallback?.remove()
+    replyFallback = undefined
+    if (returnFocus) (replyThreads.get(target.commentId)?.trigger ||
+      (trigger?.isConnected ? trigger : addHeaderComment || scroller)).focus({ preventScroll: true })
   }
 
   function revealComposer(draft) {
@@ -370,21 +373,26 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     target.focus({ preventScroll: true })
   }
 
-  function startComposer(row, trigger) {
-    if (composer && (composer.pending || root.dataset.dirty === 'true' || composer.row === row)) {
+  function startComposer(row, trigger, reply, restored) {
+    if (composer && (composer.pending || root.dataset.dirty === 'true' ||
+      composer.row === row && composer.target.commentId === reply?.id)) {
       revealComposer(composer)
       return
     }
     closeComposer()
-    const side = row.right == null ? 'LEFT' : 'RIGHT'
-    const line = row.right ?? row.left
-    select(row, side)
+    const side = reply?.side || restored?.target.side || (row.right == null ? 'LEFT' : 'RIGHT')
+    const line = reply?.line ?? restored?.target.line ?? row.right ?? row.left
+    const target = { line, side, commentId: reply?.id, text: row?.text }
+    if (row) select(row, side)
     const form = element('form', 'rd-composer')
     form.tabIndex = -1
-    const label = element('label', 'rd-composer-label', 'Comment on ' + (side === 'LEFT' ? 'old' : 'new') + ' line ' + line)
+    const label = element('label', 'rd-composer-label', reply
+      ? 'Reply to ' + (reply.author || 'thread')
+      : 'Comment on ' + (side === 'LEFT' ? 'old' : 'new') + ' line ' + line)
     const input = element('textarea', 'rd-input')
-    input.placeholder = 'Write a comment…'
+    input.placeholder = reply ? 'Write a reply…' : 'Write a comment…'
     input.rows = 3
+    input.value = restored?.body || ''
     label.append(input)
     const error = element('div', 'rd-error')
     error.setAttribute('role', 'alert')
@@ -396,18 +404,40 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const publish = element('button', 'rd-publish', submitLabel)
     publish.type = 'submit'
     publish.disabled = true
-    actions.append(hint, cancel, publish)
+    const login = typeof reviewer === 'string' ? reviewer : reviewer?.login
+    actions.append(hint)
+    if (typeof login === 'string' && login && !demo) actions.append(element('span', 'rd-posting-as', 'Posting as @' + login.replace(/^@/, '')))
+    actions.append(cancel, publish)
     form.append(label, error, actions)
-    const notes = side === 'LEFT' ? row.leftNotes : row.rightNotes
-    notes.append(form)
-    const draft = { row, side, node: form, input, trigger, hint, pending: false }
+    const draft = { row, side, node: form, input, trigger, hint, error, publish, target, pending: false, saved: Boolean(restored) }
     composer = draft
-    input.addEventListener('input', () => {
+    if (reply) placeReply()
+    else (side === 'LEFT' ? row.leftNotes : row.rightNotes).append(form)
+    const syncInput = () => {
       if (input.value) root.dataset.dirty = 'true'
       else delete root.dataset.dirty
-      publish.disabled = !input.value.trim()
+      publish.disabled = !input.value.trim() || Boolean(reply && !replyThreads.has(reply.id))
+    }
+    if (restored) {
+      syncInput()
+      hint.textContent = 'Draft restored from this tab.'
+    }
+    input.addEventListener('input', () => {
+      syncInput()
+      if (draftStore) {
+        const saved = draftStore.save(target, input.value)
+        if (saved) draft.saved = Boolean(input.value)
+        hint.textContent = saved ? (input.value ? 'Draft saved in this tab.' : 'Ctrl+Enter to publish')
+          : 'Draft could not be saved in this tab.'
+      }
     })
-    cancel.addEventListener('click', () => closeComposer(true))
+    cancel.addEventListener('click', () => {
+      if (draft.saved && !draftStore?.save(target, '')) {
+        error.textContent = 'The saved draft could not be cleared. Try Cancel again.'
+        return
+      }
+      closeComposer(true)
+    })
     form.addEventListener('keydown', event => {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing) {
         event.preventDefault()
@@ -417,25 +447,25 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     form.addEventListener('submit', async event => {
       event.preventDefault()
       const body = input.value.trim()
-      if (draft.pending || !body) return
+      if (draft.pending || publish.disabled || !body) return
       draft.pending = true
       input.disabled = publish.disabled = cancel.disabled = true
       form.focus({ preventScroll: true })
       publish.textContent = demo ? 'Saving…' : 'Publishing…'
       error.textContent = ''
       try {
-        const result = await onComment({ path: file.path, line, side, body })
+        const result = reply ? await onReply({ commentId: reply.id, body })
+          : await onComment({ path: file.path, line, side, body })
+        draftStore?.save(target, '')
         if (root.firstChild !== panel) return
-        if (result) {
-          notes.insertBefore(displayComment(result), form)
-          markComments(row)
-        }
+        if (result && !commentCards.has(commentKey(result))) updateComments([...comments, result])
         closeComposer(true)
       } catch (failure) {
         if (root.firstChild !== panel) return
         error.textContent = failure?.message || 'Could not save the comment.'
         draft.pending = false
-        input.disabled = publish.disabled = cancel.disabled = false
+        input.disabled = cancel.disabled = false
+        syncInput()
         publish.textContent = submitLabel
         input.focus()
       }
@@ -462,6 +492,9 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   })
 
   const byLine = new Map()
+  const commentCards = new Map()
+  const replyThreads = new Map()
+  const threadNodes = []
   const isCSharp = /\.csx?$/i.test(file?.path || file?.previousPath || '')
 
   function buildRow(row, oldCopy = false) {
@@ -517,20 +550,110 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       : 'No line changes are available for this file.'
     summary = element('div', byLine.size ? 'rd-notice rd-partial' : 'rd-notice', notice)
   }
-  for (const comment of comments) {
-    if (!file || (comment.path && comment.path !== file.path && comment.path !== file.previousPath)) continue
-    const side = normalizeSide(comment.side)
-    const row = comment.outdated ? undefined : byLine.get(side + ':' + comment.line)
-    if (row) {
-      const notes = side === 'LEFT' ? row.leftNotes : row.rightNotes
-      notes.append(displayComment(comment))
-    } else {
-      if (!outsideComments) {
-        outsideComments = element('section', 'rd-notes rd-outside')
-        outsideComments.append(element('h3', '', 'Comments outside this patch'))
-      }
-      outsideComments.append(displayComment(comment))
+  function commentKey(comment) {
+    return comment.id ? String(comment.id) : comment
+  }
+
+  function outsideNotes() {
+    if (!outsideComments) {
+      outsideComments = element('section', 'rd-notes rd-outside')
+      outsideComments.append(element('h3', '', 'Comments outside this patch'))
+      lines.append(outsideComments)
     }
+    return outsideComments
+  }
+
+  function placeReply() {
+    const thread = replyThreads.get(composer.target.commentId)
+    if (thread) {
+      thread.node.append(composer.node)
+      replyFallback?.remove()
+      replyFallback = undefined
+      if (!composer.pending && composer.error.textContent === 'This thread is no longer available.') composer.error.textContent = ''
+    } else {
+      replyFallback ??= element('div', 'rd-notes rd-outside')
+      replyFallback.append(composer.node)
+      lines.append(replyFallback)
+      composer.error.textContent = 'This thread is no longer available.'
+    }
+    composer.publish.disabled = !thread || composer.pending || !composer.input.value.trim()
+  }
+
+  function updateComments(next) {
+    comments = next
+    const replyDraft = composer?.target.commentId ? composer : null
+    const active = replyDraft?.node.contains(document.activeElement) ? document.activeElement : null
+    for (const node of threadNodes) node.remove()
+    threadNodes.length = 0
+    commentCards.clear()
+    outsideComments?.remove()
+    outsideComments = undefined
+    replyThreads.clear()
+    const matches = next.filter(comment => file &&
+      (!comment.path || comment.path === file.path || comment.path === file.previousPath))
+    const byId = new Map(matches.filter(comment => comment.id).map(comment => [String(comment.id), comment]))
+    const threads = new Map()
+    for (const comment of matches) {
+      const key = commentKey(comment)
+      if (commentCards.has(key)) continue
+      let anchor = comment
+      const seen = new Set([key])
+      while (anchor.inReplyToId && !seen.has(String(anchor.inReplyToId))) {
+        const parent = byId.get(String(anchor.inReplyToId))
+        if (!parent) break
+        anchor = parent
+        seen.add(String(anchor.id))
+      }
+      const side = normalizeSide(anchor.side)
+      const row = anchor.outdated || anchor.fileLevel ? undefined : byLine.get(side + ':' + anchor.line)
+      const card = displayComment(comment)
+      card.tabIndex = -1
+      commentCards.set(key, { card, row, side })
+      const threadKey = anchor.inReplyToId ? String(anchor.inReplyToId) : commentKey(anchor)
+      let thread = threads.get(threadKey)
+      if (!thread) {
+        const id = typeof threadKey === 'string' ? Number(threadKey) : 0
+        const node = element('div', 'rd-thread')
+        const threadLine = anchor.line || anchor.originalLine || 0
+        thread = { id, node, row, side, line: threadLine, author: anchor.inReplyToId ? null : anchor.author }
+        threads.set(threadKey, thread)
+        threadNodes.push(node)
+        if (row) {
+          const notes = side === 'LEFT' ? row.leftNotes : row.rightNotes
+          notes.insertBefore(node, notes.querySelector(':scope > .rd-composer'))
+        } else {
+          const label = anchor.fileLevel ? 'File comment' :
+            anchor.outdated || !anchor.line ? 'Outdated line' : 'Line not shown in this patch'
+          node.append(element('div', 'rd-comment-anchor', label + (threadLine ? ' · ' + threadLine : '')))
+          outsideNotes().append(node)
+        }
+      }
+      card.classList.toggle('rd-comment-reply', Boolean(comment.inReplyToId))
+      if (!comment.inReplyToId) thread.node.insertBefore(card, thread.node.querySelector('.rd-comment'))
+      else thread.node.append(card)
+    }
+    for (const thread of threads.values()) {
+      if (typeof onReply !== 'function' || !Number.isSafeInteger(thread.id) || thread.id <= 0) continue
+      thread.trigger = button('Reply', 'rd-reply')
+      thread.trigger.setAttribute('aria-label', 'Reply to ' + (thread.author || 'thread'))
+      thread.trigger.addEventListener('click', () => startComposer(thread.row, thread.trigger, thread))
+      thread.node.append(thread.trigger)
+      replyThreads.set(thread.id, thread)
+    }
+    if (replyDraft) {
+      placeReply()
+      active?.focus({ preventScroll: true })
+    }
+    for (const row of rows) if (row.leftNotes) markComments(row)
+  }
+
+  function revealComment(comment) {
+    const target = commentCards.get(commentKey(comment))
+    if (!target) return false
+    if (target.row) select(target.row, target.side)
+    target.card.scrollIntoView({ block: 'center', inline: 'nearest' })
+    target.card.focus({ preventScroll: true })
+    return true
   }
 
   function renderLayout() {
@@ -583,9 +706,11 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       }
     }
     if (outsideComments) fragment.append(outsideComments)
+    if (replyFallback) fragment.append(replyFallback)
     lines.replaceChildren(fragment)
   }
 
+  updateComments(comments)
   renderLayout()
   let unifiedWrap = false
   function setWrap(active) {
@@ -597,7 +722,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     setWrap(!panel.classList.contains('rd-wrap'))
   })
   split.addEventListener('click', () => {
-    const anchor = composer || selected
+    const anchor = composer?.row ? composer : selected
     const previous = anchor && displayRow(anchor.row, anchor.side)
     const top = previous?.getBoundingClientRect().top
     if (selected) displayRow(selected.row, selected.side).classList.remove('rd-selected')
@@ -617,7 +742,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   if (focused) {
     select(focused, side)
     requestAnimationFrame(() => {
-      if (root.firstChild === panel) {
+      if (root.firstChild === panel && !composer) {
         scroller.scrollTop += displayRow(focused, side).getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3
       }
     })
@@ -626,6 +751,18 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const row = selected?.row || byLine.get('RIGHT:' + firstNewLine) || rows.find(row => row.left > 0)
     if (row) startComposer(row, addHeaderComment)
   })
+  const restored = draftStore?.load()
+  if (restored?.target.commentId && typeof onReply === 'function') {
+    const target = restored.target
+    const thread = replyThreads.get(target.commentId)
+    const reply = { ...target, id: target.commentId, author: thread?.author }
+    startComposer(thread?.row, thread?.trigger, reply, restored)
+  } else if (restored && commentable) {
+    const { line, side, text } = restored.target
+    const row = byLine.get(side + ':' + line)
+    if (row && row.text === text) startComposer(row, row.node.querySelector('.rd-add-comment'), null, restored)
+  }
   if (navigation) attachNavigation(navigation, rows, scroller, navStatus, retry,
     () => root.firstChild === panel, select, () => selected)
+  return { updateComments, revealComment }
 }

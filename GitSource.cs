@@ -10,6 +10,8 @@ sealed class GitSource(string directory)
 {
     public string? ReviewObjectsPath { get; set; }
     public string Name => new DirectoryInfo(directory).Name;
+    public string RepositoryKey { get; } = Convert.ToHexStringLower(
+        System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(directory))))[..24];
     public string Root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
     public string Resolve(string reference) => Run("rev-parse","--verify","--end-of-options", reference+"^{commit}").Trim();
 

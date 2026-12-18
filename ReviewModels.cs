@@ -6,13 +6,16 @@ record ReviewFile(string Path,string? PreviousPath,string Status,int Additions,i
 record PullPage(PullItem[] Items,int Total,bool More,string[] Authors);
 record PullItem(int Number,string Title,string Author,string State,bool Draft,string Date,string Url);
 record PullDetails(PullItem Pull,string Body,string Base,string Head,string HeadSha,ReviewFile[] Files,
-    ReviewComment[] Comments,bool Truncated,bool CanComment);
-record ReviewComment(long Id,string Author,string Body,string Path,int? Line,string Side,string Date,string Url);
-record CommentRequest(string Head,string Path,int Line,string Side,string Body);
+    ReviewComment[] Comments,bool Truncated,bool CanComment,string? AccountId=null,string? Reviewer=null);
+record ReviewComment(long Id,string Author,string Body,string Path,int? Line,string Side,string Date,string Url,
+    long? InReplyToId=null,int? OriginalLine=null,bool Outdated=false,bool FileLevel=false);
+record CommentRequest(string Head,string Path,int Line,string Side,string Body,string? AccountId=null);
+record ReplyRequest(string Head,long CommentId,string Body,string? AccountId=null);
 
-sealed class ReviewException(int status,string message) : Exception(message)
+sealed class ReviewException(int status,string message,bool retryable=false) : Exception(message)
 {
     public int Status => status;
+    public bool Retryable => retryable;
 }
 
 static partial class ReviewDiff

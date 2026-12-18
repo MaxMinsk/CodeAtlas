@@ -18,6 +18,7 @@ sealed class Options
     public int MaxKiB { get; private set; } = 1024;
     public List<string> ReviewRepos { get; } = [];
     public bool Offline { get; private set; }
+    public bool GithubGitAuth { get; private set; }
     public List<string> Includes { get; } = [];
     public List<string> Excludes { get; } = [];
     public List<string> Defines { get; } = [];
@@ -30,6 +31,7 @@ sealed class Options
                                default: origin/develop, develop, HEAD (first available)
           --review-repo OWNER/NAME   add GitHub repository to review queue (repeatable)
           --offline            disable all remote GitHub and PR access
+          --github-git-auth    use Git's configured GitHub account for this origin's API
           --include Assets     repository-relative directory or file (repeatable)
           --exclude Packages   exclude path (repeatable)
           --define A,B         additional C# preprocessor symbols
@@ -95,6 +97,7 @@ sealed class Options
                     o.ReviewRepos.Add(repo);
                     break;
                 case "--offline": o.Offline=true; break;
+                case "--github-git-auth": o.GithubGitAuth=true; break;
                 case "--watch-prs": o.WatchPrs = Number(30,86400); break;
                 case "--watch": o.Watch = Number(0,86400); break;
                 case "--max-kib": o.MaxKiB = Number(1,65536); break;
@@ -106,6 +109,8 @@ sealed class Options
                 default: throw new ArgumentException("Unknown option: "+arg);
             }
         }
+        if (o.GithubGitAuth && (o.Offline || o.Demo))
+            throw new ArgumentException("--github-git-auth requires an online repository");
         if (o.WatchPrs>0 && (o.Demo || o.Offline || o.NoCache || o.Benchmark || o.ExportUnityRefs!=null))
             throw new ArgumentException("--watch-prs requires a local repository, network access and disk caching in server mode");
         if (o.ExportUnityRefs != null && (o.UnityRefs == null || o.Benchmark || o.Watch != 0))

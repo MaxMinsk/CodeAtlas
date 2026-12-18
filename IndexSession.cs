@@ -26,7 +26,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             progress, overall=progress.Overall(options.TextOnly), target=Volatile.Read(ref target), busy=elapsed.IsRunning,
             elapsed=Math.Round(elapsed.Elapsed.TotalSeconds,1), uptime,
             memory=SampleMemory(), peak=Volatile.Read(ref peak), managed=GC.GetTotalMemory(false)/1048576,
-            serverId, monitor, review, incremental=data?.Incremental, unityMode=options.Unity, unityPack=data?.Unity?.UsesPack, unity=data?.Unity?.Summary,
+            serverId, repositoryKey=git.RepositoryKey, monitor, review, incremental=data?.Incremental, unityMode=options.Unity, unityPack=data?.Unity?.UsesPack, unity=data?.Unity?.Summary,
             fileScanned=path!=null && pending?.Scanned(path)==true, name=git.Name, branch, watch=review?0:options.Watch, options.TextOnly, options.Demo,
             lastIndexed=data?.Indexed, indexedFiles=data?.Files.Count, indexedSeconds=data?.Seconds,
             references=data?.References, error, cache=Volatile.Read(ref disk),

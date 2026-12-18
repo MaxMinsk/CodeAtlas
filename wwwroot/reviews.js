@@ -1,6 +1,41 @@
 import {renderDiff} from './diff.js'
 import {reviewNavigation} from './review-navigation.js'
 
+export function githubDrafts({repo,number,head,path,accountId}, storage=()=>sessionStorage){
+  if(!repo||!number||!head||!path||!accountId)return null
+  const prefix='atlas.reviewDraft.'+JSON.stringify([repo,number,head,path,accountId])+'.'
+  const key=target=>prefix+JSON.stringify([target.line,target.side,target.commentId||0])
+  return {
+    load(){
+      try{
+        const session=storage()
+        let latest
+        for(let i=0;i<session.length;i++){
+          const name=session.key(i)
+          if(!name?.startsWith(prefix))continue
+          const draft=JSON.parse(session.getItem(name))
+          if(!draft?.target||name!==key(draft.target)||typeof draft.body!=='string'||!draft.body||
+            !(draft.updated>0)||!['LEFT','RIGHT'].includes(draft.target.side)||
+            !Number.isSafeInteger(draft.target.line)||draft.target.line<0||
+            (draft.target.commentId
+              ? !Number.isSafeInteger(draft.target.commentId)||draft.target.commentId<1
+              : draft.target.line===0||typeof draft.target.text!=='string'))continue
+          if(!latest||draft.updated>latest.updated)latest=draft
+        }
+        return latest
+      }catch{return undefined}
+    },
+    save(target,body){
+      try{
+        const session=storage()
+        if(body)session.setItem(key(target),JSON.stringify({target,body,updated:Date.now()}))
+        else session.removeItem(key(target))
+        return true
+      }catch{return false}
+    }
+  }
+}
+
 export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,snippet}){
   const root=document.getElementById('reviews')
   const find=selector=>root.querySelector(selector)
@@ -14,6 +49,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   const chip=p=>'<span class="rv-state rv-'+esc(p.state)+'">'+(p.draft?'Draft':states[p.state]||'Unknown')+'</span>'
   const link=url=>/^https:\/\/github\.com\//.test(url)?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">GitHub ↗</a>':''
   const short=id=>id?.slice(0,8)
+  const githubSetup='Choose an account in Settings → Git & GitHub, or run gh auth login on the server and restart CodeAtlas.'
   const active=()=>root.open
   const dirty=()=>!!find('[data-dirty="true"]')
   const mobile=()=>innerWidth<850
@@ -21,7 +57,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   let generation=0,detailId=0,fileId=0,lastHash='',timer,refreshTimer,obsolete=false,loadingList=false
   const authors=new Set(),commitAuthors=new Set()
   let commitAuthor="",commitQuery="",fileQuery=""
-  let viewed=new Set(),anchor
+  let viewed=new Set(),anchor,diffView,commentFiles=new Map(),refreshing,blockedAccount
   function notesKey(){return 'atlas.demoNotes.'+rowKey(selected)+'.'+details.headSha}
   function demoNotes(){
     try{
@@ -56,6 +92,14 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const notice=find('.rv-notice')
     if(notice){notice.hidden=false;notice.textContent=staleMessage}
   }
+  function accountChanged(data){
+    blockedAccount=data
+    const notice=find('.rv-notice')
+    notice.hidden=false
+    notice.textContent=dirty()
+      ?'The GitHub account changed. Copy or cancel your draft, then refresh this review.'
+      :'The GitHub account changed. Refresh this review before publishing comments.'
+  }
   function proceed(){
     if(!dirty())return true
     find('.rd-input')?.focus()
@@ -85,7 +129,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       body:JSON.stringify(body)
     }:{})})
     const data=await response.json().catch(()=>null)
-    if(!response.ok)throw Object.assign(Error(data?.error||'Unable to load review ('+response.status+')'),{status:response.status})
+    if(!response.ok)throw Object.assign(Error(data?.error||'Unable to load review ('+response.status+')'),
+      {status:response.status,retryable:data?.retryable===true})
     return data
   }
   function setLink(){
@@ -216,6 +261,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   function clearDetail(message='Select a review to see its changes.'){
     selected=details=null;focused=-1
+    diffView=null
     detailId++;fileId++
     history.replaceState(null,'',location.pathname+location.search+lastHash)
     find('.rv-work').innerHTML=note(message)
@@ -253,26 +299,36 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         for(const [idx,res] of results.entries()){
           if(res.status==='rejected'){warnings.push(repos[idx]+' · '+res.reason.message);continue}
           const {list:batch,source:via,repository,auth}=res.value
+          if(quiet&&details?.pull&&selected?.source==='github'&&selected.repo===repository&&
+            Object.hasOwn(res.value,'accountId')&&res.value.accountId!==details.accountId){
+            accountChanged(details)
+            return
+          }
           if(res.value.limited)warnings.push(repository+' · Showing up to 300 Git refs, prioritizing open PRs.')
           if(!source||via==='git')source=via
-          if(auth==='anonymous')warnings.push('Public GitHub access · Sign in with gh auth login for private PRs and comments.')
+          if(auth==='anonymous')warnings.push('Public GitHub access · '+githubSetup)
           for(const person of batch.authors)authors.add(person)
           pageRows.push(...batch.items.map(r=>({...r,repo:repository,source:via})))
           more||=batch.more
           total+=batch.total
         }
-        if(quiet&&(!source||dirty()||append))return
+        if(quiet&&(!source||append))return
         if(quiet&&selected?.number&&details?.pull){
           const updated=pageRows.find(r=>rowKey(r)===rowKey(selected))
           if(updated&&(updated.date!==selected.date||updated.state!==selected.state||updated.title!==selected.title)){
-            notice.hidden=false
-            notice.textContent='This PR has changed. Refresh to load the latest diff and comments.'
+            if(!refresh&&updated.source==='github'&&selected.source==='github'&&updated.date>selected.date){
+              void refreshPull(true)
+            }else if(!refresh){
+              notice.hidden=false
+              notice.textContent='This PR has changed. Refresh to load the latest diff and comments.'
+            }
           }
         }
+        if(quiet&&dirty())return
         if(!append)rows=[]
         const known=new Set(rows.map(rowKey))
         rows.push(...pageRows.filter(r=>!known.has(rowKey(r))).sort((a,b)=>b.date.localeCompare(a.date)))
-        if(source==='git')warnings.unshift('Git refs · Read-only. Authors and titles come from commits. Sign in with gh auth login and restart for full PR metadata and comments.')
+        if(source==='git')warnings.unshift('Git refs · Read-only. Authors and titles come from commits. '+githubSetup)
         if(source==='demo')warnings.unshift('Demo reviews from local Starfall commits. No GitHub connection.')
       }
       const people=view==='commits'?commitAuthors:authors
@@ -298,17 +354,17 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(serial===generation&&!quiet)queue.innerHTML=note(error.message)+control('refresh','Retry')
     }finally{if(serial===generation)loadingList=false}
   }
-  async function choose(row,requested){
+  async function choose(row,requested,loaded){
     if(!row||!proceed())return
     const id=++detailId
-    fileId++;selected=row;details=null;focused=-1;anchor=null
+    fileId++;selected=row;details=null;focused=-1;anchor=null;diffView=null
     root.classList.add('rv-chosen')
     const work=find('.rv-work')
     if(!obsolete)find('.rv-notice').hidden=true
     work.innerHTML=loading('Reading changes…')+control('back','Back to list')
     listHighlight()
     try{
-      const data=row.number?await request('pull',{repo:row.repo,number:row.number,source:row.source}):await request('commit',{id:row.sha})
+      const data=loaded||(row.number?await request('pull',{repo:row.repo,number:row.number,source:row.source}):await request('commit',{id:row.sha}))
       if(id!==detailId)return
       details=data
       if(row.source==='demo')data.comments=demoNotes()
@@ -331,9 +387,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         control('copy','Copy link','link')+(p?link(p.url):'')+'</div>'+
         '<h2>'+esc(title)+'</h2><div class="rv-branch">'+context+'</div>'+
         (description?'<details><summary>Description</summary><div>'+esc(description)+'</div></details>':'')+
+        (p?'<details class="rv-comments"><summary></summary><div class="rv-comment-list"></div></details>':'')+
         (data.truncated?'<small class="rv-warn">Some files or patches are incomplete.</small>':'')+
         (row.source==='demo'?'<div class="rv-demo">Demo · Use + on a line to try comments in this tab only.'+control('clear-notes','Clear demo comments')+'</div>':'')+
-        (p&&row.source==='github'&&!data.canComment?'<small class="rv-warn">Read-only review · Sign in with GitHub to comment on unlocked PRs.</small>':'')+
+        (p&&row.source==='github'&&!data.canComment?'<small class="rv-warn">Read-only review · '+esc(githubSetup)+'</small>':'')+
         '</div><div class="rv-filesbar">'+control('toggle-files','<span>'+files.length+(files.length===1?' file':' files')+'</span>','list-tree')+
         '<span class="rv-green">+'+sum('additions')+'</span><span class="rv-red">−'+sum('deletions')+'</span>'+
         '<div class="spacer"></div>'+(p&&files.length?control('viewed','Viewed')+control('unread','Next unread'):'')+
@@ -377,18 +434,51 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     find('.rv-row.rv-current')?.scrollIntoView({block:'nearest'})
   }
   function renderFiles(){
+    const pathIndices=new Map()
+    details.files.forEach((file,index)=>{if(file.previousPath)pathIndices.set(file.previousPath,index)})
+    details.files.forEach((file,index)=>pathIndices.set(file.path,index))
     const counts=new Map()
-    for(const c of details.comments||[])counts.set(c.path,(counts.get(c.path)||0)+1)
+    const comments=details.comments||[]
+    commentFiles=new Map()
+    for(const comment of comments){
+      const index=pathIndices.get(comment.path)
+      if(index==null)continue
+      commentFiles.set(comment,index)
+      counts.set(index,(counts.get(index)||0)+1)
+    }
+    const list=find('.rv-comments')
+    if(list){
+      list.querySelector('summary').textContent=comments.length+' inline '+(comments.length===1?'comment':'comments')
+      list.querySelector('.rv-comment-list').innerHTML=comments.map((c,i)=>{
+        const location=esc(c.path||'File unavailable')+(c.fileLevel?' · File comment':
+          c.outdated||!c.line?' · Outdated'+(c.originalLine?' line '+esc(c.originalLine):''):' · Line '+esc(c.line))
+        const author=esc(c.author||'GitHub user')
+        if(!commentFiles.has(c)) return '<article class="rv-comment-unmatched"><strong>'+location+'</strong><small>'+author+
+          ' · File outside this diff</small><p>'+esc(c.body)+'</p>'+link(c.url)+'</article>'
+        return '<button type="button" data-rvcomment="'+i+'"><strong>'+location+'</strong><small>'+author+
+          ' · '+esc((c.body||'').slice(0,150))+'</small></button>'
+      }).join('')||note('No inline comments.')
+    }
     find('.rv-filelist').innerHTML=details.files.map((f,i)=>{
       if(fileQuery&&!f.path.toLowerCase().includes(fileQuery))return ''
       const label=base(f.path)
       return '<button data-rvfile="'+i+'" title="'+esc(f.path)+'"><span class="rv-mark rv-'+esc(f.status)+'">'+esc(f.status[0].toUpperCase())+
         '</span><div><strong>'+esc(label)+'</strong><small>'+esc(f.path.slice(0,-label.length))+'</small></div>'+
-        (counts.has(f.path)?'<b>'+counts.get(f.path)+'</b>':'')+'</button>'
+        (counts.has(i)?'<b title="'+counts.get(i)+' inline comments">'+counts.get(i)+'</b>':'')+'</button>'
     }).join('')||note('No matching files.')
     const clear=find('[data-rv="clear-notes"]')
     if(clear)clear.hidden=!details.comments.length
     markFile()
+  }
+  function commentsForFile(index){
+    return (details?.comments||[]).filter(comment=>commentFiles.get(comment)===index)
+  }
+  async function findComment(comment){
+    const data=details
+    const index=commentFiles.get(comment)
+    if(index==null)return
+    if(index!==focused||!diffView)await showFile(index)
+    if(details===data&&index===focused)diffView?.revealComment(comment)
   }
   function markFile(){
     for(const el of many('[data-rvfile]')){
@@ -417,6 +507,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const seq=++fileId
     const row=selected, data=details
     const dest=find('.rv-diff')
+    diffView=null
     anchor=null
     focused=i;markFile();setLink()
     find('[data-rvfile="'+i+'"]')?.scrollIntoView({block:'nearest'})
@@ -437,22 +528,26 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         (!csharp||revision!==getStatus().sha||getStatus().files.includes(path))
       const onOpen=canOpen?line=>browse(line):null
       const current=()=>active()&&!obsolete&&seq===fileId&&dest.isConnected
-      const navigation=canOpen&&csharp&&file.patch&&!getStatus().stats.textOnly&&
-        (!getStatus().stats.review||revision===getStatus().sha)
+      const navigation=canOpen&&csharp&&file.patch&&!getStatus().stats.textOnly
         ?reviewNavigation({params:revisionParams(revision,row),path,current,request,getStatus,
             jump:hit=>browse(null,hit),esc,icon,snippet}):null
-      const onComment=async input=>{
+      const submitComment=async (input,reply=false)=>{
         let c
         if(row.source==='demo'){
           c={...input,author:'You · Demo',date:new Date().toISOString()}
           try{sessionStorage.setItem(notesKey(),JSON.stringify([...data.comments,c]))}
           catch{throw Error('This tab could not store demo comments. Check browser storage.')}
-        }else c=await request('pull/comment',{repo:row.repo,number:row.number},{...input,head:data.headSha})
+        }else{
+          if(blockedAccount===data)throw Error('The GitHub account changed. Refresh this review before publishing comments.')
+          c=await request(reply?'pull/reply':'pull/comment',{repo:row.repo,number:row.number},
+            {...input,head:data.headSha,accountId:data.accountId})
+        }
         data.comments.push(c)
         if(seq===fileId){renderFiles();if(!obsolete)find('.rv-notice').hidden=true}
         return c
       }
       const demo=row.source==='demo'
+      const github=row.source==='github'&&data.canComment
       function onSelect(line,side){
         if(seq!==fileId)return
         anchor={line,side,head:data.headSha}
@@ -461,10 +556,13 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const canComment=(demo||data.canComment)&&!file.truncated&&!file.binary
       const commentHint=canComment?null:
         !row.number?'This is a commit diff. Open the pull request in Pull requests to comment on its changed lines.':
-        row.source==='git'?'Read-only Git refs. Sign in to GitHub CLI on the server (gh auth login), then restart CodeAtlas and refresh the PR.':
-        !data.canComment?'Sign in with gh auth login on the server and restart CodeAtlas. Locked PRs do not accept comments.':
-        file.binary?'Binary files do not support inline comments.':'This patch is incomplete. Open the PR on GitHub to comment.'
-      renderDiff(dest,{file,comments:data.comments||[],canComment,commentHint,onOpen,onComment,navigation,
+        row.source==='git'?'Read-only Git refs. '+githubSetup+' Then refresh the PR.':
+        !data.canComment?githubSetup+' Locked PRs do not accept comments.':
+        file.binary?'Binary files do not support new line comments.':
+        'This patch is incomplete. Open the PR on GitHub to start a new line comment.'
+      const draftStore=github?githubDrafts({repo:row.repo,number:row.number,head:data.headSha,path,accountId:data.accountId}):null
+      diffView=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,
+        onComment:submitComment,onReply:github?input=>submitComment(input,true):null,reviewer:github?data.reviewer:null,draftStore,
         demo,onSelect,focusLine:position?.line,focusSide:position?.side})
       if(commentHint&&!demo&&/^https:\/\/github\.com\//.test(data.pull?.url)){
         const files=document.createElement('a')
@@ -484,7 +582,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       lastHash=location.hash
       root.showModal()
       refreshTimer=setInterval(()=>{
-        if(view==='pulls'&&!loadingList&&rows.length<=30&&!dirty()&&!obsolete&&!document.hidden&&!root.querySelector('input:focus'))
+        if(view==='pulls'&&!loadingList&&rows.length<=30&&!obsolete&&!document.hidden&&!root.querySelector('input:focus'))
           void load({quiet:true})
       },90000)
     }
@@ -503,6 +601,68 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       await load({initial})
     }catch(error){if(serial===generation)find('.rv-work').innerHTML=note(error.message)}
   }
+  async function refreshPull(background=false){
+    const row=selected,data=details
+    if(refreshing===data||obsolete)return
+    refreshing=data
+    const initialComments=new Set(data.comments||[])
+    const notice=find('.rv-notice'),live=find('.rv-live')
+    const current=()=>details===data&&active()&&!obsolete
+    live.textContent='Refreshing comments…'
+    try{
+      const fresh=await request('pull',{repo:row.repo,number:row.number,source:row.source})
+      if(!current())return
+      const sameAccount=fresh.accountId===data.accountId
+      if(!sameAccount&&dirty()){
+        accountChanged(data)
+        live.textContent='GitHub account changed'
+        return
+      }
+      if(sameAccount&&blockedAccount===data){
+        blockedAccount=null
+        notice.hidden=true
+      }
+      const sameDiff=sameAccount&&fresh.headSha===data.headSha&&fresh.canComment===data.canComment&&
+        fresh.pull.title===data.pull.title&&fresh.pull.state===data.pull.state&&fresh.pull.draft===data.pull.draft&&
+        fresh.body===data.body&&fresh.base===data.base&&fresh.head===data.head&&
+        fresh.files.length===data.files.length&&fresh.files.every((file,index)=>
+          ['path','previousPath','status','patch','truncated','binary'].every(key=>file[key]===data.files[index][key]))
+      const comments=fresh.comments||[]
+      const ids=new Set(comments.map(comment=>comment.id))
+      for(const comment of data.comments||[]){
+        if(sameAccount&&!initialComments.has(comment)&&!ids.has(comment.id)){
+          comments.push(comment)
+          ids.add(comment.id)
+        }
+      }
+      fresh.comments=comments
+      if(!sameDiff){
+        if(background||dirty()){
+          notice.hidden=false
+          notice.textContent=dirty()?'This PR changed. Copy or cancel your draft before refreshing the review.':
+            'This PR changed. Refresh to load the latest revision.'
+          live.textContent='Review changed'
+          return
+        }
+        preferred=data.files[focused]?.path||''
+        await choose(row,anchor,fresh)
+      }else{
+        data.comments=comments
+        selected={...row,...fresh.pull}
+        renderFiles()
+        diffView?.updateComments(commentsForFile(focused))
+        live.textContent='Comments refreshed'
+      }
+      if(!background&&active())void load({quiet:true,refresh:true})
+    }catch(error){
+      if(!current())return
+      live.textContent='Refresh failed'
+      notice.hidden=false
+      notice.textContent=error.message
+    }finally{
+      if(refreshing===data)refreshing=null
+    }
+  }
   async function fromLink(hash){
     const pr=Number(hash.get('pr')),preferred=hash.get('diff')
     const line=Number(hash.get('diffLine')),side=hash.get('diffSide')
@@ -515,12 +675,17 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(!b)return
     if(b.dataset.row!=null)return choose(rows[+b.dataset.row])
     if(b.dataset.rvfile!=null)return showFile(+b.dataset.rvfile)
+    if(b.dataset.rvcomment!=null)return findComment(details?.comments?.[+b.dataset.rvcomment])
     const action=b.dataset.rv
     if(!action)return
     if(action==='copy'){
       try{await navigator.clipboard.writeText(location.href);b.textContent='Copied'}catch{b.textContent='Copy failed'}
       setTimeout(()=>{if(b.isConnected)b.innerHTML=icon('link')+'Copy link'},1500)
       return
+    }
+    if(action==='refresh'&&selected?.source==='github'&&details?.pull){
+      clearTimeout(timer)
+      return refreshPull()
     }
     if(!proceed())return
     clearTimeout(timer)

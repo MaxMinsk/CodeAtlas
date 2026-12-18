@@ -23,7 +23,7 @@ sealed class ReviewHub
         var m=Regex.Match(url,@"\A(?:https://(?:[^/@\s]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([^?#\s]+?)(?:\.git)?/?\z",
             RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
         if(!m.Success||!ValidRepository(m.Groups[1].Value))return null;
-        var user=Regex.Match(url,@"\Ahttps://([A-Za-z0-9][A-Za-z0-9-]{0,38})@github\.com/",RegexOptions.IgnoreCase);
+        var user=Regex.Match(url,@"\Ahttps://([A-Za-z0-9][A-Za-z0-9_-]{0,38})@github\.com/",RegexOptions.IgnoreCase);
         if(user.Success)login=user.Groups[1].Value;
         return m.Groups[1].Value;
     }
@@ -40,6 +40,7 @@ sealed class ReviewHub
     }
 
     public string? Origin => origin;
+    public AccountCheck AccountHealth => accounts.Health;
     public async Task<(ReviewHead[] Items,string Source)> OpenHeads(string sha,CancellationToken token)
     {
         if (origin==null || refs==null) throw new ReviewException(400,"No GitHub origin.");

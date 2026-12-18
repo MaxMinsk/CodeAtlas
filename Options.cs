@@ -42,7 +42,7 @@ sealed class Options
           --define A,B         additional C# preprocessor symbols
           --dll /path/to.dll   read assembly metadata for Roslyn (repeatable)
           --unity              build assembly graph from Git, no Editor required
-          --unity-refs DIR     read DLLs and defines from a local Unity project or a reference pack
+          --unity-refs DIR     use a local Unity project, a pack or installed Editor modules
           --export-unity-refs DIR
                                save a portable reference pack from --unity-refs and exit
           --max-kib 1024       skip larger blobs

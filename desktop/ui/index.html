@@ -20,6 +20,7 @@
   </aside>
   <main>
     <p class="message backend-message" id="backend-message" role="alert" hidden></p>
+    <button class="secondary" id="update-banner" type="button" hidden></button>
     <section id="projects" aria-labelledby="projects-title">
       <div class="page-header">
         <div>
@@ -61,14 +62,16 @@
       </section>
       <section class="settings-card" aria-labelledby="diagnostics-title">
         <h2 id="diagnostics-title">Diagnostics</h2>
-        <p>Save app and tool versions, startup events and the latest index report. No source code, file paths or credentials. Nothing is uploaded.</p>
+        <p>Save app versions, startup events, Unity reference checks, Roslyn error counts and GitHub sign-in status. No source code, file paths, logins or credentials. Nothing is uploaded.</p>
         <div class="settings-actions"><button class="secondary" type="button" id="save-report">Save diagnostics ZIP…</button></div>
         <p class="message" id="report-message" role="status" hidden></p>
       </section>
       <section class="settings-card" aria-labelledby="updates-title">
         <h2 id="updates-title">Updates</h2>
         <p id="update-version">CodeAtlas Desktop</p>
+        <label class="toggle"><input type="checkbox" id="auto-update"><span><strong>Check at startup</strong><small>Check published releases on GitHub. Download only when you choose to update.</small></span></label>
         <div class="settings-actions">
+          <button type="button" class="primary" id="install-update" hidden>Update and restart</button>
           <button type="button" class="primary" id="check-update"><svg aria-hidden="true"><use href="./icons.svg#refresh-cw"></use></svg>Check for updates</button>
           <button type="button" class="secondary" id="releases"><svg aria-hidden="true"><use href="./icons.svg#external-link"></use></svg>Releases and downloads</button>
         </div>

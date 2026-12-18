@@ -45,7 +45,7 @@ function check(report){
 function unzip(buffer){
   const end=buffer.length-22
   assert.equal(buffer.readUInt32LE(end),0x06054b50)
-  assert.equal(buffer.readUInt16LE(end+10),1)
+  assert.equal(buffer.readUInt16LE(end+10),2)
   const center=buffer.readUInt32LE(end+16)
   assert.equal(buffer.readUInt32LE(center),0x02014b50)
   assert.equal(buffer.subarray(center+46,center+46+buffer.readUInt16LE(center+28)).toString('utf8'),'diagnostics.json')
@@ -53,7 +53,14 @@ function unzip(buffer){
   assert.equal(buffer.readUInt32LE(header),0x04034b50)
   const data=header+30+buffer.readUInt16LE(header+26)+buffer.readUInt16LE(header+28)
   const bytes=buffer.subarray(data,data+buffer.readUInt32LE(center+20))
-  return JSON.parse((buffer.readUInt16LE(center+10)===8?inflateRawSync(bytes):bytes).toString('utf8'))
+  const report=JSON.parse((buffer.readUInt16LE(center+10)===8?inflateRawSync(bytes):bytes).toString('utf8'))
+  const next=center+46+buffer.readUInt16LE(center+28)+buffer.readUInt16LE(center+30)+buffer.readUInt16LE(center+32)
+  assert.equal(buffer.subarray(next+46,next+46+buffer.readUInt16LE(next+28)).toString(),'summary.txt')
+  const pos=buffer.readUInt32LE(next+42)
+  const start=pos+30+buffer.readUInt16LE(pos+26)+buffer.readUInt16LE(pos+28)
+  const content=buffer.subarray(start,start+buffer.readUInt32LE(next+20))
+  assert.equal((buffer.readUInt16LE(next+10)===8?inflateRawSync(content):content).toString(),report.summary)
+  return report
 }
 
 async function wait(callback,message){
@@ -118,7 +125,7 @@ try{
   git('remote','add','origin',remote)
   mkdirSync(join(repo,'Assets'))
   writeFileSync(join(repo,'Assets','Private.asmdef'),'{"name":"PrivateAssemblyName"}\n')
-  writeFileSync(join(repo,'Assets',file),'public class PrivateSourceType { public int Read() => PrivateMissingValue; }\n')
+  writeFileSync(join(repo,'Assets',file),'using UnityEngine; public class PrivateSourceType { Camera camera; public int Read() => PrivateMissingValue; }\n')
   git('add','.')
   git('commit','-qm','private-commit-message')
   sha=git('rev-parse','HEAD')
@@ -139,6 +146,12 @@ try{
   assert(local.index.errors>0)
   assert.equal(local.unity.enabled,true)
   assert.equal(local.unity.assemblies,1)
+  assert.equal(local.unity.health.source,'git')
+  assert.equal(local.unity.health.coreModule,false)
+  assert.equal(local.roslyn.assembliesWithErrors,1)
+  assert(local.roslyn.groups.some(g=>g.code==='CS0246' && g.knownSymbols.includes('UnityEngine')))
+  assert.match(local.summary,/CS0246 x 2/)
+  assert.match(local.summary,/Unity DLLs are not loaded/)
   assert.equal(local.cache.state,'disabled')
   assert.deepEqual(browser.reports(),[])
   await browser.close()

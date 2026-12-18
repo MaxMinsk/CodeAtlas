@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.CSharp;
 
 // Status responses are useful inputs, but are never serialized into a report.
 // Copy only typed counters and timestamps, and translate text to closed vocabularies.
-sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revisions,Stopwatch uptime)
+sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revisions,Stopwatch uptime,ReviewHub reviews)
 {
     public enum EventKind { Started, StatusChanged, IndexStarted, IndexReady, IndexFailed, FetchReady, FetchFailed, ServerFailed }
 
@@ -60,8 +60,12 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         lock (sync) report=Capture();
         using var output=new MemoryStream();
         using (var zip=new ZipArchive(output,ZipArchiveMode.Create,leaveOpen:true))
-        using (var entry=zip.CreateEntry("diagnostics.json",CompressionLevel.Fastest).Open())
-            JsonSerializer.Serialize(entry,report,Json);
+        {
+            using (var entry=zip.CreateEntry("diagnostics.json",CompressionLevel.Fastest).Open())
+                JsonSerializer.Serialize(entry,report,new JsonSerializerOptions(Json){WriteIndented=true});
+            using var summary=new StreamWriter(zip.CreateEntry("summary.txt",CompressionLevel.Fastest).Open());
+            summary.Write(Read<string>(report,"summary"));
+        }
         return output.ToArray();
     }
 
@@ -90,7 +94,31 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
             last=state;
             Add(NewEvent(EventKind.StatusChanged,state,null));
         }
+        var health=main.UnityStatus;
+        var groups=main.ErrorGroups.Where(g=>g.Code.Length is >=4 and <=7 && g.Code.StartsWith("CS",StringComparison.Ordinal)
+            && g.Code.AsSpan(2).IndexOfAnyExceptInRange('0','9')<0).Take(100).ToArray();
+        var summary=new List<string>{
+            $"CodeAtlas | {RuntimeInformation.ProcessArchitecture} | .NET {Environment.Version}",
+            $"Index {(state.Failed?"failed":state.Busy?"running":state.Ready?"ready":"starting")} | stage {stage.Number} | {stage.Done}/{stage.Total} | skipped {stage.Skipped} | cache {state.Cache}",
+            $"Roslyn errors {stage.Errors}"
+        };
+        if (health!=null)
+        {
+            summary.Add($"Unity {health.EditorVersion??"unknown"} | source {health.Source} | {(options.UnityRefs==null?"automatic or Git only":"explicit folder")}");
+            summary.Add($"Bee projects {health.BeeProjects} | Editor DAGs {health.EditorDags} | response files {health.ResponseFiles} | matching profiles {health.MatchedProfiles}");
+            summary.Add($"UnityEngine.CoreModule {(health.CoreModule?"present":"not found in profile")} | profiles with core {health.ProfilesWithCore} | missing DLLs {health.MissingDlls}");
+            if (health.Advice is {} advice) summary.Add(advice);
+        }
+        var accounts=reviews.AccountHealth;
+        summary.Add($"GitHub CLI {accounts.GhStatus} | saved accounts {accounts.GhAccountCount} | unverified {accounts.GhUnverifiedCount} | API {accounts.Access}");
+        if (groups.Length>0) summary.AddRange(groups.Take(15).Select(g=>$"{g.Code} x {g.Count}  {Category(g.Code)} {string.Join(", ",KnownSymbols(g))}"));
         return new {
+            summary=string.Join("\n",summary)+"\n",
+            accounts,
+            roslyn=new {
+                stage.Errors,groups=groups.Select(g=>new { g.Code,g.Count,category=Category(g.Code),knownSymbols=KnownSymbols(g) }),
+                assembliesWithErrors=stage.Number==3?data?.AssembliesWithErrors:null
+            },
             schemaVersion=1,capturedAt=DateTimeOffset.UtcNow,runtime=Runtime(),
             settings=new {
                 options.Desktop,options.Demo,options.TextOnly,options.Unity,options.Offline,
@@ -115,7 +143,9 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
                 }
             },
             unity=new {
-                enabled=options.Unity,pack=data?.Unity?.UsesPack,
+                enabled=options.Unity,pack=data?.Unity?.UsesPack,health,
+                fallbackAssemblies=Read<int?>(unity,"fallbackAssemblies"),
+                assembliesWithoutCore=Read<int?>(unity,"assembliesWithoutCore"),
                 assemblies=Read<int?>(unity,"assemblies"),edges=Read<int?>(unity,"edges"),external=Read<int?>(unity,"external"),
                 textOnly=Read<int?>(unity,"textOnly"),editorReferences=Read<bool?>(unity,"editorRefs"),warnings=Read<int?>(unity,"warnings")
             },
@@ -128,6 +158,24 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
             },
             events=events.ToArray()
         };
+    }
+
+    private static string Category(string code)=>code switch {
+        "CS0246" or "CS0234" or "CS0400"=>"unresolved type or namespace",
+        "CS0012" or "CS0006" or "CS0518" or "CS1705"=>"missing or incompatible reference",
+        "CS0103"=>"unresolved name",
+        "CS1061" or "CS0117"=>"unresolved member",
+        "CS0433" or "CS0101" or "CS0111"=>"duplicate definition",
+        "CS0122"=>"inaccessible symbol",
+        "CS1503" or "CS0029"=>"type mismatch",
+        _=>"compiler diagnostic"
+    };
+    private static string[] KnownSymbols(ErrorGroup group)
+    {
+        string[] known=["UnityEngine","UnityEditor","Camera","GameObject","MonoBehaviour","Debug","NUnit","Assert",
+            "SerializeField","SerializeFieldAttribute","ScriptableObject","UnityEngine.CoreModule","UnityEditor.CoreModule",
+            "Vector3","Transform","Unity","System","System.Runtime","netstandard","mscorlib","Newtonsoft"];
+        return known.Where(symbol=>group.Examples.Any(e=>e.Message.Contains("'"+symbol+"'",StringComparison.Ordinal))).ToArray();
     }
 
     private static T? Read<T>(object? value,string name) =>

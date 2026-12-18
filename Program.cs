@@ -2,6 +2,16 @@ using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.Caching.Memory;
 
+if (args is ["--desktop-update",_,..] && args.Length is 2 or 4)
+{
+    try { await GithubReviews.DesktopUpdate(args[1],args.ElementAtOrDefault(2),args.ElementAtOrDefault(3)); }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        Console.Error.WriteLine("Cannot retrieve the published CodeAtlas update. Check GitHub access and try again.");
+        Environment.ExitCode=2;
+    }
+    return;
+}
 if (args is ["--inspect-repo",var repository])
 {
     try { Console.WriteLine(Desktop.Inspect(repository)); }
@@ -101,7 +111,7 @@ if (options.WatchPrs>0 && reviews.Origin==null)
 }
 var builds = new SemaphoreSlim(1);
 var revisions = new ReviewIndex(git,options,main,address,builds,reviews.Origin,app.Lifetime.ApplicationStopping);
-var diagnostics=new DiagnosticReport(options,main,revisions,uptime);
+var diagnostics=new DiagnosticReport(options,main,revisions,uptime,reviews);
 app.MapGet("/api/diagnostics.zip",()=>Results.File(diagnostics.Zip(),"application/zip","codeatlas-diagnostics.zip"));
 IndexSession? ForSha(string sha) => main.Sha==sha ? main : revisions.Get(sha);
 app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? preview, string? revision) =>

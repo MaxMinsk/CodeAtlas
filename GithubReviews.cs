@@ -59,7 +59,7 @@ internal sealed partial class GithubReviews
         author = author?.Trim();
         if (!string.IsNullOrEmpty(author))
         {
-            if (!Regex.IsMatch(author, @"\A(?:app/)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,99})(?:\[bot\])?\z"))
+            if (!Regex.IsMatch(author, @"\A(?:app/)?[A-Za-z0-9](?:[A-Za-z0-9_-]{0,99})(?:\[bot\])?\z"))
                 throw new ReviewException(400, "Enter a valid GitHub username.");
             if (author.EndsWith("[bot]", StringComparison.Ordinal))
                 author = "app/" + author[..^5].Replace("app/", "", StringComparison.Ordinal);
@@ -381,8 +381,12 @@ internal sealed partial class GithubReviews
             if (!File.Exists(path)) continue;
             try
             {
-                var status = RunCli(path, ["auth", "status", "--hostname", "github.com"], null,
+                // A stale inactive profile must not disable the active sign-in.
+                var status = RunCli(path, ["auth", "status", "--hostname", "github.com", "--active"], null,
                     TimeSpan.FromSeconds(5), CancellationToken.None).GetAwaiter().GetResult();
+                if (status.ExitCode!=0)
+                    status=RunCli(path, ["auth","status","--hostname","github.com"], null,
+                        TimeSpan.FromSeconds(5), CancellationToken.None).GetAwaiter().GetResult();
                 return status.ExitCode == 0 ? path : null;
             }
             catch (Exception ex) when (ex is OperationCanceledException or Win32Exception or IOException)
@@ -394,7 +398,7 @@ internal sealed partial class GithubReviews
     }
 
     private static async Task<(int ExitCode, string Output)> RunCli(string executable, string[] arguments,
-        string? input, TimeSpan timeout, CancellationToken token)
+        string? input, TimeSpan timeout, CancellationToken token,bool savedGh=false)
     {
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
         cancel.CancelAfter(timeout);
@@ -416,6 +420,13 @@ internal sealed partial class GithubReviews
         info.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
         info.Environment["GH_NO_EXTENSION_UPDATE_NOTIFIER"] = "1";
         info.Environment["NO_COLOR"] = "1";
+        // The default provider still honors environment overrides. Explicit account
+        // discovery/selection must query saved CLI profiles in the child process.
+        if(savedGh)
+        {
+            info.Environment.Remove("GH_TOKEN");
+            info.Environment.Remove("GITHUB_TOKEN");
+        }
         foreach (string variable in new[] { "GH_DEBUG", "GH_FORCE_TTY", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE" })
             info.Environment.Remove(variable);
 

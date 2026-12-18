@@ -11,6 +11,10 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
     public string? Failure => Volatile.Read(ref failed);
     public bool Busy => elapsed.IsRunning;
     public Stage ProgressStage => Volatile.Read(ref stage);
+    private UnityHealth? unityHealth;
+    public UnityHealth? UnityStatus => Volatile.Read(ref unityHealth);
+    public ErrorGroup[] ErrorGroups => ProgressStage.Number==3 && Current is {} data
+        ? data.Diagnostics : Volatile.Read(ref diagnostics).Snapshot();
     public CacheStatus DiskStatus => Volatile.Read(ref disk);
     public long PeakMiB => Volatile.Read(ref peak);
     public bool FetchFailed => Volatile.Read(ref fetch).Error!=null;
@@ -39,7 +43,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             fileScanned=path!=null && pending?.Scanned(path)==true, name=git.Name, branch, watch=review?0:options.Watch, options.TextOnly, options.Demo,
             lastIndexed=data?.Indexed, indexedFiles=data?.Files.Count, indexedSeconds=data?.Seconds,
             references=data?.References, error, cache=Volatile.Read(ref disk),
-            diagnostics=details==true ? (progress.Number==3 ? data?.Diagnostics : Volatile.Read(ref diagnostics).Snapshot()) : null
+            unityHealth=UnityStatus,diagnostics=details==true ? ErrorGroups : null
         };
         if (data == null && pending != null)
         {
@@ -91,7 +95,9 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         Volatile.Write(ref disk,new CacheStatus(options.NoCache?"disabled":"checking"));
         Progress(new(-1,0,0,0,0,0,0));
         Console.WriteLine($"{git.Name} · {branch} · {sha[..7]}");
-        var unity = options.Unity ? new UnityGraph(git,sha,options) : null;
+        Volatile.Write(ref unityHealth,null);
+        UnityGraph LoadGraph()=>new(git,sha,options,health=>Volatile.Write(ref unityHealth,health));
+        var unity = options.Unity ? LoadGraph() : null;
         IndexPreview? preview = null;
         if (!options.Benchmark && !options.Demo && Volatile.Read(ref current)==null)
         {
@@ -139,7 +145,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
                     Console.Error.WriteLine("Incremental update failed, retrying full index: "+ex.Message);
                     Volatile.Write(ref diagnostics,new ErrorSummary());
                 }
-                if (next==null && unity.ActiveNames.Length>0) unity=new UnityGraph(git,sha,options);
+                if (next==null && unity.ActiveNames.Length>0) unity=LoadGraph();
             }
             next ??= CodeIndex.Build(git,sha,options,unity,Progress,diagnostics,preview);
             if (unity!=null) next.Incremental ??= new("full",unity.ActiveNames.Length,0);

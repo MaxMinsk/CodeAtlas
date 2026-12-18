@@ -195,6 +195,11 @@ jobs:
             codesign --verify --strict "$image"
           fi
           node tests/diagnostics.mjs "$host"
+          # The updater needs the app bundle with its outer .app directory.
+          mkdir -p release-assets
+          archive="CodeAtlas-${{ matrix.platform }}.app.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "release-assets/$archive" -C "$staging" CodeAtlas.app
+          (cd release-assets && shasum -a 256 "$archive" > "$archive.sha256")
 
       - name: Verify Windows installer signature
         if: runner.os == 'Windows' && env.CODEATLAS_SIGNED == '1'
@@ -270,7 +275,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          installers=(CodeAtlas-windows-x64.exe CodeAtlas-macos-arm64.dmg CodeAtlas-macos-x64.dmg)
+          installers=(CodeAtlas-windows-x64.exe CodeAtlas-macos-arm64.dmg CodeAtlas-macos-x64.dmg CodeAtlas-macos-arm64.app.tar.gz CodeAtlas-macos-x64.app.tar.gz)
           assets=()
           for installer in "${installers[@]}"; do
             test -f "$installer"

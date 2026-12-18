@@ -848,6 +848,12 @@ function renderGitSettings(panel,tools,refreshStatus){
     ['Authentication',authLabels[tools.mode]??tools.mode]
   ]
   if(tools.account)rows.push(['Active account',tools.account])
+  const health=tools.accountHealth
+  const showAccounts=tools.repository && !['offline','demo'].includes(tools.mode)
+  if(showAccounts && health){
+    const count=(status,total)=>status==='failed'?'Check failed':status==='unavailable'?'Unavailable':String(total)
+    rows.push(['Saved sign-ins','gh · '+count(health.ghStatus,health.ghAccountCount)+'   /   Git Credential Manager · '+count(health.gitStatus,health.gitAccountCount)])
+  }
   if(tools.cacheEnabled===false)rows.push(['Review cache','Disabled · --no-cache'])
   else if(tools.cacheLimitBytes>0){
     const format=value=>value.toLocaleString(undefined,{maximumFractionDigits:1})
@@ -860,6 +866,24 @@ function renderGitSettings(panel,tools,refreshStatus){
   }
   panel.innerHTML='<dl class="settingsFacts">'+rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')+'</dl>'
     +(tools.message?`<p class="settingsNote">${esc(tools.message)}</p>`:'')
+  if(showAccounts){
+    const help=document.createElement('div')
+    const note=text=>{
+      const p=document.createElement('p')
+      p.className='settingsNote'
+      p.textContent=text
+      help.append(p)
+    }
+    if(health?.ghStatus==='failed')note('GitHub CLI could not list saved accounts. Check gh auth status --hostname github.com in Terminal, then press Refresh.')
+    if(health?.ghUnverifiedCount)note('GitHub CLI could not verify '+health.ghUnverifiedCount+' saved sign-in(s). Check gh auth status --hostname github.com in Terminal.')
+    if(tools.mode==='token')note('An environment token is active. You can select a saved sign-in for this project.')
+    const details=document.createElement('details')
+    details.className='settingsNote'
+    details.open=!accounts.length
+    details.innerHTML='<summary>Missing a work account?</summary><p>SSH access and browser sessions do not add GitHub CLI accounts. '+(tools.gh?'':'Install GitHub CLI first. ')+'In Terminal, run <code>gh auth login --hostname github.com --web</code> and choose your work account. Then press Refresh and select it here. Signing in can change the active account in gh.</p>'
+    help.append(details)
+    panel.append(help)
+  }
   if(!tools.canSwitch || !accounts.length)return
   const current=accounts.findIndex(account=>account.mode===tools.mode && account.login===tools.account)
   panel.insertAdjacentHTML('beforeend',`<form class="settingsAccount">
@@ -1081,8 +1105,16 @@ function unityView(u){
   if(!u)return ''
   return '<div>'+btn('assemblies','Explore dependencies','layers',number(u.assemblies)+' assemblies · '+number(u.edges)+' internal references','detailsButton')+
     '<div>'+number(u.external)+' external dependencies · '+number(u.textOnly)+' files with text search only</div>'+
-    (!u.editorRefs?'<div>Git assembly graph · Missing external DLLs may cause unresolved types. Use --unity-refs for Editor metadata.</div>':'')+
+    (u.fallbackAssemblies?'<div>'+number(u.fallbackAssemblies)+' assemblies using fallback settings</div>':'')+
     (u.warnings?'<div class="warn">'+number(u.warnings)+' assembly warnings · Open dependencies for details</div>':'')+'</div>'
+}
+function unityHealthView(h){
+  if(!h)return ''
+  const source={bee:'Bee profiles',git:'Git only',editor:'Installed Editor',pack:'Reference pack'}[h.source]??'Unknown'
+  return '<div class="unityHealth"><strong>Unity '+esc(h.editorVersion??'')+' · '+source+'</strong>'+
+    '<div>'+number(h.responseFiles)+' response files · '+number(h.matchedProfiles)+' matched profiles · '+number(h.missingDlls)+' missing DLLs</div>'+
+    '<div>UnityEngine.CoreModule · '+(h.coreModule?'Available':'Missing from profile')+'</div>'+
+    (h.advice?'<div class="warn">'+esc(h.advice)+'</div>':'')+'</div>'
 }
 function statsPanel(compactView=false){
   const s=status.stats,p=s.progress,c=s.cache
@@ -1118,6 +1150,7 @@ function statsPanel(compactView=false){
     ${c.baseSha?'<div>Review based on '+esc(c.baseSha.slice(0,8))+' · '+(c.state==='reused'?'no code changes':'shared branch index')+'</div>':''}
     ${c.warning?'<div class="warn">'+esc(c.warning)+'</div>':''}
     ${s.lastIndexed?'<div>Serving '+status.sha.slice(0,7)+' · '+number(s.indexedFiles)+' files · '+new Date(s.lastIndexed).toLocaleString()+'</div>':''}
+    ${unityHealthView(s.unityHealth)}
     ${unityView(s.unity)}
     ${updateView(s.incremental)}
     <div class="flexStats"><span>${s.textOnly?'Text only':s.unityMode?'Unity · Git'+(s.unityPack?' + reference pack':s.unity?.editorRefs?' + Editor DLLs':''):'Roslyn · single assembly'} · ${s.watch?'Checks every '+s.watch+'s':'Static snapshot'}</span><span>Uptime ${duration(s.uptime)}</span></div>

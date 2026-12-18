@@ -6,7 +6,7 @@ mod projects;
 
 use backend::{command, executable, Server};
 use projects::{Project, Projects};
-use semver::Version;
+mod updates;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -127,24 +127,6 @@ fn forget_project(app: AppHandle, path: String) -> Reply<()> {
 fn open_releases() -> Reply<()> {
     open::that_detached(RELEASES)
         .map_err(|_| "Could not open GitHub Releases in the browser.".into())
-}
-
-#[tauri::command]
-async fn check_update() -> Reply<String> {
-    // Query only tags, using the same non-interactive Git access as clone.
-    blocking(||{
-        let result=command("git").args(["ls-remote","--tags","--refs","https://github.com/MaxMinsk/CodeAtlas.git","refs/tags/v*"])
-            .output().map_err(|_|"Could not run Git.")?;
-        if !result.status.success(){return Err("Could not check versions. Verify Git access to MaxMinsk/CodeAtlas or open Releases.".into());}
-        let latest=String::from_utf8_lossy(&result.stdout).lines()
-            .filter_map(|line|Version::parse(line.split_once("refs/tags/v")?.1).ok())
-            .filter(|v|v.pre.is_empty()).max();
-        Ok(match latest{
-            Some(v) if v>Version::parse(VERSION).unwrap()=>format!("New version tag v{v}. Check GitHub Releases for the installer."),
-            Some(_)=>"No newer stable version tag found.".into(),
-            None=>"No stable version tags yet.".into(),
-        })
-    }).await
 }
 
 // Each repository gets its own .NET process. The launcher never receives Git credentials.
@@ -448,7 +430,8 @@ fn main() {
         open_project,
         save_project,
         forget_project,
-        check_update,
+        updates::check_update,
+        updates::install_update,
         open_releases,
         project_switcher,
         switch_project,
@@ -459,6 +442,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_launcher(app)
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             app.manage(Projects::new(app.path().app_config_dir()?));
             app.manage(Editors::default());

@@ -129,6 +129,9 @@ dialog::backdrop{background:#101016bd}
 .advanced-fields{display:grid;gap:10px;padding:3px 10px 10px}
 .advanced-numbers,.advanced-lists{grid-template-columns:repeat(3,minmax(0,1fr))}
 .field-note{color:var(--muted);font-size:11px}
+#update-banner{margin-bottom:14px;color:#a5c6ff;border-color:#415a7c}
+#install-update{white-space:normal}
+#auto-update{accent-color:#548af7}
 .form-message{margin:0 19px 13px}
 .dialog-footer{position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:7px;padding:10px 19px;border-top:1px solid var(--stroke);background:#282933}
 @media(max-width:910px){

@@ -8,6 +8,8 @@ sealed class LocalReviewAccounts
     private readonly bool demo;
     private readonly bool offline;
     private readonly Options options;
+    private AccountCheck health=new();
+    public AccountCheck Health=>Volatile.Read(ref health);
     public IEnumerable<string> Repositories => providers.Keys;
 
     public LocalReviewAccounts(string? origin,string login,Options options)
@@ -55,6 +57,8 @@ sealed class LocalReviewAccounts
     {
         bool enabled=!demo&&!offline&&origin!=null;
         var tools=await GithubReviews.Tools(enabled,token);
+        var check=tools.Check with { Access=enabled?"anonymous":"disabled" };
+        Volatile.Write(ref health,check);
         string? account=null,message=null;
         string mode=demo?"demo":offline?"offline":"anonymous";
         if(change!=null && (!enabled||!tools.Accounts.Contains(change)))
@@ -74,14 +78,22 @@ sealed class LocalReviewAccounts
                         providers[origin!]=provider;
                     }
                     message="GitHub API connected. GitHub checks write permission when you publish.";
+                    check=check with { Access="connected" };
                 }
-                catch(ReviewException e) when(change==null){ message=e.Message; }
+                catch(ReviewException e)
+                {
+                    check=check with { Access=e.Status switch {
+                        401=>"unauthorized",403=>"denied",404=>"notFound",429=>"rateLimited",504=>"timeout",_=>"failed" } };
+                    if(change!=null)throw;
+                    message=e.Message;
+                }
+                finally { Volatile.Write(ref health,check); }
             }
             else message="Read-only. Select an account or sign in with GitHub CLI and restart CodeAtlas.";
         }
         else message=demo?"Demo comments stay in this browser tab.":offline?"GitHub access is disabled by --offline.":"No GitHub origin configured.";
         var usage=SnapshotStore.ReviewUsage(options);
-        return new {tools.Git,tools.Gh,tools.Manager,repository=origin,mode,account,tools.Accounts,
+        return new {tools.Git,tools.Gh,tools.Manager,repository=origin,mode,account,tools.Accounts,accountHealth=check,
             cacheUsedBytes=usage.Bytes,cacheEntries=usage.Entries,cacheEnabled=!options.NoCache,
             canSwitch=enabled&&tools.Accounts.Length>0,message,cacheLimitBytes=SnapshotStore.DeltaBudget};
     }

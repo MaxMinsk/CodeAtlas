@@ -124,6 +124,7 @@ const lines = value => value.split(/\r?\n/).map(item=>item.trim()).filter(Boolea
 
 function editor(meta,saved=null){
   const project={...defaults(meta),...saved,path:meta.path,name:meta.name,github:meta.github??null}
+  project.unityRefs??=meta.unityRefs
   const branches=[...new Set([project.branch,...(meta.branches??[]),'HEAD'])]
   const seconds=(name,label,value,help)=>`<label class="field"><span>${label}</span><input type="number" name="${name}" value="${escape(value)}" min="0" max="86400" step="1" required><small>${help}</small></label>`
   const toggle=(name,label,help)=>`<label class="toggle"><input type="checkbox" name="${name}" ${checked(project[name])}><span><strong>${label}</strong><small>${help}</small></span></label>`
@@ -146,10 +147,11 @@ function editor(meta,saved=null){
           ${toggle('textOnly','Text-only indexing','Skip symbol and reference analysis.')}
         </div>
         <div class="path-field" data-unity-refs hidden>
-          <label class="field"><span>Unity references folder <small>Optional</small></span><input name="unityRefs" readonly value="${escape(project.unityRefs??'')}" placeholder="No folder selected"></label>
+          <label class="field"><span>Unity references folder</span><input name="unityRefs" readonly value="${escape(project.unityRefs??'')}" placeholder="Automatic detection"></label>
           <button type="button" class="secondary" data-pick-refs>Choose folder</button>
           <button type="button" class="icon-button" data-clear-refs title="Clear references folder" aria-label="Clear references folder">${icon('x')}</button>
         </div>
+        <p class="field-note" data-refs-note hidden></p>
       </div>
       <details class="advanced">
         <summary>Git and indexing options</summary>
@@ -179,6 +181,11 @@ function editor(meta,saved=null){
   const feedback=form.querySelector('.form-message')
   function sync(){
     form.querySelector('[data-unity-refs]').hidden=!fields.unity.checked
+    const note=form.querySelector('[data-refs-note]')
+    note.hidden=!fields.unity.checked
+    note.textContent=fields.unityRefs.value
+      ?'Select the project root containing Assets and Library/Bee, a reference pack or the installed Editor version folder.'
+      :'Automatic mode checks local Bee data and the matching Unity Hub Editor. Missing DLLs can cause many Roslyn errors. Check Backend statistics after opening.'
     fields.gitAuth.disabled=fields.offline.checked||!project.github
     fields.watchPrs.disabled=fields.offline.checked||fields.noCache.checked||!project.github
     fields.autoFetch.disabled=fields.offline.checked||!project.github
@@ -188,7 +195,7 @@ function editor(meta,saved=null){
   fields.offline.addEventListener('change',sync)
   fields.noCache.addEventListener('change',sync)
   sync()
-  form.querySelector('[data-clear-refs]').addEventListener('click',()=>{fields.unityRefs.value=''})
+  form.querySelector('[data-clear-refs]').addEventListener('click',()=>{fields.unityRefs.value='';sync()})
   form.querySelector('[data-pick-refs]').addEventListener('click',async()=>{
     modalBusy(form,true)
     message(feedback)
@@ -348,15 +355,38 @@ projectList.addEventListener('click',event=>{
   },'Opening '+project.name+'…')
 })
 
-$('#check-update').addEventListener('click',async event=>{
+const install=$('#install-update'),banner=$('#update-banner'),automatic=$('#auto-update')
+automatic.checked=localStorage.getItem('autoUpdate')!=='off'
+automatic.addEventListener('change',()=>localStorage.setItem('autoUpdate',automatic.checked?'on':'off'))
+banner.addEventListener('click',()=>{$('[data-view="settings"]').click();$('#updates-title').scrollIntoView()})
+async function checkUpdate(){
   if(updating)return
   updating=true
-  const button=event.currentTarget
+  const button=$('#check-update')
   button.disabled=true
+  install.hidden=banner.hidden=true
   message(updateMessage,'Checking for updates…')
-  try{message(updateMessage,await invoke('check_update'))}
+  try{
+    const latest=await invoke('check_update')
+    if(!latest.available)return message(updateMessage,'You have the latest available version.')
+    banner.textContent='CodeAtlas '+latest.version+' is available · View update'
+    banner.hidden=false
+    install.dataset.version=latest.version
+    install.hidden=!latest.signed
+    install.textContent='Update to '+latest.version+' and restart'
+    message(updateMessage,latest.signed?'Close project windows first. CodeAtlas will verify the signed package before installation.':'A new release is available without a signed update for this platform. See Releases and downloads.')
+  }
   catch(error){message(updateMessage,failure(error),'error')}
   finally{button.disabled=false;updating=false}
+}
+$('#check-update').addEventListener('click',()=>checkUpdate())
+install.addEventListener('click',async()=>{
+  if(updating||!install.dataset.version)return
+  updating=install.disabled=$('#check-update').disabled=true
+  message(updateMessage,'Downloading and verifying the update…')
+  try{await invoke('install_update',{version:install.dataset.version})}
+  catch(error){message(updateMessage,failure(error),'error')}
+  finally{updating=install.disabled=$('#check-update').disabled=false}
 })
 $('#releases').addEventListener('click',async()=>{
   try{await invoke('open_releases')}
@@ -385,6 +415,7 @@ async function start(){
     state=await invoke('environment')
     state.projects??=[]
     tools()
+    if(automatic.checked)void checkUpdate()
   }catch(error){
     message(projectMessage,failure(error),'error')
     $('#git-version').textContent='Unavailable'

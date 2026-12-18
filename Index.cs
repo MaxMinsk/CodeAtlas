@@ -37,6 +37,7 @@ sealed partial class CodeIndex(string sha)
     public long References { get; private set; }
     private List<SourceFile> files { get; init; } = [];
     private Dictionary<string,ErrorGroup[]> assemblyErrors { get; init; } = [];
+    public int AssembliesWithErrors => assemblyErrors.Count;
     // An interface implementation can be inherited from a method in a different assembly.
     private Dictionary<(int Symbol,int Edge),string> implementationOrigins { get; init; } = [];
     // Trigram postings point to files, not individual lines. Recheck candidates for exact matches.

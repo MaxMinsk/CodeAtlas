@@ -101,6 +101,10 @@ fn archive<W: Write + Seek>(
     backend: Option<&Value>,
 ) -> std::io::Result<()> {
     let mut zip = ZipWriter::new(output);
+    if let Some(summary) = backend.and_then(|b| b["summary"].as_str()) {
+        zip.start_file("summary.txt", SimpleFileOptions::default())?;
+        zip.write_all(summary.as_bytes())?;
+    }
     for (name, data) in [
         ("desktop.json", Some(desktop)),
         ("diagnostics.json", backend),
@@ -246,6 +250,7 @@ mod tests {
         let mut file = Cursor::new(Vec::new());
         archive(&mut file, &json!({"version":VERSION}), Some(&report)).unwrap();
         let mut zip = zip::ZipArchive::new(file).unwrap();
+        assert!(zip.by_name("summary.txt").is_ok());
         let data: Value =
             serde_json::from_reader(zip.by_name("diagnostics.json").unwrap()).unwrap();
         assert_eq!(data["index"]["files"], 1);

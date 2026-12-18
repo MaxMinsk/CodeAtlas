@@ -25,20 +25,23 @@ sealed class UnityGraph
     private readonly UnityReferences? profile;
     private readonly List<Unit> compilationOrder = [];
     private int textOnly;
+    private int fallbackAssemblies,assembliesWithoutCore;
     public bool HasCycles { get; private set; }
-    public string? ProfileKey => profile is null ? null : "implicit-packages-v2:"+profile.Key;
+    public string? ProfileKey => profile is null ? null : "implicit-packages-v3:"+profile.Key;
+    public UnityHealth Health { get; private set; }
     public void ExportReferences(string path) =>
         (profile ?? throw new InvalidOperationException("Exporting Unity references requires --unity-refs.")).Export(path);
     private static string Folder(string path) => path[..(path.LastIndexOf('/')+1)];
     private const string Runtime = "Assembly-CSharp", Editor = "Assembly-CSharp-Editor";
     private const string VersionFile = "ProjectSettings/ProjectVersion.txt";
 
-    public UnityGraph(GitSource git, string sha, Options options)
+    public UnityGraph(GitSource git, string sha, Options options, Action<UnityHealth>? report=null)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web) { AllowTrailingCommas = true, ReadCommentHandling = JsonCommentHandling.Skip };
         var ids = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         var definitions = new Dictionary<string,Definition>();
         var redirects = new Dictionary<string,string>();
+        var projects = new Dictionary<string,string?>();
         bool Select(string p) => p.EndsWith(".asmdef",StringComparison.OrdinalIgnoreCase)
             || p.EndsWith(".asmref",StringComparison.OrdinalIgnoreCase)
             || p.EndsWith(".asmdef.meta",StringComparison.OrdinalIgnoreCase)
@@ -48,8 +51,13 @@ sealed class UnityGraph
             if (code == null) throw new InvalidDataException($"Cannot read Unity configuration in {path}");
             try
             {
-                if (path.EndsWith(VersionFile,StringComparison.Ordinal))
+                if (path==VersionFile || path.EndsWith("/"+VersionFile,StringComparison.Ordinal))
+                {
                     assets.Add(path[..^VersionFile.Length]+"Assets/");
+                    var folder=path[..^VersionFile.Length];
+                    if (!Path.IsPathRooted(folder) && !folder.Contains('\\') && !folder.Split('/').Contains(".."))
+                        projects[folder.Length==0?git.Root:Path.Combine(git.Root,folder)]=UnityHealth.Version(code);
+                }
                 else if (path.EndsWith(".meta",StringComparison.OrdinalIgnoreCase))
                 {
                     var guid = code.Split('\n').FirstOrDefault(l=>l.StartsWith("guid:",StringComparison.Ordinal))?[5..].Trim();
@@ -108,8 +116,51 @@ sealed class UnityGraph
         editor.Dependencies.Add(Runtime);
         units.Add(Runtime,runtime);
         units.Add(Editor,editor);
-        if (options.UnityRefs != null)
-            profile = new UnityReferences(options.UnityRefs,units.Keys,warnings);
+        if (projects.Count==0) projects[git.Root]=null;
+        UnityReferences? selected=null;
+        Health=UnityHealth.Probe(projects,options.UnityRefs);
+        report?.Invoke(Health);
+        // Only use an exact Hub version automatically. Do not infer an arbitrary
+        // DLL path from the checkout or pick the newest installed Editor.
+        var folderPath=options.UnityRefs;
+        if (options.Desktop && folderPath==null && projects.Count==1 && Health.EditorDags>0)
+        {
+            var candidate=projects.Keys.Single();
+            // Ignore tracked build artifacts when rechecking a saved project.
+            var relative=Path.GetRelativePath(git.Root,candidate).Replace('\\','/');
+            var prefix=relative=="." ? "" : relative+"/";
+            if (!File.Exists(Path.Combine(candidate,"unity-references.json")) &&
+                git.Run("--literal-pathspecs","ls-tree","-z",sha,"--",prefix+"Library/Bee").Length==0)
+                folderPath=candidate;
+        }
+        if (folderPath!=null) Load(folderPath,options.UnityRefs!=null);
+        if (options.Desktop && options.UnityRefs==null && selected==null && UnityHealth.Installed(Health.EditorVersion) is {} installed)
+            Load(installed,false);
+
+        void Load(string path,bool required)
+        {
+            try
+            {
+                selected = new UnityReferences(path,units.Keys,warnings,(files,editor,rows,dags,missing)=>{
+                    Health=Health with {MatchingResponseFiles=files,WithEditorDefine=editor,ReferenceRows=rows,
+                        AttemptedDags=dags,MissingDlls=missing};
+                    report?.Invoke(Health);
+                });
+                Health=selected.Describe(Health);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+                or BadImageFormatException or ArgumentException)
+            {
+                var failure=error is UnauthorizedAccessException or IOException ? "unreadable" :
+                    File.Exists(Path.Combine(path,"unity-references.json")) ? "invalidPack" :
+                    Health.EditorDags==0 ? "noEditorDag" : "noMatchingProfiles";
+                Health=Health with { Failure=failure };
+                report?.Invoke(Health);
+                if (required) throw;
+            }
+            report?.Invoke(Health);
+        }
+        profile=selected;
         foreach (var u in units.Values)
         {
             IEnumerable<string> defines = profile?.Defines(u.Name) ?? ["UNITY_EDITOR","UNITY_INCLUDE_TESTS"];
@@ -138,8 +189,12 @@ sealed class UnityGraph
         OrderCompilations();
         foreach (var unit in Active)
         {
-            if (profile != null && !profile.Has(unit.Name))
+            if (profile?.HasCore(unit.Name)!=true) assembliesWithoutCore++;
+            if (profile is { IsEditor:false } && !profile.Has(unit.Name))
+            {
+                fallbackAssemblies++;
                 warnings.Add($"{unit.Name} uses fallback Editor settings.");
+            }
             foreach (var dep in unit.Dependencies)
                 if (units[dep].Files==0 && dep != Runtime)
                     warnings.Add($"{unit.Name} → {dep} (no indexed sources)");
@@ -219,7 +274,7 @@ sealed class UnityGraph
     public object Summary => new {
         assemblies=Active.Count(), edges=Active.Sum(u=>u.Dependencies.Count(n=>units[n].Files>0)),
         external=Active.SelectMany(u=>u.External).Distinct().Count(), textOnly,
-        editorRefs=profile!=null, warnings=warnings.Count
+        editorRefs=profile!=null, warnings=warnings.Count,fallbackAssemblies,assembliesWithoutCore
     };
     public object Details => new {
         warnings,
@@ -246,6 +301,7 @@ sealed class UnityGraph
         {
             if (required != null && !required.Contains(unit.Name)) continue;
             var paths = profile?.Libraries(unit.Name,unit.External) ?? standard;
+            if (profile?.IsEditor==true) paths=standard.Concat(paths);
             var refs = paths.Concat(options.Libraries).Distinct().Select(Load).ToList();
             foreach (string dep in unit.Dependencies)
             {

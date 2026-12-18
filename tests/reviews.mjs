@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync, spawn} from 'node:child_process'
 import {once} from 'node:events'
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
 import {delimiter, join} from 'node:path'
@@ -63,6 +63,9 @@ function prepareFixture(){
   execFileSync('dotnet',['build','gh.csproj','-o',bin,'--configfile','NuGet.Config','--verbosity','quiet'],
     {cwd:temp,env,stdio:'pipe'})
   assert(existsSync(join(bin,process.platform==='win32'?'gh.exe':'gh')),'The fake gh executable is required.')
+  const suffix=process.platform==='win32'?'.exe':''
+  copyFileSync(join(bin,'gh'+suffix),join(bin,'git-credential-manager'+suffix))
+  env.GIT_EXEC_PATH=bin
 }
 
 const fakeGh=String.raw`
@@ -70,11 +73,14 @@ using System.Text.Json;
 
 void Log(string row) => File.AppendAllText(Environment.GetEnvironmentVariable("REVIEW_FIXTURE_LOG")!, row + "\n");
 if(args.SequenceEqual(new[]{"--version"})){Console.WriteLine("gh version test");return 0;}
+if(args.SequenceEqual(new[]{"github","list","--no-ui"})){Console.WriteLine("managed_org");return 0;}
 if(args.Contains("--json") && args.Contains("hosts")){
-    Console.WriteLine("octocat\nreviewer");
+    if(Environment.GetEnvironmentVariable("GH_TOKEN")!=null || Environment.GetEnvironmentVariable("GITHUB_TOKEN")!=null) return 1;
+    if(!args.Last().Contains("[.login,.state]"))return 1;
+    Console.WriteLine("octocat\tsuccess\nreviewer\tsuccess\nmanaged_org\tsuccess\nMANAGED_ORG\tsuccess\nexpired\terror\ninvalid/login\tsuccess");
     return 0;
 }
-if (args.SequenceEqual(new[] {"auth", "status", "--hostname", "github.com"}))
+if (args.SequenceEqual(new[] {"auth", "status", "--hostname", "github.com", "--active"}))
 {
     Log("auth");
     return 0;
@@ -232,6 +238,7 @@ try{
       assert.deepEqual(page.list.authors,['octocat'])
     }
     assert.deepEqual((await request('pulls',{author:'nobody'})).list.items,[])
+    assert.deepEqual((await request('pulls',{author:'managed_org'})).list.items,[])
     assert.equal((await request('pulls',{q:'#7'})).list.items[0].number,7)
     assert.equal((await request('pulls',{q:'#7',state:'merged'})).list.items.length,0)
     assert.match(readCalls(),/is:open author:octocat in:title,body "Update Game"/)
@@ -258,10 +265,18 @@ try{
     assert.equal(tools.cacheEnabled,false)
     assert.equal(tools.cacheUsedBytes,null)
     assert.equal(tools.gh,'gh version test')
-    assert.deepEqual(tools.accounts.filter(a=>a.mode==='gh').map(a=>a.login),['octocat','reviewer'])
+    assert.deepEqual(tools.accounts.filter(a=>a.mode==='gh').map(a=>a.login),['octocat','reviewer','managed_org'])
+    assert.deepEqual(tools.accounts.filter(a=>a.mode==='git').map(a=>a.login),['managed_org'])
+    assert.equal(tools.accountHealth.access,'connected')
+    assert.equal(tools.accountHealth.ghAccountCount,3)
+    assert.equal(tools.accountHealth.ghStatus,'partial')
+    assert.equal(tools.accountHealth.gitAccountCount,1)
+    assert.equal(tools.accountHealth.ghUnverifiedCount,2)
+    assert.doesNotMatch(JSON.stringify(tools.accountHealth),/octocat|managed_org|reviewer|invalid|expired/)
     await request('tools/account',{},403,post({origin:address},{mode:'gh',login:'reviewer'}))
     await request('tools/account',{},400,post(headers,{mode:'gh',login:'unknown'}))
     await request('tools/account',{},401,post(headers,{mode:'gh',login:'reviewer'}))
+    await request('tools/account',{},401,post(headers,{mode:'gh',login:'managed_org'}))
     const beforeGuard=readCalls()
     assert.match((await publish(409,headers,{accountId:'previous'})).error,/account changed/)
     await publish(403,{...headers,origin:'https://untrusted.example'})
@@ -295,6 +310,19 @@ try{
       'GET repos/Fixture/Game/pulls/7','POST repos/Fixture/Game/pulls/7/comments/11/replies'
     ])
   })
+  // Explicit account discovery is independent of any environment-based default.
+  // An invalid test value prevents an HTTP request from the default provider.
+  env.GH_TOKEN='invalid fixture'
+  env.GITHUB_TOKEN='invalid fixture'
+  await withServer([],async ({request})=>{
+    const tools=await request('tools')
+    assert.equal(tools.mode,'token')
+    assert.equal(tools.accountHealth.environmentOverride,true)
+    assert.equal(tools.accountHealth.ghAccountCount,3)
+    assert.equal(tools.accountHealth.access,'unauthorized')
+  })
+  delete env.GH_TOKEN
+  delete env.GITHUB_TOKEN
   const beforeOffline=readCalls()
   await withServer(['--offline'],async ({request,address,session})=>{
     const config=await request('reviews')

@@ -93,7 +93,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   methods.onchange = () => { if (methods.value) visitMember(members[Number(methods.value)]) }
   state.setAttribute('role','status')
   tools.append(previous,count,next,methods,state)
-  panel.insertBefore(tools,scroller)
+  panel.querySelector('.rd-scroll').before(tools)
   let data, gaps=[], members=[], visible=groups, current=-1
   const filters = new Set(), exceptions = new Set()
   const lookup = new Map()
@@ -367,7 +367,8 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
 
   function decorate() {
     if (!data) return
-    const anchor = scroller.scrollTop > 0 && groups.find(g=>container(g.rows[0]).getBoundingClientRect().bottom>scroller.getBoundingClientRect().top)
+    const anchor = scroller.scrollTop > 0 && panel.getBoundingClientRect().top<=scroller.getBoundingClientRect().top &&
+      groups.find(g=>container(g.rows[0]).getBoundingClientRect().bottom>scroller.getBoundingClientRect().top)
     const top = anchor && container(anchor.rows[0]).getBoundingClientRect().top
     for (const gap of gaps) {
       gap.node=el('div','sd-gap')

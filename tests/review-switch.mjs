@@ -33,6 +33,7 @@ try{
  for(const mode of (baseline?['old','new']:['new'])){
  page=await browser.newPage({viewport:{width:1160,height:768}})
  await page.addInitScript(()=>{
+   localStorage.setItem('atlas.reviewFlow','single')
    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
  })
  page.setDefaultTimeout(5000)
@@ -177,6 +178,7 @@ try{
  const action=name=>page.locator('[data-rv="'+name+'"]')
  const diff=path=>page.locator('.rd-header',{hasText:path}).waitFor()
  const scroll=page.locator('.rd-scroll')
+ await action('queue').click()
  await action('requested').click()
  await diff('Foo2.txt')
  assert.equal(await page.locator('.rv-row').count(),1)
@@ -218,6 +220,7 @@ try{
  page=await browser.newPage({viewport:{width:1280,height:800}})
  page.setDefaultTimeout(9000)
  await page.addInitScript(()=>{
+   localStorage.setItem('atlas.reviewFlow','single')
    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
  })
  page.on('pageerror',error=>errors.push(error))

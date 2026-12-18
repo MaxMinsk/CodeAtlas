@@ -297,7 +297,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
 
 let nextHintId = 0
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, locations, githubLink, comparison, commentHint, viewMode, folds }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, locations, githubLink, comparison, commentHint, viewMode, folds, viewport }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -318,6 +318,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     toolbar.append(stats)
   }
   const scroller = element('div', 'rd-scroll')
+  const vertical=viewport||scroller
   scroller.tabIndex = 0
   scroller.setAttribute('role', 'region')
   scroller.setAttribute('aria-label', 'Unified diff')
@@ -972,7 +973,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   updateComments(comments)
   applyLayout()
   if (comparison && hasLines && !file.truncated && !file.binary) {
-    smart = smartDiff({panel,scroller,lines,rows,hunks,comparison,select,revealRow,buildContext,contextChanged,previewCode,
+    smart = smartDiff({panel,scroller:vertical,lines,rows,hunks,comparison,select,revealRow,buildContext,contextChanged,previewCode,
       isSplit:()=>isSplit,syncTabStop:()=>syncTabStop?.()})
   }
   function applyLayout() {
@@ -1002,25 +1003,29 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     applyLayout()
     viewMode?.save()
     if (selected) select(selected.row, selected.side)
-    if (anchor) scroller.scrollTop += displayRow(anchor.row, anchor.side).getBoundingClientRect().top - top
+    if (anchor) vertical.scrollTop += displayRow(anchor.row, anchor.side).getBoundingClientRect().top - top
     scroller.scrollLeft = 0
   })
-  const side = normalizeSide(focusSide)
-  const focused = byLine.get(side + ':' + Number(focusLine))
-  if (focused) {
+  function goToLine(line, requestedSide) {
+    const side = normalizeSide(requestedSide)
+    const focused = byLine.get(side + ':' + Number(line))
+    if (!focused) return
     revealRow(focused)
     select(focused, side)
     requestAnimationFrame(() => {
-      if (root.firstChild === panel && !composer) {
-        scroller.scrollTop += displayRow(focused, side).getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3
+      if (root.firstChild === panel && panel.isConnected && !composer) {
+        const y=displayRow(focused,side).getBoundingClientRect().top-vertical.getBoundingClientRect().top
+        const start=viewport?root.getBoundingClientRect().top-vertical.getBoundingClientRect().top:0
+        vertical.scrollTop+=Math.max(start,y-vertical.clientHeight/3)
       }
     })
   }
+  if(focusLine)goToLine(focusLine,focusSide)
   addHeaderComment?.addEventListener('click', () => {
     const row = selected?.row || byLine.get('RIGHT:' + firstNewLine) || rows.find(row => row.left > 0)
     if (row) startComposer(row, addHeaderComment, null, null, selected?.side)
   })
-  const restored = draftStore?.load(focusDraft || (focusLine ? { line: focusLine, side } : null))
+  const restored = (!viewport || focusDraft) && draftStore?.load(focusDraft || (focusLine ? { line: focusLine, side:normalizeSide(focusSide) } : null))
   if (restored?.target.commentId && typeof onReply === 'function') {
     const target = restored.target
     const thread = replyThreads.get(target.commentId)
@@ -1036,6 +1041,11 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       enhanceContext=enhance
       for (const node of lines.querySelectorAll('.sd-extra,.sd-preview-code')) enhance(rowData.get(node))
     })
-  return { updateComments, revealComment, step:smart?.step,
+  return { updateComments, revealComment, step:smart?.step, focusLine:goToLine,
+    syncLayout(state){
+      Object.assign(layout,state)
+      if(isSplit!==state.split){isSplit=state.split;applyLayout()}
+      else setWrap(isSplit?state.splitWrap:state.wrap)
+    },
     folds: () => ({ file: scroller.inert, hunks: hunks.filter(h => h.body?.hidden).map(h => h.index) }) }
 }

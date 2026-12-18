@@ -48,6 +48,7 @@ ASP.NET Core отдаёт файлы и результаты запросов. R
 - `dotnet build Sample/Starfall.slnx` собирает тестовое решение.
 - `dotnet build -c Release` и затем `node tests/cache.mjs` проверяют кэш, восстановление, прогресс и диагностику на временном клоне.
 - `node tests/diff-pairing.mjs` проверяет выравнивание строк и подсветку. `node tests/semantic-comparer.mjs` проверяет разбор C# и переносы методов. Браузерные тесты `node tests/smart-diff.mjs` и `node tests/diff-folding.mjs` проверяют контекст, кэш, фильтры и комментарии. Настройка Playwright описана в `tests/review-switch.mjs`.
+- `node tests/review-stream.mjs` проверяет прокрутку PR из 120 файлов, компактную очередь, синхронизацию с деревом и списком, фильтры, черновики и переключение режимов.
 - `node tests/unity.mjs` проверяет сборки, GUID, циклы, кэш и переносимый пакет без установленной Unity. `node tests/incremental.mjs` сравнивает обновления по сборкам с полным анализом. `node tests/preview.mjs` проверяет доступ к файлам во время индексации.
 - Для замера на множестве коротких файлов выполните `./atlas "$(node tests/unity-scale.mjs 42123)" --unity --benchmark`. Генератор создаёт временный Git-репозиторий без распаковки файлов.
 - `node tests/branches.mjs` проверяет выбор ветки и случай, когда ссылка сдвинулась. `node tests/revision-pool.mjs` проверяет параллельное чтение, вытеснение и смену базы. `node --test tests/drafts.mjs tests/review-navigation.mjs` проверяет изоляцию черновиков и навигации между версиями.

@@ -1,4 +1,5 @@
 import {renderDiff} from './diff.js'
+import {reviewStream} from './review-stream.js'
 import {githubDiffLinks} from './line-menu.js'
 import {renderCommentBody,commentPreview} from './comment-markdown.js'
 import {createDiffPreferences} from './diff-preferences.js'
@@ -130,9 +131,13 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   let hierarchy,flatOrder=[],fileOrder=[]
   const treeMode=()=>!!hierarchy&&layout.mode==='tree'
   const positions=reviewPositions()
+  let stream,continuous=true
+  try{continuous=localStorage.getItem('atlas.reviewFlow')!=='single'}catch{}
+  const multi=()=>selected?.number&&details?.files.length>1
   const positionKey=()=>JSON.stringify([getStatus().stats.repositoryKey,selected.source,rowKey(selected),
     details.reviewer||selected.accountId,details.headSha||details.sha,details.pullHead])
   function savePosition(){
+    if(stream)return stream.save()
     if(!details||!diffView)return
     positions.save(positionKey(),details.files[focused]?.path,find('.rd-scroll'),diffView.folds?.())
   }
@@ -141,6 +146,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   let listRead,detailRead,fileRead,opening,checking,stale,latestMonitor
   function leaveFile(){
     savePosition()
+    stream?.dispose()
+    stream=null
     if(opening&&find('.rv-notice'))find('.rv-notice').hidden=true
     fileRead?.abort()
     fileRead=new AbortController()
@@ -211,10 +218,11 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   function proceed(){
     if(!dirty())return true
-    find('.rd-input')?.focus()
+    const input=find('[data-dirty=true] .rd-input')
+    input?.focus()
     const notice=find('.rv-notice')
     notice.hidden=false
-    notice.textContent=find('.rd-input')?.disabled?'Wait for the comment to finish saving.':
+    notice.textContent=input?.disabled?'Wait for the comment to finish saving.':
       'Choose Keep draft to leave without posting, or Discard draft to delete your text.'
     notice.dataset.draftMessage=notice.textContent
     return false
@@ -338,7 +346,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       '</div>'+control('refresh','<span>Refresh</span>','refresh-cw')+
       '<button data-rv="close" title="Close (Esc)" aria-label="Close review">'+icon('x')+'</button></div>'+
       '<div class="rv-notice" role="alert" hidden></div><div class="rv-layout">'+
-      '<div class="rv-side"><div class="rv-filters"></div><div class="rv-list" aria-label="Review queue"></div>'+
+      '<div class="rv-side">'+(view==='pulls'?'<button type="button" data-rv="queue" class="rv-queue-toggle" aria-expanded="true" aria-controls="review-queue">'+icon('panel-left')+'<span>Pull requests</span>'+icon('chevron-right','small')+'</button>':'')+
+      '<div class="rv-filters"></div><div class="rv-list" id="review-queue" aria-label="Review queue"></div>'+
       '<div class="rv-footer"></div></div><div class="rv-work"></div></div>'
     find('[data-rv="'+view+'"]').classList.add('rv-active')
     if(obsolete)outdated()
@@ -402,9 +411,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const top=current.scrollTop
     current.innerHTML=rows.map((row,i)=>{
       const title=row.number?row.title:row.message
-      const line=row.number?chip(row)+'<span>#'+row.number+'</span>'+(!repo?'<span class="clip">'+esc(row.repo)+'</span>':''):
+      const line=row.number?chip(row)+'<span class="rv-queue-number">#'+row.number+'</span>'+(!repo?'<span class="clip">'+esc(row.repo)+'</span>':''):
         icon('git-commit-horizontal')+'<code>'+esc(row.sha)+'</code>'
-      return '<button class="rv-row '+(selectedRow(row)?'rv-current':'')+'" data-row="'+i+'" title="'+esc(title)+'">'+
+      const hint=row.number?'#'+row.number+' '+title+' · '+(row.author||'Unknown')+' · '+row.repo:title
+      return '<button class="rv-row '+(selectedRow(row)?'rv-current':'')+'" data-row="'+i+'" title="'+esc(hint)+'" aria-label="'+esc(hint)+'">'+
         '<div>'+line+'<time>'+date(row.date)+'</time></div><strong>'+esc(title||'(no subject)')+'</strong>'+
         '<small><span class="clip">'+avatar(row.author,row.avatarId)+esc(row.author||'Unknown author')+'</span>'+
         '<span class="rv-index" hidden></span></small></button>'
@@ -413,6 +423,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     updateBadges()
   }
   function clearDetail(message='Select a review to see its changes.'){
+    compactQueue(false)
     leaveDetail()
     selected=details=null;focused=-1
     diffView=null
@@ -512,6 +523,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         if(choice)initial.prCommit=saved.prCommit
       }
       if(initial?.preferred)preferred=initial.preferred
+      if(choice?.number)compactQueue(true)
       if(choice||(!mobile()&&rows.length))await choose(choice||rows[0],initial?.anchor,null,initial?.prCommit)
     }catch(error){
       if(serial===generation&&!quiet)queue.innerHTML=note(error.message)+control('refresh','Retry')
@@ -593,6 +605,9 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         (p&&row.source!=='demo'&&!data.canComment?'<small class="rv-warn">Read-only · '+esc(readOnlyReason(row,data))+'</small>':'')+
         '</div></div><div class="rv-filesbar">'+control('toggle-files',files.length>1?'<span class="rv-counter"></span>':files.length?'Files':'0 files','list-tree')+
         (files.length>1?control('prev','','arrow-up')+control('next','','arrow-down'):'')+
+        (multi()?'<div class="rv-flow" role="group" aria-label="Diff display">'+
+          '<button type="button" data-flow="all" title="Scroll through all files" aria-label="All files">'+icon('files','small')+'<span>All files</span></button>'+
+          '<button type="button" data-flow="single" title="Review one file at a time" aria-label="One file">'+icon('panel-right','small')+'<span>One file</span></button></div>':'')+
         '<span class="rv-green">+'+sum('additions')+'</span><span class="rv-red">−'+sum('deletions')+'</span>'+
         (p?'<button type="button" data-rv="drafts" hidden></button>':'')+
         '<div class="spacer"></div>'+(p&&files.length>1?'<span class="rv-progress" role="status"></span>'+control('unread','Next unread'):'')+
@@ -629,11 +644,13 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         find('[data-rv="next"]').title='Next file (J)'
       }
       renderFiles()
+      syncFlow()
       let chosen=files.findIndex(f=>f.path===(preferred||path)||f.previousPath&&(f.previousPath===(preferred||path)))
       if(chosen<0&&draftScope&&!preferred){
         const recent=reviewDrafts(draftScope).find(d=>d.head===data.headSha)
         if(recent)chosen=files.findIndex(f=>f.path===recent.path)
       }
+      if(chosen<0&&multi()&&continuous)chosen=fileOrder[0]
       if(chosen<0)chosen=fileOrder.find(i=>files[i].path.endsWith('.cs')&&!viewed.has(files[i].path))??-1
       if(chosen<0)chosen=fileOrder.find(i=>!viewed.has(files[i].path))??fileOrder[0]??-1
       const matching=files[chosen]?.path===preferred&&(!requested?.head||requested.head===(data.headSha||data.sha))
@@ -643,7 +660,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         notice.textContent='The linked diff has changed. Showing the current revision without a line selection.'
       }
       preferred=''
-      if(files.length)await showFile(Math.max(0,chosen),matching?requested:null)
+      if(files.length)await showFile(Math.max(0,chosen),matching?requested:null,null,{restore:true})
       else{
         find('.rv-diff').innerHTML=note(data.truncated?description||'Files unavailable.':'No files changed.')
         setLink()
@@ -657,6 +674,15 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   function listHighlight(){
     for(const b of many('[data-row]'))b.classList.toggle('rv-current',!!selectedRow(rows[b.dataset.row]))
+    find('.rv-row.rv-current')?.scrollIntoView({block:'nearest'})
+  }
+  function compactQueue(value){
+    const button=find('[data-rv="queue"]')
+    if(!button)return
+    find('.rv-layout').classList.toggle('rv-rail',value)
+    button.setAttribute('aria-expanded',!value)
+    button.title=value?'Expand pull request list':'Collapse pull request list'
+    button.setAttribute('aria-label',button.title)
     find('.rv-row.rv-current')?.scrollIntoView({block:'nearest'})
   }
   function commentRow(c,i){
@@ -728,6 +754,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     folderControl()
     const clear=find('[data-rv="clear-notes"]')
     if(clear)clear.hidden=!details.comments.length
+    syncStream()
     markFile()
   }
   function folderControl(){
@@ -832,7 +859,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         }
         dialog.close()
         markDrafts()
-        if(draft.head===draftScope.head&&draft.path===details.files[focused]?.path)void showFile(focused,anchor)
+        if(draft.head===draftScope.head&&draft.path===details.files[focused]?.path)void showFile(focused,anchor,null,{reload:true})
       }else{
         dialog.close()
         const index=details.files.findIndex(f=>f.path===draft.path)
@@ -847,13 +874,18 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     find('.rv-work').append(dialog)
     dialog.showModal()
   }
-  function markFile(){
-    markDrafts()
+  function markFile(moving=false){
+    if(!moving)markDrafts()
     find('.rv-filelist .sd-tree')?.remove()
     const currentFile=find('[data-rvfile="'+focused+'"]')
     if(diffView?.tree && currentFile)currentFile.parentElement.after(diffView.tree)
-    for(const el of many('[data-rvfile]')){
-      el.classList.toggle('rv-current',+el.dataset.rvfile===focused)
+    const buttons=moving?many('[data-rvfile].rv-current,[data-rvfile="'+focused+'"]'):many('[data-rvfile]')
+    for(const el of buttons){
+      const active=+el.dataset.rvfile===focused
+      el.classList.toggle('rv-current',active)
+      if(active)el.setAttribute('aria-current','true')
+      else el.removeAttribute('aria-current')
+      if(moving)continue
       const read=viewed.has(details.files[+el.dataset.rvfile].path)
       el.classList.toggle('rv-read',read)
       const check=el.nextElementSibling
@@ -908,25 +940,80 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     if(!compact&&body)body.open=true
     summary.scrollTop=0
   }
-  async function showFile(i,position,focusDraft){
-    if(!details?.files[i]||!proceed())return
+  function syncFlow(){
+    for(const b of many('[data-flow]'))b.setAttribute('aria-pressed',String((b.dataset.flow==='all')===continuous))
+  }
+  function syncStream(){
+    if(!stream)return
+    const drafts=new Set(many('[data-slot][data-dirty=true]').map(node=>+node.dataset.slot))
+    stream.sync(fileOrder.filter(i=>{
+      const path=details.files[i].path
+      return (!hideViewed||!viewed.has(path))&&(!fileQuery||path.toLowerCase().includes(fileQuery)) ||
+        drafts.has(i)
+    }))
+  }
+  function useFile(i,view){
+    if(i===focused&&view===diffView)return
+    if(i!==focused)anchor=null
+    focused=i
+    diffView=view
+    markFile(true)
+    setLink()
+    revealFile()
+  }
+  async function showFile(i,position,focusDraft,{restore=false,reload=false}={}){
+    if(!details?.files[i])return
+    // A scroll jump keeps the current composer mounted. A replacement must
+    // still pass the usual unsaved-draft check.
+    if((!stream||reload||focusDraft)&&!proceed())return
+    if(hideViewed&&viewed.has(details.files[i].path)){
+      hideViewed=false
+      const b=find('[data-rv="hide-viewed"]')
+      b.setAttribute('aria-pressed','false')
+      b.textContent='Hide viewed'
+      renderFiles()
+    }
     if(fileQuery&&!details.files[i].path.toLowerCase().includes(fileQuery)){
       find('#rv-findfile').value=fileQuery=''
       renderFiles()
     }
-    leaveFile()
-    const signal=fileRead.signal
-    const seq=++fileId
-    const row=selected, data=details
-    const dest=find('.rv-diff')
-    diffView=null
-    anchor=null
-    focused=i;markFile();setLink()
-    revealFile()
     if(filesOverlay.matches){
       find('.rv-main').classList.remove('rv-expanded')
       syncTree()
     }
+    const dest=find('.rv-diff')
+    if(multi()&&continuous){
+      const saved=restore&&!position&&positions.get(positionKey(),details.files[i].path)
+      if(!stream){
+        leaveFile()
+        fileId++
+        stream=reviewStream(dest,details.files,{render:renderFileDiff,activate:useFile,
+          remember:(index,scroll,folds)=>positions.save(positionKey(),details.files[index].path,scroll,folds),
+          compact:()=>compactSummary(true)})
+        syncStream()
+      }
+      if(restore&&draftScope&&!focusDraft){
+        const pending=reviewDrafts(draftScope).find(d=>d.head===draftScope.head&&d.path===details.files[i].path&&
+          (!position||position.line===d.target.line&&position.side===d.target.side))
+        if(pending)focusDraft=pending.target
+      }
+      return stream.jump(i,position,focusDraft,saved?.top||0,reload)
+    }
+    leaveFile()
+    fileId++
+    diffView=null
+    anchor=null
+    focused=i;markFile();setLink()
+    revealFile()
+    const signal=fileRead.signal
+    const view=await renderFileDiff(i,position,focusDraft,dest,signal)
+    if(!signal.aborted)diffView=view
+  }
+  async function renderFileDiff(i,position,focusDraft,dest,signal,slot){
+    const seq=fileId
+    const row=selected, data=details
+    const current=()=>active()&&!obsolete&&seq===fileId&&!signal.aborted&&dest.isConnected
+    const activate=()=>{if(slot&&current())useFile(i,slot.view)}
     dest.innerHTML=loading('Loading diff…')
     try{
       let file=data.files[i]
@@ -935,21 +1022,29 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         file=data.pullHead?await request('pull/commit/file',{...pullParams(row,data.pullHead),id:data.sha,path},null,signal):
           await request(row.number?'pull/file':'commit/file',row.number?
             {repo:row.repo,number:row.number,head:data.headSha,path}:{id:data.sha,path},null,signal)
-        if(seq!==fileId)return
+        if(!current())return
         data.files[i]=file
       }
       const githubLink=await githubDiffLinks(config.demo?null:row.number?row.repo:config.origin,data,file)
-      if(seq!==fileId)return
+      if(!current())return
       const revision=localRevision()
       const csharp=/\.cs$/i.test(path)
       const canOpen=revision&&!file.binary&&file.status!=='removed'&&
         (!csharp||revision!==getStatus().sha||getStatus().files.includes(path))
-      const onOpen=canOpen?line=>browse(line):null
-      const current=()=>active()&&!obsolete&&seq===fileId&&dest.isConnected
+      const onOpen=canOpen?line=>{activate();return browse(line)}:null
+      const feed=slot&&stream
+      // Nearby slots can prepare the text diff, but only visible files
+      // request code navigation or Roslyn analysis.
+      async function readVisible(route,params,body){
+        if(slot)await slot.ready
+        signal.throwIfAborted()
+        if(feed&&route==='status')return feed.status(()=>request(route,params,body,detailRead.signal))
+        return request(route,params,body,signal)
+      }
       const navigation=canOpen&&csharp&&file.patch&&!getStatus().stats.textOnly
         ?reviewNavigation({params:revisionParams(revision,row),path,current,getStatus,githubLink,
-            request:(route,params,body)=>request(route,params,body,signal),queue:revisions,onMonitor:monitor,
-            jump:hit=>browse(null,hit),esc,icon,snippet}):null
+            request:readVisible,queue:revisions,onMonitor:monitor,
+            jump:hit=>{activate();return browse(null,hit)},esc,icon,snippet}):null
       if(navigation)updateBadges(revision)
       const submitComment=async (input,reply=false)=>{
         let c
@@ -965,13 +1060,14 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
             {...input,head:data.headSha,accountId:data.accountId})
         }
         data.comments.push(c)
-        if(seq===fileId){renderFiles();if(!obsolete)find('.rv-notice').hidden=true}
+        if(current()){renderFiles();find('.rv-notice').hidden=true}
         return c
       }
       const demo=row.source==='demo'&&!data.pullHead
       const github=row.source==='github'&&data.canComment
       function onSelect(line,side){
-        if(seq!==fileId)return
+        if(!current())return
+        activate()
         anchor={line,side,head:data.headSha||data.sha}
         setLink()
       }
@@ -995,25 +1091,29 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           const index=data.files.findIndex(f=>f.path===target)
           if(index>=0)void showFile(index,{line,side})
         },
-        load:()=>request('review/compare',compareParams,null,signal),
+        load:()=>readVisible('review/compare',compareParams),
         onTree:create=>{
           if(!current())return
-          diffView.tree=create()
-          diffView.tree.addEventListener('click',event=>{
+          view.tree=create()
+          view.tree.addEventListener('click',event=>{
             if(filesOverlay.matches&&event.target.closest('.sd-entry')){
               find('.rv-main').classList.remove('rv-expanded')
               syncTree()
             }
           })
-          const entry=find('[data-rvfile="'+i+'"]')
-          if(entry)entry.parentElement.after(diffView.tree)
+          if(i===focused)markFile(true)
         }
       }:null
-      diffView=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,comparison,
-        locations:commentLocations(),githubLink,viewMode:diffPreferences(rowKey(row)),folds:saved?.folds,
+      const layout=diffPreferences(rowKey(row))
+      const viewMode=slot?{state:layout.state,save(){
+        layout.save()
+        stream?.each((other,index)=>{if(index!==i)other.syncLayout(layout.state)})
+      }}:layout
+      const view=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,comparison,
+        locations:commentLocations(),githubLink,viewMode,folds:slot?.folds??saved?.folds,viewport:slot?dest.parentElement:null,
         onComment:submitComment,onReply:github?input=>submitComment(input,true):null,draftStore,
         focusDraft,onDraftChange:message=>{
-          if(seq!==fileId)return
+          if(!current())return
           if(blockedAccount===data&&!dirty())return void refreshPull()
           markDrafts()
           const notice=find('.rv-notice')
@@ -1021,18 +1121,18 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           else if(!dirty()&&notice.textContent===notice.dataset.draftMessage)notice.hidden=true
         },
         reviewer:github?{login:data.reviewer,avatarId:data.reviewerAvatarId}:null,
-        demo,onSelect,focusLine:position?.line,focusSide:position?.side})
+        demo,onSelect,focusLine:slot?null:position?.line,focusSide:position?.side})
       const scroll=dest.querySelector('.rd-scroll')
       // Replacing a focused diff control (or hiding the files overlay) can
       // leave focus on the body. Preserve keyboard navigation through J/K.
-      if(active()&&document.activeElement===document.body)scroll?.focus({preventScroll:true})
+      if(!slot&&active()&&document.activeElement===document.body)scroll?.focus({preventScroll:true})
       // Fold once per file so reopening the description keeps it visible while reading.
-      scroll?.addEventListener('scroll',function startReading(){
+      if(!slot)scroll?.addEventListener('scroll',function startReading(){
         if(scroll.scrollTop<32||!scroll.isConnected)return
         scroll.removeEventListener('scroll',startReading)
         compactSummary(true)
       })
-      if(saved&&scroll&&!dest.querySelector('.rd-input')){
+      if(!slot&&saved&&scroll&&!dest.querySelector('.rd-input')){
         if(saved.top>=32)compactSummary(true)
         scroll.scrollTop=saved.top
         scroll.scrollLeft=saved.left
@@ -1048,8 +1148,9 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         files.rel='noopener noreferrer'
         dest.querySelector('.rd-comment-hint span')?.append(' ',files)
       }
+      return view
     }catch(error){
-      if(seq===fileId)dest.innerHTML=note(error.message)+control('retry-file','Retry')
+      if(current())dest.innerHTML=note(error.message)+control('retry-file','Retry')
     }
   }
   async function open(next='pulls',initial={}){
@@ -1145,7 +1246,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         selected={...row,...fresh.pull}
         cache.save(selected,data)
         renderFiles()
-        diffView?.updateComments(commentsForFile(focused))
+        if(stream)stream.each((view,i)=>view.updateComments(commentsForFile(i)))
+        else diffView?.updateComments(commentsForFile(focused))
         live.textContent='Comments refreshed'
       }
       if(!background&&active())void load({quiet:true,refresh:true})
@@ -1177,7 +1279,25 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   root.addEventListener('click',async event=>{
     const b=event.target.closest('button')
     if(!b)return
-    if(b.dataset.row!=null)return choose(rows[+b.dataset.row])
+    if(b.dataset.row!=null){
+      const row=rows[+b.dataset.row]
+      if(row?.number){
+        if(!proceed())return
+        compactQueue(true)
+        if(selectedRow(row)&&details?.pull)return
+      }
+      return choose(row)
+    }
+    if(b.dataset.flow){
+      if(continuous===(b.dataset.flow==='all')||!proceed())return
+      continuous=b.dataset.flow==='all'
+      try{localStorage.setItem('atlas.reviewFlow',b.dataset.flow)}catch{}
+      syncFlow()
+      const i=focused>=0?focused:fileOrder[0]
+      leaveFile()
+      diffView=null
+      return showFile(i,null,null,{restore:true})
+    }
     if(b.dataset.viewed!=null)return toggleViewed(+b.dataset.viewed)
     if(b.dataset.rvfile!=null)return showFile(+b.dataset.rvfile)
     if(b.dataset.rvcomment!=null)return findComment(details?.comments?.[+b.dataset.rvcomment])
@@ -1193,6 +1313,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     }
     const action=b.dataset.rv
     if(!action)return
+    if(action==='queue')return compactQueue(b.getAttribute('aria-expanded')==='true')
     if(action==='folders'){
       const expand=b.dataset.expand==='true'
       for(const folder of many('[data-rvdir]'))setFolder(folder,expand)
@@ -1248,7 +1369,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       case 'refresh':
         return config?load({refresh:true,initial:{...selected,id:selected?.sha,prCommit:chosenCommit,preferred:details?.files[focused]?.path,anchor}}):open(view)
       case 'retry':return choose(selected,null,null,chosenCommit)
-      case 'retry-file':return showFile(focused)
+      case 'retry-file':return showFile(focused,null,null,{reload:true})
       case 'browse':return browse()
       case 'drafts':return showDrafts()
       case 'clear-notes':
@@ -1256,6 +1377,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           sessionStorage.removeItem(notesKey())
           details.comments=[]
           renderFiles()
+          if(stream)return stream.each(view=>view.updateComments([]))
           return showFile(focused,anchor)
         }
         return

@@ -279,6 +279,7 @@ function renderPath(){
       btn('mdPreview','Preview Markdown','book-open','Preview',previewing()?'on':'')+
       btn('mdSource','View source','code-xml','Source',previewing()?'':'on')+'</div>':'')+
     btn('fileFind','Find in file (Ctrl / ⌘ F)','search')+
+    '<button id="fileHistory" data-action="fileHistory" title="View file history and compare versions">'+icon('history')+'<span>History</span></button>'+
     btn('blame','Git Blame (Alt+B) · Brighter blue means newer changes in this file','git-commit-horizontal',blame&&file.loading?'Blame…':'Blame',blame&&!previewing()?'on':'')+'<i></i>'+btn('share',previewing()?'Copy link to document':'Copy link to line (Ctrl+Shift+L)','link')
   $('#location').innerHTML=icon('boxes')+esc(status.stats.name)+icon('chevron-right','small')+(crumb?crumb+icon('chevron-right','small'):'')+fileIcon(file.path)+esc(base(file.path))
   $('#language').textContent=isMarkdown(file.path)?'Markdown':isJson(file.path)?'JSON':file.plainText?'Plain text':'C#'
@@ -1040,7 +1041,7 @@ Object.assign(actions,{
   reviews:()=>reviews.open('pulls'),
   branches,
   commits:()=>reviews.open('commits'),
-  fileHistory:()=>reviews.open('commits',{path:file?.path,preferred:file?.path}),
+  fileHistory:()=>file?reviews.history(file.path):reviews.open('commits'),
   solution:()=>side('solution'),history:()=>side('history'),structure:()=>side('structure'),
   hideSide:()=>{visible=false;renderSide()},
   locate:()=>{expandPath();renderSide();$('#tree .sel')?.scrollIntoView({block:'nearest'})},

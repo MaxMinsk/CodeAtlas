@@ -91,7 +91,7 @@ sealed partial class ReviewSources
         if (file.Patch?.Length>maxKiB*2048L+65536) throw TooLarge();
     }
 
-    private static string ReadText(GitSource git,string sha,string path,int maxKiB)
+    internal static string ReadText(GitSource git,string sha,string path,int maxKiB)
     {
         var (status,text)=git.ReviewText(sha,path,maxKiB);
         return status switch {
@@ -102,7 +102,7 @@ sealed partial class ReviewSources
         };
     }
 
-    private static string[] Lines(string text) => text.Length==0 ? [] :
+    internal static string[] Lines(string text) => text.Length==0 ? [] :
         (text.EndsWith('\n') ? text[..^1] : text).Split('\n');
 
     // StreamReader consumes one leading BOM. Git's patch still contains it.

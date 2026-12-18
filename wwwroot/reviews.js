@@ -1,4 +1,5 @@
 import {renderDiff,hasReviewLine,blameAddition} from './diff.js'
+import {openFileHistory} from './file-history.js'
 import {reviewStream} from './review-stream.js'
 import {githubDiffLinks} from './line-menu.js'
 import {renderCommentBody,commentPreview} from './comment-markdown.js'
@@ -405,6 +406,12 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   function rowKey(r){return r.number?r.repo+'#'+r.number:r.sha}
   const diffPreferences=createDiffPreferences()
+  function showFileHistory(path,pull,previousPath,preferred){
+    return openFileHistory({path,pull,previousPath,preferred,request,icon,esc,status:getStatus(),
+      viewMode:diffPreferences('file-history'),
+      openCommit:v=>open('commits',{id:v.sha,preferred:v.path}),
+      openPull:v=>open('pulls',{blame:v.sha,preferred:v.path,pullOnly:true})})
+  }
   function selectedRow(r){return selected&&(rowKey(selected)===rowKey(r)||!r.number&&selected.sha?.startsWith(r.sha))}
   function list(){
     const current=find('.rv-list')
@@ -1132,7 +1139,11 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         stream?.each((other,index)=>{if(index!==i)other.syncLayout(layout.state)})
       }}:layout
       const folds=slot?.folds??saved?.folds
-      const view=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,comparison,
+      const onHistory=row.number&&revision?()=>{
+        if(current())showFileHistory(path,{...pullParams(row,data.pullHead||data.headSha),...(accountId?{accountId}:{})},
+          file.previousPath,data.sha)
+      }:null
+      const view=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,onHistory,navigation,comparison,
         locations:commentLocations(),githubLink,viewMode,viewport:slot?dest.parentElement:null,
         folds:row.number&&!slot ? {...folds,full:true} : folds,
         onComment:submitComment,onReply:github?input=>submitComment(input,true):null,draftStore,
@@ -1531,5 +1542,5 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     else if(stats.ready&&stats.target===details?.headSha)live.textContent=short(stats.target)+' indexed'
     else live.textContent=''
   }
-  return {open,active,outdated,fromLink,monitor}
+  return {open,active,outdated,fromLink,monitor,history:showFileHistory}
 }

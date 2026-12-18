@@ -175,6 +175,38 @@ sealed class ReviewHub
             return null;
         }
         var comparisons=new ReviewAnalysis(options);
+        var timeline=new FileTimeline(git,options,comparisons);
+        app.MapGet("/api/file-history",(string sha,string path,int? offset,bool? branch,string? previousPath,CancellationToken token)=>
+            Read(()=>{
+                Snapshot(sha);
+                var tip=branch==true ? revisions.MainSha : sha;
+                CommitReview.ValidatePath(path);
+                // Before merge the branch usually still has the old name.
+                if (branch==true && previousPath!=null && !FileHistory.HasBlob(git,tip,path)) path=previousPath;
+                return timeline.Page(sha,tip,null,path,offset??0,token);
+            },token));
+        app.MapPost("/api/pull/history",(HttpRequest request,string sha,string repo,string source,int number,
+            string head,string path,int? offset,string? accountId,CancellationToken token)=>Execute(async ()=>{
+                RequireSession(request);
+                CommitReview.ValidatePath(path);
+                if (!Local(repo)) throw new ReviewException(400,"Open this repository locally to read its file history.");
+                var github=CommitSource(sha,repo,source,number,head);
+                if (github==null)
+                {
+                    var (from,to)=await LocalProvider(repo).CommitRange(sha,number,head,token);
+                    return timeline.Page(sha,to,from,path,offset??0,token);
+                }
+                if (accountId!=null && github.AccountId!=accountId)
+                    throw new ReviewException(409,"The review account changed. Refresh the review.");
+                var range=await github.FileRange(number,head,git,revisions,token);
+                var page=timeline.Page(sha,head,range.Exclude,path,offset??0,token,github.ComparisonScope,range.Members);
+                if (github!=accounts.Github(repo))
+                    throw new ReviewException(409,"The review account changed. Refresh the review.");
+                return page;
+            },token));
+        app.MapGet("/api/file-history/diff",(string sha,Guid? from,Guid to,CancellationToken token)=>
+            Read(()=>timeline.Diff(Snapshot(sha),from,to,
+                scope=>origin!=null && accounts.Github(origin).ComparisonScope==scope,graph(sha),token),token));
         var sources=new ReviewSources();
         app.MapGet("/api/review/compare",(string sha,string path,string? id,int? number,string? head,
             string? repo,string? source,string? accountId,CancellationToken token)=>Execute(async ()=>{

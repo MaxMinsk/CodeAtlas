@@ -51,7 +51,7 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
         return entry.To ?? entry.Advertised ?? throw new ReviewException(404,"No Git revision available.");
     }
 
-    private async Task<(string From,string To)> CommitRange(string sha,int number,string head,CancellationToken token)
+    internal async Task<(string From,string To)> CommitRange(string sha,int number,string head,CancellationToken token)
     {
         var entry=await Get(sha,number,token);
         if ((entry.To??entry.Advertised)!=head)

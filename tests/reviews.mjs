@@ -171,7 +171,10 @@ else if (method == "GET" && endpoint.StartsWith("search/issues?"))
 else if (method == "GET" && endpoint == repo + "/pulls/7") result = pull;
 else if (method == "GET" && endpoint == repo + "/pulls/8")
     result = new { number=8, head = new { sha = onDemandSha }, @base = new { sha=primary }, commits=2 };
-else if (method == "GET" && endpoint == repo + "/pulls/8/commits?per_page=100&page=1")
+else if (method == "GET" && endpoint == repo + "/pulls/81")
+    result = new { number=81, head = new { sha = onDemandSha }, @base = new { sha=onDemandSha }, commits=2 };
+else if (method == "GET" && (endpoint == repo + "/pulls/8/commits?per_page=100&page=1" ||
+    endpoint == repo + "/pulls/81/commits?per_page=100&page=1"))
     result = new[]{firstCommit,lastCommit};
 else if (method == "GET" && endpoint == repo + "/commits/" + first)
     result = new { firstCommit.sha, firstCommit.author, firstCommit.parents, firstCommit.commit,
@@ -280,6 +283,28 @@ async function checkPullCommits({request,address,session},source){
   const page=await request('pull/commits',{...params,page:1})
   assert.equal(page.more,false)
   assert.deepEqual(page.items.map(c=>c.sha),[onDemandFirst,onDemandHead])
+  const history=(extra={},expected=200)=>request('pull/history',{...params,path:'Game.cs',...extra},expected,{
+    method:'POST',headers:{origin:address,'X-CodeAtlas-Session':session,'content-type':'application/json'},body:'{}'
+  })
+  const versions=(await history()).items
+  assert.deepEqual(versions.map(v=>v.sha),[onDemandHead,onDemandFirst])
+  assert.deepEqual((await history({path:'Settings.json'})).items.map(v=>v.sha),[onDemandHead])
+  const base=(await request('file-history',{branch:true,path:'Game.cs'})).items[0]
+  assert.equal(base.sha,primary)
+  const cross=await request('file-history/diff',{from:base.key,to:versions[0].key})
+  assert.equal(cross.before,primary)
+  assert.equal(cross.after,onDemandHead)
+  assert.match(cross.file.patch,/\+public class Game .*int Bonus/)
+  assert.doesNotMatch(cross.file.patch,/Coins/)
+  const reverse=await request('file-history/diff',{from:versions[0].key,to:versions[1].key})
+  assert.match(reverse.file.patch,/\+public class Game .*int Coins/)
+  assert.match(reverse.file.patch,/-public class Game .*int Bonus/)
+  await history({head:onDemandFirst},409)
+  if(source==='github'){
+    await history({accountId:'stale'},409)
+    // After merge the target may already contain every PR commit.
+    assert.deepEqual((await history({number:81})).items.map(v=>v.sha),[onDemandHead,onDemandFirst])
+  }
   await request('pull/commits',{...params,page:0},400)
   await request('pull/commit',{...detail,id:onDemandFirst.slice(0,8)},400)
   if(source==='github')await request('pull/commits',{...params,page:4},400)

@@ -36,7 +36,7 @@ try{
     const url=new URL(route.request().url())
     const path=url.pathname
     if(path==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8">'+
-      ['ui','reviews','diff','smart-diff'].map(s=>'<link rel="stylesheet" href="/'+s+'.css">').join('')+
+      ['ui','reviews','diff','smart-diff','file-history'].map(s=>'<link rel="stylesheet" href="/'+s+'.css">').join('')+
       '<dialog id="reviews"></dialog>'})
     if(path==='/api/reviews')return route.fulfill({json:{repositories:[repo],origin:repo,smartDiff:true}})
     if(path==='/api/pulls')return route.fulfill({json:{repository:repo,source:'github',accountId:'me',list:{items,total:items.length,authors:[]}}})
@@ -46,6 +46,16 @@ try{
         canComment:true,reviewer:'Mia',accountId:'me',body:'',comments:[]}})
     }
     if(path==='/api/status')return route.fulfill({json:{ready:true,sha:'b'.repeat(40),stats:{serverId:'fixture'}}})
+    if(path==='/api/pull/history'){
+      const name=url.searchParams.get('path')
+      return route.fulfill({json:{tip:'b'.repeat(40),branch:'develop',more:false,items:[
+        {key:name,sha:'b'.repeat(40),path:name,author:'Mia',date:'2026-12-18',status:'modified',message:'Update timer'}
+      ]}})
+    }
+    if(path==='/api/file-history/diff'){
+      const file=files.find(f=>f.path===url.searchParams.get('to'))
+      return route.fulfill({json:{file,before:'a'.repeat(40),after:'b'.repeat(40)}})
+    }
     if(path==='/api/symbol/5'){
       resolved.push(url.searchParams.get('sha'))
       return route.fulfill({json:{signature:'Refresh(int remaining)',declaration:{file:files[58].path,line:17,column:9},
@@ -156,6 +166,13 @@ try{
   await check(1)
   await slot(1).locator('.rd-comment-action').click()
   await slot(1).locator('.rd-input').fill('Pending draft')
+  await slot(1).locator('.rd-history').click()
+  await loc('#file-history .rd-file-path').waitFor()
+  assert.equal(await loc('#file-history .rd-file-path').textContent(),files[1].path)
+  await page.keyboard.press('Escape')
+  await loc('#file-history').waitFor({state:'hidden'})
+  await check(1)
+  assert.equal(await slot(1).locator('.rd-input').inputValue(),'Pending draft')
   await full(1).click()
   assert.equal(await slot(1).locator('.rd-input').inputValue(),'Pending draft')
   await full(1).click()

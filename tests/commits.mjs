@@ -33,14 +33,15 @@ function fixture(){
     [unusual,small],['removed.txt',blob('remove this\n')]]
   const originalTree=tree(original)
   const root=commit(originalTree,'Root title\n\nRoot body')
-  const changedTree=tree([original[0],['after.txt',small],[unusual,large],['binary.dat',binary]])
+  const changedFiles=[original[0],['after.txt',small],[unusual,large],['binary.dat',binary]]
+  const changedTree=tree(changedFiles)
   const changed=commit(changedTree,'Second title\n\nSecond body',root)
   const extra=Array.from({length:520},(_,i)=>[`extra-${String(i).padStart(3,'0')}.txt`,small])
   const side=commit(tree([...original,...extra]),'Add a large set of files',root)
   const unrelated=commit(originalTree,'Unrelated')
   const merge=commit(changedTree,'Merge title',changed,side)
   let sha=merge
-  for(let i=0;i<53;i++)sha=commit(changedTree,'History '+i,sha)
+  for(let i=0;i<53;i++)sha=commit(tree([...changedFiles,['revision.txt',blob('Version '+i+'\n')]]),'History '+i,sha)
   git(['update-ref','refs/heads/develop',sha])
   return {sha,root,changed,side,unrelated,merge}
 }
@@ -97,6 +98,33 @@ try{
     await request('history',{q:'x'.repeat(201)},400)
     await request('history',{offset:-1},400)
     await request('history',{sha:root},409)
+
+    const versions=async path=>(await request('file-history',{path})).items
+    const diff=(to,from)=>request('file-history/diff',{to:to.key,...(from?{from:from.key}:{})})
+    const latest=await request('file-history',{path:'revision.txt'})
+    const earlier=await request('file-history',{path:'revision.txt',offset:50})
+    assert(latest.more&&!earlier.more)
+    assert.equal(latest.items.length,50)
+    assert.deepEqual(earlier.items.map(v=>v.message),['History 2','History 1','History 0'])
+    const distant=await diff(latest.items[0],earlier.items[2])
+    assert.match(distant.file.patch,/-Version 0\n\+Version 52/)
+    const names=await versions('after.txt')
+    assert.deepEqual(names.map(v=>[v.sha,v.path]),[[changed,'after.txt'],[root,'before.txt']])
+    assert.equal((await diff(names[0],names[1])).file.previousPath,'before.txt')
+    assert.equal((await diff(names[1],names[0])).file.previousPath,'after.txt')
+    assert.equal((await diff(names[1],names[1])).file.status,'unchanged')
+    const initialText=await diff(names[1])
+    assert.equal(initialText.before,null)
+    assert.deepEqual(initialText.comparison.after,['one','two'])
+    const [removed,created]=await versions('removed.txt')
+    assert.equal((await diff(removed)).file.status,'removed')
+    assert.equal((await diff(created,removed)).file.status,'added')
+    assert.equal((await diff((await versions('binary.dat'))[0])).file.binary,true)
+    assert.equal((await diff((await versions(unusual))[0])).file.truncated,true)
+    assert.deepEqual(await versions('missing.cs'),[])
+    await request('file-history',{path:'../test'},400)
+    await request('file-history',{path:'Game.cs',offset:-1},400)
+    await request('file-history/diff',{to:'00000000-0000-0000-0000-000000000000'},409)
 
     const details=await request('commit',{id:changed.slice(0,7)})
     assert.equal(details.sha,changed)

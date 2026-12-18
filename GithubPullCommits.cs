@@ -40,6 +40,42 @@ internal sealed partial class GithubReviews
     private static ReviewException PullChanged() =>
         new(409,"The PR changed while reading its commits. Refresh the review.");
 
+    internal async Task<(string? Exclude,IReadOnlySet<string>? Members)> FileRange(
+        int number,string head,GitSource git,ReviewIndex revisions,CancellationToken token)
+    {
+        var range=await ReadPullRange(number,head,token);
+        await revisions.EnsureHistoryObjects(head,number,this,token);
+        // After a merge, base..head can be empty. A local clone may also be
+        // behind the target branch. In either case use GitHub's membership
+        // instead of guessing which commits are part of this review.
+        if (IsSha(range.Base))
+        {
+            try
+            {
+                if (git.Resolve(range.Base)==range.Base && !git.IsAncestor(head,range.Base))
+                    return (range.Base,null);
+            }
+            catch (InvalidOperationException) { }
+        }
+        var commits=new List<PullCommit>();
+        for (int page=1;page<=CommitPages;page++)
+        {
+            var result=await CommitPage(number,page,range.Count,token);
+            commits.AddRange(result.Items);
+            if (result.Truncated) throw new ReviewException(409,"Update your local target branch to read history for this large PR.");
+            if (!result.More) break;
+        }
+        if (range!=await ReadPullRange(number,head,token)) throw PullChanged();
+        string? parent=null;
+        if (commits.Count>0)
+        {
+            try { parent=git.Resolve(commits[0].Sha+"^"); }
+            catch (InvalidOperationException) { /* Initial commit. */ }
+        }
+        Remember(number,head,range.Base,commits);
+        return (parent,commits.Select(c=>c.Sha).ToHashSet());
+    }
+
     private PullCommit ParseCommit(JsonElement value)
     {
         string sha=Text(value,"sha");

@@ -289,13 +289,17 @@ sealed class GitSource(string directory)
     public bool IsAncestor(string ancestor, string descendant) =>
         Execute(null, null, true, "merge-base", "--is-ancestor", ancestor, descendant).ExitCode == 0;
 
-    public IEnumerable<(string Value, bool Truncated)> ReadNulFields(params string[] args)
+    public IEnumerable<(string Value, bool Truncated)> ReadNulFields(params string[] args) =>
+        ReadNulFields(CancellationToken.None,args);
+
+    public IEnumerable<(string Value, bool Truncated)> ReadNulFields(CancellationToken token,params string[] args)
     {
         const int limit = 65536;
         using var process = Process.Start(StartInfo(args))!;
         using var closing = StopWithDesktop(process);
         process.StandardInput.Close();
         var errors = process.StandardError.ReadToEndAsync();
+        using var cancel = StopProcess(process,token);
         var field = new StringBuilder();
         var buffer = new char[8192];
         bool truncated = false;
@@ -320,6 +324,7 @@ sealed class GitSource(string directory)
                 }
             }
             process.WaitForExit();
+            token.ThrowIfCancellationRequested();
             if (process.ExitCode != 0) throw new InvalidOperationException(errors.Result);
             if (field.Length > 0) throw new IOException("Incomplete NUL-delimited Git output.");
         }
@@ -370,7 +375,9 @@ sealed class GitSource(string directory)
         return info;
     }
 
-    private CancellationTokenRegistration StopWithDesktop(Process process) => DesktopStop.Register(static state =>
+    private CancellationTokenRegistration StopWithDesktop(Process process) => StopProcess(process,DesktopStop);
+
+    private static CancellationTokenRegistration StopProcess(Process process,CancellationToken token) => token.Register(static state =>
     {
         var child=(Process)state!;
         try { if (!child.HasExited) child.Kill(entireProcessTree:true); }

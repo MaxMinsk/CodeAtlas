@@ -1,0 +1,232 @@
+import {renderDiff} from './diff.js'
+import {githubFileLink} from './line-menu.js'
+
+const short=sha=>sha.slice(0,8)
+const dateFormat=new Intl.DateTimeFormat('en',{month:'short',day:'numeric',year:'numeric'})
+const date=value=>Number.isFinite(Date.parse(value))?dateFormat.format(new Date(value)):value
+
+// Keep the live editor or review underneath, including its scroll anchors,
+// expanded context, active line and any unpublished comment composer.
+export function openFileHistory({path,pull,previousPath,preferred,status,request,viewMode,icon,esc,openCommit,openPull}){
+  if(document.querySelector('#file-history[open]'))return
+  const dialog=document.createElement('dialog')
+  dialog.id='file-history'
+  dialog.setAttribute('aria-label','File history for '+path)
+  const find=s=>dialog.querySelector(s)
+  const branch=status.stats.branch
+  dialog.innerHTML='<div class="fh-bar">'+
+    '<button class="fh-back" autofocus>'+icon('arrow-left')+'Back to '+(pull?'review':'code')+'<kbd>Esc</kbd></button>'+
+    '<i></i>'+icon('history')+'<strong>File history</strong><span class="fh-path" title="'+esc(path)+'">'+esc(path)+'</span>'+
+    (pull?'<span class="fh-pr">PR #'+pull.number+'</span>':'')+'</div>'+
+    '<section class="fh-side" aria-label="Versions">'+
+    (pull?'<div class="fh-tabs"><button data-scope="pull">In this PR</button><button data-scope="branch">'+esc(branch)+'</button></div>':'')+
+    '<div class="fh-filter"><label>'+icon('search')+'<input type="search" aria-label="Filter loaded versions" placeholder="Filter by message or SHA"></label>'+
+    '<select class="fh-author" aria-label="Filter loaded versions by author"></select></div>'+
+    '<div class="fh-total"></div><div class="fh-scroll"><div class="fh-list"></div>'+
+    '<button class="fh-more">Load earlier versions</button></div>'+
+    '<div class="fh-tip"><kbd>Shift</kbd> + click a version to set From</div></section>'+
+    '<section class="fh-main" aria-label="Compare versions">'+
+    '<div class="fh-compare"><label>From<select id="fh-from"></select></label>'+
+    '<button class="fh-swap" title="Swap versions" aria-label="Swap versions">⇄</button>'+
+    '<label>To<select id="fh-to"></select></label></div>'+
+    '<div class="fh-detail"></div><div class="fh-diff rd-host"></div></section>'
+  const host=find('.fh-diff'),list=find('.fh-list'),more=find('.fh-more'),detail=find('.fh-detail')
+  const from=find('#fh-from'),to=find('#fh-to'),swap=find('.fh-swap')
+  const query=find('input'),author=find('.fh-author'),count=find('.fh-total')
+  const pages={pull:{items:[]},branch:{items:[]}}
+  let scope=pull?'pull':'branch',reading,comparing,versions,view
+  document.body.append(dialog)
+  dialog.showModal()
+  dialog.addEventListener('close',()=>{
+    reading?.abort()
+    comparing?.abort()
+    dialog.remove()
+  },{once:true})
+  find('.fh-back').onclick=()=>dialog.close()
+  dialog.onclick=e=>e.stopPropagation()
+  dialog.onkeydown=e=>{
+    e.stopPropagation()
+    if(e.key==='F7'&&view?.step){e.preventDefault();view.step(e.shiftKey?-1:1)}
+  }
+
+  function mark(){
+    for(const row of list.children){
+      const sha=row.dataset.version
+      row.setAttribute('aria-pressed',String(sha===to.value))
+      row.querySelector('.fh-tag').textContent=sha===to.value?'To':sha===from.value?'From':''
+    }
+  }
+  function filter(){
+    const page=pages[scope]
+    const text=query.value.trim().toLowerCase()
+    let visible=0
+    for(const row of list.children){
+      const v=versions.get(row.dataset.version)
+      row.hidden=!!((author.value&&author.value!==v.author)||!((v.sha+' '+v.message).toLowerCase().includes(text)))
+      if(!row.hidden)visible++
+    }
+    count.textContent=(visible===page.items.length?'':visible+' of ')+page.items.length+
+      (page.more?'+':'')+(page.items.length===1&&!page.more?' version':' versions')+' · '+(scope==='pull'?'PR #'+pull.number:page.branch)
+    list.classList.toggle('fh-no-match',visible===0&&page.items.length>0)
+  }
+  function renderList(){
+    const items=pages[scope].items
+    const current=author.value
+    author.replaceChildren(new Option('All authors',''))
+    for(const name of [...new Set(items.map(v=>v.author))].sort())author.add(new Option(name,name))
+    if(items.some(v=>v.author===current))author.value=current
+    list.innerHTML=items.map(v=>'<button data-version="'+esc(v.sha)+'" title="'+
+      esc(v.message+'\n'+v.path+'\n'+v.sha+'\nShift-click to set From')+'">'+
+      '<span class="fh-title">'+esc(v.message||short(v.sha))+'</span>'+
+      '<span class="fh-by"><span>'+esc(v.author)+'</span>'+esc(date(v.date))+'</span>'+
+      '<span class="fh-meta"><code>'+short(v.sha)+'</code>'+(v.status==='modified'?'':esc(v.status))+
+      '<span class="fh-tag"></span></span></button>').join('')
+    more.hidden=!pages[scope].more
+    more.disabled=false
+    more.textContent='Load earlier versions'
+    mark()
+    filter()
+  }
+  query.oninput=author.onchange=filter
+  function selectors(){
+    versions=new Map()
+    from.replaceChildren(new Option('Parent commit',''))
+    to.replaceChildren()
+    for(const name of [scope,scope==='pull'?'branch':'pull']){
+      const page=pages[name]
+      if(!page.items.length)continue
+      const group=document.createElement('optgroup')
+      group.label=name==='pull'?'PR #'+pull.number:page.branch
+      for(const v of page.items){
+        if(versions.has(v.sha))continue
+        versions.set(v.sha,v)
+        group.append(new Option(short(v.sha)+' · '+v.author+' · '+v.message,v.sha))
+      }
+      if(group.children.length){
+        from.append(group.cloneNode(true))
+        to.append(group)
+      }
+    }
+  }
+  function message(text,retry){
+    const box=document.createElement('div')
+    box.className='fh-message'
+    box.setAttribute('role','status')
+    box.textContent=text
+    if(retry){
+      const button=document.createElement('button')
+      button.textContent='Retry'
+      button.onclick=retry
+      box.append(button)
+    }
+    host.replaceChildren(box)
+  }
+  async function compare(){
+    comparing?.abort()
+    comparing=new AbortController()
+    const {signal}=comparing
+    const left=versions.get(from.value),right=versions.get(to.value)
+    if(!right)return
+    view=null
+    mark()
+    from.options[0].textContent=right.parent?'Parent · '+short(right.parent):'Empty file · initial commit'
+    swap.disabled=!left||left===right
+    for(const select of [from,to])select.title=select.selectedOptions[0].text
+    detail.innerHTML='<strong>'+esc(right.message)+'</strong><span>'+esc(right.author)+' · '+esc(date(right.date))+'</span>'
+    if(!pull){
+      const link=(label,action)=>{
+        const button=document.createElement('button')
+        button.textContent=label
+        button.onclick=()=>{dialog.close();action(right)}
+        detail.append(button)
+      }
+      link('Open commit',openCommit)
+      if(status.stats.githubRepository)link('Find PR',openPull)
+    }
+    message('Comparing versions…')
+    try{
+      const data=await request('file-history/diff',{sha:status.sha,to:right.key,...(left?{from:left.key}:{})},null,signal)
+      if(signal.aborted||!dialog.open)return
+      const {file,before,after,comparison}=data
+      view=renderDiff(host,{file,viewMode,
+        githubLink:(line,old,end,endOld=old)=>old===endOld?githubFileLink(status.stats.githubRepository,
+          old?before:after,old?file.previousPath||file.path:file.path,line,end):undefined,
+        comparison:comparison&&{path:file.path,sha:after,signal,current:()=>dialog.open&&!signal.aborted,
+          load:async()=>comparison,hasFile:()=>false,onTree:()=>{}}})
+    }catch(error){if(!signal.aborted)message(error.message,compare)}
+  }
+  from.onchange=to.onchange=compare
+  swap.onclick=()=>{
+    const value=from.value
+    from.value=to.value
+    to.value=value
+    void compare()
+  }
+  list.onclick=e=>{
+    const row=e.target.closest('[data-version]')
+    if(!row)return
+    if(e.shiftKey)from.value=row.dataset.version
+    else{to.value=row.dataset.version;from.value=''}
+    void compare()
+  }
+
+  async function load(next,append=false){
+    reading?.abort()
+    reading=new AbortController()
+    const {signal}=reading
+    scope=next
+    const page=pages[scope]
+    if(!append){
+      comparing?.abort()
+      view=null
+      for(const tab of dialog.querySelectorAll('[data-scope]'))tab.setAttribute('aria-pressed',String(tab.dataset.scope===scope))
+      list.replaceChildren()
+      detail.replaceChildren()
+      from.replaceChildren()
+      to.replaceChildren()
+      query.value=''
+      author.replaceChildren(new Option('All authors',''))
+      from.disabled=to.disabled=swap.disabled=more.hidden=true
+      count.textContent='Reading history…'
+      message('Reading file history…')
+    }else{
+      more.disabled=true
+      more.textContent='Loading…'
+    }
+    try{
+      if(append||!page.tip){
+        const params={sha:status.sha,path,offset:page.items.length}
+        const result=scope==='pull'
+          ?await request('pull/history',{...params,...pull},{},signal)
+          :await request('file-history',pull?{...params,branch:true,...(previousPath?{previousPath}:{})}:params,null,signal)
+        if(signal.aborted||!dialog.open)return
+        if(page.tip&&page.tip!==result.tip)throw Error('Branch updated. Reopen history to refresh.')
+        page.items.push(...result.items)
+        page.tip=result.tip
+        page.more=result.more
+        page.branch=pull?result.branch||branch:branch
+        if(pull&&result.branch)find('[data-scope="branch"]').textContent=result.branch
+      }
+      const a=from.value,b=to.value
+      selectors()
+      from.disabled=to.disabled=!page.items.length
+      if(append){
+        from.value=a
+        to.value=b
+        from.options[0].textContent=versions.get(b).parent?'Parent · '+short(versions.get(b).parent):'Empty file · initial commit'
+      }else if(page.items.length){
+        to.value=(page.items.find(v=>scope==='pull'&&v.sha===preferred)||page.items[0]).sha
+      }
+      renderList()
+      if(!page.items.length)return message('No changes to this file in '+(scope==='pull'?'this PR.':page.branch+'.'))
+      if(!append)void compare()
+    }catch(error){
+      if(signal.aborted)return
+      if(!append){count.textContent='History unavailable';message(error.message,()=>load(scope))}
+      else{more.textContent='Retry earlier versions';more.title=error.message;more.disabled=false}
+    }
+  }
+  for(const tab of dialog.querySelectorAll('[data-scope]'))tab.onclick=()=>load(tab.dataset.scope)
+  more.onclick=()=>load(scope,true)
+  void load(scope)
+}

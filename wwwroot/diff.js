@@ -313,7 +313,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
 
 let nextHintId = 0
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, locations, githubLink, comparison, commentHint, viewMode, folds, viewport }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, onHistory, focusLine, focusSide, onSelect, demo = false, navigation, locations, githubLink, comparison, commentHint, viewMode, folds, viewport }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -356,6 +356,12 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   wrap.setAttribute('aria-pressed', 'false')
   split.setAttribute('aria-pressed', 'false')
   if (hasLines) mode.append(wrap, split)
+  if (onHistory) {
+    const history = button('History', 'rd-view rd-history')
+    history.title = 'View file history and compare versions'
+    history.addEventListener('click', onHistory)
+    mode.append(history)
+  }
   const navStatus = navigation && element('span', 'rd-nav-status')
   const retry = navigation && button('Retry', 'rd-view rd-nav-retry')
   if (navigation) {
@@ -846,6 +852,8 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       : file.binary ? 'This file is binary. A text diff is unavailable.'
       : file.truncated && byLine.size ? 'Only part of this patch is available.'
       : file.truncated ? 'The patch is too large to display here.'
+      : file.status === 'unchanged' ? 'These versions have identical contents.'
+      : file.status === 'renamed' ? 'The file was renamed without changing its contents.'
       : 'No line changes are available for this file.'
     summary = element('div', byLine.size ? 'rd-notice rd-partial' : 'rd-notice', notice)
   }

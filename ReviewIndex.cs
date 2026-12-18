@@ -17,6 +17,7 @@ sealed class ReviewIndex
     private readonly CancellationToken stop;
     private readonly ReviewObjects? objects;
     public ReviewFetchStatus? ObjectStatus => objects?.Status;
+    internal string MainSha => main.Sha ?? main.Target;
     public event Action? ObjectsChecked;
     private readonly object sync=new();
     private readonly Dictionary<string,Slot> pool=new(StringComparer.Ordinal);
@@ -296,6 +297,16 @@ sealed class ReviewIndex
                 slot.Preserve=preserve;
             }
         }
+        finally { requests.Release(); }
+    }
+
+    // History needs the same verified Git objects as Open in code, but no
+    // review slot, preview, or semantic indexing job.
+    internal async Task EnsureHistoryObjects(string head,int number,GithubReviews provider,CancellationToken token)
+    {
+        using var cancel=CancellationTokenSource.CreateLinkedTokenSource(token,stop);
+        await requests.WaitAsync(cancel.Token);
+        try { await EnsureObjects(head,number,provider,cancel.Token); }
         finally { requests.Release(); }
     }
 

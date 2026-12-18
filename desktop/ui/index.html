@@ -69,6 +69,15 @@
       <section class="settings-card" aria-labelledby="updates-title">
         <h2 id="updates-title">Updates</h2>
         <p id="update-version">CodeAtlas Desktop</p>
+        <div class="update-account">
+          <label class="field">
+            <span>GitHub account for updates</span>
+            <select id="update-account" aria-describedby="account-note" disabled><option>Loading accounts…</option></select>
+          </label>
+          <button type="button" class="secondary" id="refresh-accounts"><svg aria-hidden="true"><use href="./icons.svg#refresh-cw"></use></svg>Refresh</button>
+        </div>
+        <small id="account-note">Choose an account with access to MaxMinsk/CodeAtlas. Your project and terminal accounts stay unchanged.</small>
+        <p class="message" role="status" id="account-message" hidden></p>
         <label class="toggle"><input type="checkbox" id="auto-update"><span><strong>Check at startup</strong><small>Check published releases on GitHub. Download only when you choose to update.</small></span></label>
         <div class="settings-actions">
           <button type="button" class="primary" id="install-update" hidden>Update and restart</button>

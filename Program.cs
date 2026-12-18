@@ -2,13 +2,19 @@ using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.Caching.Memory;
 
-if (args is ["--desktop-update",_,..] && args.Length is 2 or 4)
+if (args is ["--desktop-update",..] or ["--desktop-update-accounts"])
 {
-    try { await GithubReviews.DesktopUpdate(args[1],args.ElementAtOrDefault(2),args.ElementAtOrDefault(3)); }
+    try { await GithubReviews.RunUpdateCommand(args); }
     catch (Exception ex) when (ex is not OutOfMemoryException)
     {
         Console.Error.WriteLine("Cannot retrieve the published CodeAtlas update. Check GitHub access and try again.");
-        Environment.ExitCode=2;
+        Environment.ExitCode=ex switch {
+            ReviewException {Status:401}=>3,
+            ReviewException {Status:403 or 404}=>4,
+            ReviewException {Status:502 or 504} or OperationCanceledException or HttpRequestException=>5,
+            InvalidDataException=>6,
+            _=>2
+        };
     }
     return;
 }

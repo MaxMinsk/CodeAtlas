@@ -356,15 +356,71 @@ projectList.addEventListener('click',event=>{
 })
 
 const install=$('#install-update'),banner=$('#update-banner'),automatic=$('#auto-update')
+const accountPicker=$('#update-account'),refreshAccounts=$('#refresh-accounts'),accountMessage=$('#account-message')
+let updateAccounts=[],loadingAccounts=false,savingAccount=false,savedIndex=-1
+function syncUpdateControls(){
+  accountPicker.disabled=updating||savingAccount||loadingAccounts||savedIndex<0
+  refreshAccounts.disabled=loadingAccounts||savingAccount
+  install.disabled=$('#check-update').disabled=updating||savingAccount
+}
+function accountNotice(){
+  const current=accountPicker.selectedOptions[0]
+  if(current?.disabled)message(accountMessage,'This saved account is unavailable. Sign in again and refresh, or select another account.','warning')
+  else if(accountPicker.options.length===1)message(accountMessage,'No saved accounts found. Sign in with GitHub CLI (gh auth login), then refresh.')
+  else message(accountMessage)
+}
+async function loadUpdateAccounts(){
+  if(loadingAccounts||savingAccount)return
+  loadingAccounts=true
+  syncUpdateControls()
+  message(accountMessage,'Checking saved accounts…')
+  try{
+    const {accounts,selected,invalid}=await invoke('update_accounts')
+    const label=account=>'@'+account.login+' · '+(account.mode==='gh'?'GitHub CLI':'Git HTTPS')
+    const choices=[new Option('Automatic'),...accounts.map(account=>new Option(label(account)))]
+    const profiles=[null,...accounts]
+    let index=selected?profiles.findIndex(account=>account?.mode===selected.mode&&account.login.toLowerCase()===selected.login.toLowerCase()):0
+    if(invalid||index<0){
+      const missing=new Option(invalid?'Unreadable preference':label(selected)+' (unavailable)')
+      missing.disabled=true
+      index=choices.push(missing)-1
+    }
+    accountPicker.replaceChildren(...choices)
+    updateAccounts=profiles
+    savedIndex=accountPicker.selectedIndex=index
+    accountNotice()
+  }catch(error){
+    if(savedIndex<0)accountPicker.replaceChildren(new Option('Accounts unavailable'))
+    message(accountMessage,failure(error),'error')
+  }finally{loadingAccounts=false;syncUpdateControls()}
+}
+$('[data-view="settings"]').addEventListener('click',loadUpdateAccounts)
+refreshAccounts.addEventListener('click',loadUpdateAccounts)
+accountPicker.addEventListener('change',async()=>{
+  if(accountPicker.disabled||accountPicker.selectedIndex===savedIndex)return
+  savingAccount=true
+  syncUpdateControls()
+  message(accountMessage,'Saving update account…')
+  try{
+    await invoke('set_update_account',{account:updateAccounts[accountPicker.selectedIndex]})
+    savedIndex=accountPicker.selectedIndex
+    accountNotice()
+  }catch(error){
+    accountPicker.selectedIndex=savedIndex
+    message(accountMessage,failure(error),'error')
+    return
+  }finally{savingAccount=false;syncUpdateControls()}
+  await checkUpdate()
+})
 automatic.checked=localStorage.getItem('autoUpdate')!=='off'
 automatic.addEventListener('change',()=>localStorage.setItem('autoUpdate',automatic.checked?'on':'off'))
 banner.addEventListener('click',()=>{$('[data-view="settings"]').click();$('#updates-title').scrollIntoView()})
 async function checkUpdate(){
-  if(updating)return
+  if(updating||savingAccount)return
   updating=true
-  const button=$('#check-update')
-  button.disabled=true
+  syncUpdateControls()
   install.hidden=banner.hidden=true
+  delete install.dataset.version
   message(updateMessage,'Checking for updates…')
   try{
     const latest=await invoke('check_update')
@@ -377,16 +433,17 @@ async function checkUpdate(){
     message(updateMessage,latest.signed?'Close project windows first. CodeAtlas will verify the signed package before installation.':'A new release is available without a signed update for this platform. See Releases and downloads.')
   }
   catch(error){message(updateMessage,failure(error),'error')}
-  finally{button.disabled=false;updating=false}
+  finally{updating=false;syncUpdateControls()}
 }
 $('#check-update').addEventListener('click',()=>checkUpdate())
 install.addEventListener('click',async()=>{
-  if(updating||!install.dataset.version)return
-  updating=install.disabled=$('#check-update').disabled=true
+  if(updating||savingAccount||!install.dataset.version)return
+  updating=true
+  syncUpdateControls()
   message(updateMessage,'Downloading and verifying the update…')
   try{await invoke('install_update',{version:install.dataset.version})}
   catch(error){message(updateMessage,failure(error),'error')}
-  finally{updating=install.disabled=$('#check-update').disabled=false}
+  finally{updating=false;syncUpdateControls()}
 })
 $('#releases').addEventListener('click',async()=>{
   try{await invoke('open_releases')}

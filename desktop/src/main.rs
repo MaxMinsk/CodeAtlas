@@ -430,6 +430,8 @@ fn main() {
         open_project,
         save_project,
         forget_project,
+        updates::update_accounts,
+        updates::set_update_account,
         updates::check_update,
         updates::install_update,
         open_releases,

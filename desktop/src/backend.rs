@@ -57,7 +57,7 @@ pub fn executable(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn sidecar(exe: &Path) -> Command {
+pub(crate) fn sidecar(exe: &Path) -> Command {
     let mut cmd = command(exe);
     cmd.current_dir(exe.parent().unwrap());
     cmd

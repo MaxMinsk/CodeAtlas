@@ -93,6 +93,9 @@ main>section{max-width:1120px;margin-inline:auto}
 .tool-list dd.tool-missing{color:#edc890}
 .settings-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:13px}
 .settings-card .message{margin-top:11px;margin-bottom:0}
+.update-account{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:7px;margin:13px 0 5px;max-width:490px}
+#account-note{display:block;font-size:12px}
+.settings-card .toggle{margin-top:10px}
 dialog{position:fixed;width:min(630px,calc(100vw - 36px));max-height:calc(100vh - 54px);margin:auto;padding:0;border:1px solid #484a5b;border-radius:10px;color:var(--text);background:#25262f;box-shadow:0 18px 65px #0008;overflow:auto;scrollbar-color:#505263 transparent}
 dialog::backdrop{background:#101016bd}
 .dialog-heading{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 14px 9px 19px;border-bottom:1px solid var(--stroke);background:#282933}

@@ -8,7 +8,26 @@ internal sealed partial class GithubReviews
     // This operation runs in a separate launcher child, never in an editor's HTTP API.
     // Neither the repository nor any download URL is supplied by a webview.
     private const string UpdatesRepo="MaxMinsk/CodeAtlas";
-    public static async Task DesktopUpdate(string platform,string? expected,string? destination)
+    public static async Task RunUpdateCommand(string[] args)
+    {
+        if (args is ["--desktop-update-accounts"])
+        {
+            var tools=await Tools(true,CancellationToken.None);
+            Console.WriteLine(JsonSerializer.Serialize(tools.Accounts,JsonSerializerOptions.Web));
+            return;
+        }
+        GithubAccount? account=null;
+        if (args is [..,"--account",var mode,var login])
+        {
+            if (mode is not ("gh" or "git") || !Login(login)) throw new ArgumentException();
+            account=new(mode,login);
+            args=args[..^3];
+        }
+        if (args.Length is not (2 or 4)) throw new ArgumentException();
+        await DesktopUpdate(args[1],args.ElementAtOrDefault(2),args.ElementAtOrDefault(3),account);
+    }
+
+    private static async Task DesktopUpdate(string platform,string? expected,string? destination,GithubAccount? account)
     {
         string package=platform switch {
             "macos-arm64" or "macos-x64"=>"CodeAtlas-"+platform+".app.tar.gz",
@@ -17,11 +36,14 @@ internal sealed partial class GithubReviews
         };
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(4));
         var token=timeout.Token;
-        var github=new GithubReviews(UpdatesRepo);
+        var github=new GithubReviews(UpdatesRepo,account);
+        // The explicitly chosen account is also used for both asset downloads.
+        // A stale selection must never silently fall back to the work identity.
+        if(account!=null) await github.Identity(token);
         const string endpoint="repos/"+UpdatesRepo+"/releases/latest";
         JsonElement release;
         try { release=(await github.Request(endpoint,token)).Body; }
-        catch (ReviewException)
+        catch (ReviewException) when (account==null)
         {
             github=new GithubReviews(UpdatesRepo,new GithubAccount("git",""));
             release=(await github.Request(endpoint,token)).Body;

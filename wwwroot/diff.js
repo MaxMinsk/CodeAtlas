@@ -1,6 +1,6 @@
 import {avatar} from './avatars.js'
 import {renderCommentBody} from './comment-markdown.js'
-import {addLineActions,placeMenu,reviewMenu} from './line-menu.js'
+import {addLineActions,placeMenu,reviewMenu,selectedCode} from './line-menu.js'
 
 const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 const keywords = new Set((
@@ -217,7 +217,8 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
   }
 
   function activate(event, entry, action) {
-    if (!entry || !action || event.defaultPrevented || window.getSelection()?.isCollapsed === false) return
+    if (!entry || !action || event.defaultPrevented) return
+    if (event.type !== 'contextmenu' && window.getSelection()?.isCollapsed === false) return
     event.preventDefault()
     event.stopPropagation()
     setCurrent(entry)
@@ -591,13 +592,27 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   })
 
   const byLine = new Map()
+  const rowData = new WeakMap()
   const commentCards = new Map()
   const replyThreads = new Map()
   const threadNodes = []
   const isCSharp = /\.csx?$/i.test(file?.path || file?.previousPath || '')
 
+  function selectionLink(selection, left) {
+    const first = rowData.get(selection.first)
+    const last = rowData.get(selection.last)
+    // In unified mode context lines belong to both revisions. Prefer the
+    // side of the change when the other endpoint has only one line number.
+    const side = (node, row, fallback) => isSplit ? !!node.closest('.rd-left') :
+      row.right == null || (row.left != null && fallback)
+    const startLeft = side(selection.first, first, side(selection.last, last, left))
+    const endLeft = side(selection.last, last, startLeft)
+    return githubLink?.(startLeft ? first.left : first.right, startLeft, endLeft ? last.left : last.right, endLeft)
+  }
+
   function buildRow(row, oldCopy = false) {
     const node = element('div', 'rd-row rd-' + row.kind)
+    rowData.set(node, row)
     const oldLine = element('span', 'rd-number', row.left)
     const newLine = element('span', 'rd-number', row.right)
     const gutter = element('span', 'rd-gutter', row.marker)
@@ -623,13 +638,15 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       select(row, oldSide(event) ? 'LEFT' : 'RIGHT')
     })
     node.addEventListener('contextmenu', event => {
-      if (event.target.closest('.rd-symbol') || window.getSelection()?.isCollapsed === false) return
+      const selection = selectedCode(lines, node, '.rd-code')
+      if (!selection && event.target.closest('.rd-symbol')) return
       event.preventDefault()
       const left = oldSide(event)
       select(row, left ? 'LEFT' : 'RIGHT')
       const menu = reviewMenu('Line actions')
       const line = left ? row.left : row.right
-      addLineActions(menu, left && file.previousPath ? file.previousPath : file.path, line, githubLink?.(line, left))
+      const link = selection ? selectionLink(selection, left) : githubLink?.(line, left)
+      addLineActions(menu, left && file.previousPath ? file.previousPath : file.path, line, link, selection)
       document.body.append(menu)
       menu.showModal()
       placeMenu(menu, event.clientX, event.clientY)

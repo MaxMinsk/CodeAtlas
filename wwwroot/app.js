@@ -2,7 +2,7 @@ import {projectMenu} from './projects.js'
 import {createFileFind} from './file-find.js'
 import {createReviews} from './reviews.js'
 import {indexLabel} from './review-navigation.js'
-import {addLineActions,githubFileLink,placeMenu} from './line-menu.js'
+import {addLineActions,githubFileLink,placeMenu,selectedCode} from './line-menu.js'
 const $ = s => document.querySelector(s)
 const $$ = s => [...document.querySelectorAll(s)]
 const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -722,7 +722,7 @@ async function updateSearch(){
     (!data.length?'<div class="pad muted">'+(!q.trim()?'Start typing to search the codebase':'No matches')+'</div>':'')
 }
 let menuScroll
-async function menu(id,x,y){
+async function menu(id,x,y,selection){
   const doc=file, n=line
   const s=id==null?null:await symbol(id).catch(()=>null)
   if(doc!==file||line!==n||(id!=null&&selected!==id)||dialog.open||reviews.active())return
@@ -732,7 +732,9 @@ async function menu(id,x,y){
     btn('implementations','Implementations','list-tree','Implementations ('+s.implementations.length+')')+
     btn('calls','Outgoing Calls','network','Outgoing Calls ('+s.calls.length+')')+
     (['Method','Constructor'].includes(s.kind)?btn('diagram','Call Hierarchy','git-fork','Call Hierarchy'):'')
-  addLineActions(popup,doc.path,n,githubFileLink(status.stats.githubRepository,status.sha,doc.path,n))
+  const start=selection?+selection.first.dataset.line:n
+  const end=selection?+selection.last.dataset.line:n
+  addLineActions(popup,doc.path,n,githubFileLink(status.stats.githubRepository,status.sha,doc.path,start,end),selection)
   menuScroll={top:code.scrollTop,left:code.scrollLeft}
   popup.hidden=false
   placeMenu(popup,x,y+5)
@@ -1131,13 +1133,14 @@ async function handle(e){
 document.addEventListener('click',handle)
 code.addEventListener('contextmenu',e=>{
   const row=e.target.closest('.line')
-  if(!row||reviews.active()||!file||window.getSelection()?.isCollapsed===false)return
+  if(!row||reviews.active()||!file)return
+  const selection=selectedCode(code,row,'.line > pre')
   e.preventDefault()
   const token=e.target.closest('[data-id]')
   popup.hidden=true
   setPosition(+row.dataset.line,token?+token.dataset.col:1,false)
   highlight()
-  menu(token?selected:null,e.clientX,e.clientY)
+  menu(token?selected:null,e.clientX,e.clientY,selection)
 })
 code.addEventListener('scroll',()=>{
   // A queued scroll event from revealing the line can arrive after the right click.

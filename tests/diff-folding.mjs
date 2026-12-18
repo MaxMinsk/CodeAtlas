@@ -113,6 +113,16 @@ async function checkLocations(page){
   await copy('.rd-right .rd-context .rd-code','New/Name.cs:10')
   await copy('.rd-left .rd-context .rd-code','https://github.com/Example/App/blob/'+'a'.repeat(40)+'/Old/Name.cs#L6','.copy-github')
   await copy('.rd-right .rd-context .rd-code','https://github.com/Example/App/blob/'+'b'.repeat(40)+'/New/Name.cs#L10','.copy-github')
+  for(const [side,first,sha,range] of [['left','remove','a','Old/Name.cs#L5-L6'],['right','add','b','New/Name.cs#L9-L10']]){
+    await page.evaluate(([side,first])=>{
+      const cell=kind=>document.querySelector('.rd-'+side+' .rd-'+kind+' .rd-code')
+      const start=cell(first), end=cell('context')
+      getSelection().setBaseAndExtent(end,end.childNodes.length,start,0)
+    },[side,first])
+    await page.locator('.rd-'+side+' .rd-context .rd-code').click({button:'right',position:{x:9,y:10}})
+    await page.locator('.rv-symbols .copy-github').click()
+    assert.equal(await page.evaluate(()=>window.copied),'https://github.com/Example/App/blob/'+sha.repeat(40)+'/'+range)
+  }
   const encoded=await page.evaluate(async()=>{
     const {githubFileLink}=await import('/line-menu.js')
     return githubFileLink('Example/App','a'.repeat(40),'Assets/Ёж #1/100%.cs',42)

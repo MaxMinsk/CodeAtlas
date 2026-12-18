@@ -26,6 +26,8 @@ try{
     'Assets/Features/Events/Runtime/RewardView.cs','Assets/Shared/UI/Badge.cs','Docs/A & B/<reward>.md']
   const files=paths.map((path,i)=>({path,status:i===3?'added':'modified',additions:1,deletions:1,
     patch:'@@ -1 +1 @@\n-    var reward = 10;\n+    var reward = '+(11+i)+';'}))
+  files[1].patch='@@ -1 +1,3 @@\n-    var reward = 10;\n+    var reward = 12;\n+    Apply(reward);\n+    Save(reward);'
+  files[1].additions=3
   const oldCommit='c'.repeat(40)
   let requestedRevision
   const review={pull,body:'',base:'develop',head:'feature/rewards',headSha:'b'.repeat(40),files,
@@ -70,10 +72,27 @@ try{
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}}))
   const anchor=createHash('sha256').update(paths[1]).digest('hex')
   for(const [kind,side] of [['remove','L'],['add','R']]){
-    await loc('.rd-'+kind+' .rd-code').click({button:'right'})
+    await loc('.rd-'+kind+' .rd-code').first().click({button:'right'})
     await page.getByRole('button',{name:'Copy GitHub Link'}).click()
     assert.equal(await page.evaluate(()=>window.copied),'https://github.com/'+repo+'/pull/123/files#diff-'+anchor+side+'1')
   }
+  const added=loc('.rd-add .rd-code')
+  const start=await added.first().boundingBox(),end=await added.last().boundingBox()
+  await page.mouse.move(start.x+18,start.y+9)
+  await page.mouse.down()
+  await page.mouse.move(end.x+85,end.y+9,{steps:10})
+  await page.mouse.up()
+  await added.nth(1).click({button:'right',position:{x:48,y:9}})
+  assert.equal(await loc('.rv-symbols .copy-github .clip').textContent(),'R1-R3')
+  await loc('.rv-symbols .copy-github').click()
+  assert.equal(await page.evaluate(()=>window.copied),'https://github.com/'+repo+'/pull/123/files#diff-'+anchor+'R1-R3')
+  await page.evaluate(()=>{
+    const start=document.querySelector('.rd-remove .rd-code'),end=document.querySelector('.rd-add .rd-code')
+    getSelection().setBaseAndExtent(start,0,end,end.childNodes.length)
+  })
+  await added.first().click({button:'right',position:{x:32,y:10}})
+  await page.getByRole('button',{name:'Copy GitHub Link'}).click()
+  assert.equal(await page.evaluate(()=>window.copied),'https://github.com/'+repo+'/pull/123/files#diff-'+anchor+'L1-R1')
   await loc('.rv-comments > summary').click()
   const preview=loc('[data-rvcomment="0"]')
   assert.equal(await preview.locator('.rc-severity').textContent(),'Medium Severity')

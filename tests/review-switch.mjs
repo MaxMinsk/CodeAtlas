@@ -112,6 +112,20 @@ try{
    await line.click({button:'right'})
    await page.locator('#popup .copy-github').click()
    assert.equal(await page.evaluate(()=>window.copied),'https://github.com/'+repo+'/blob/'+status.sha+'/'+path+'#L2')
+   const prefix='https://github.com/'+repo+'/blob/'+status.sha+'/'+path
+   for(const reverse of [false,true]){
+     await page.evaluate(reverse=>{
+       const pre=n=>document.querySelector('#code [data-line="'+n+'"] pre')
+       const first=pre(1), last=pre(4)
+       // Stop at column zero on the blank fourth row.
+       const selection=getSelection()
+       if(reverse)selection.setBaseAndExtent(last,0,first,0)
+       else selection.setBaseAndExtent(first,0,last,0)
+     },reverse)
+     await page.locator('#code [data-line="2"] pre').click({button:'right',position:{x:16,y:9}})
+     await page.locator('#popup .copy-github').click()
+     assert.equal(await page.evaluate(()=>window.copied),prefix+'#L1-L3')
+   }
  }
  await page.locator('#pulls').click()
  await page.locator('.rd-header').waitFor()

@@ -103,7 +103,153 @@ function displayComment(comment) {
   return card
 }
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onOpen, focusLine, focusSide, onSelect, demo = false }) {
+const semanticStyles = new Set(['kw', 'type', 'method', 'field', 'prop', 'num', 'str', 'comment', 'param'])
+
+function navigationAction(event) {
+  if (event.type === 'contextmenu') return 'menu'
+  if (event.type === 'click') {
+    if (event.ctrlKey || event.metaKey) return 'definition'
+    return event.altKey ? 'usages' : 'menu'
+  }
+  if (event.key === 'F12') return event.shiftKey ? 'usages' : 'definition'
+  if (event.key === 'F7' && event.altKey) return 'usages'
+  if (event.key.toLowerCase() === 'b' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+    return 'definition'
+  }
+  if (event.key === 'Enter' || event.key === ' ') return 'menu'
+}
+
+function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, select, getSelected) {
+  const entries = []
+  const byToken = new WeakMap()
+  const byRow = new Map()
+  let current, loading = false
+
+  function setCurrent(entry) {
+    if (current) current.element.tabIndex = -1
+    current = entry
+    entry.element.tabIndex = 0
+  }
+
+  function entryAt(target) {
+    return byToken.get(target.closest('.rd-symbol'))
+  }
+
+  function setStatus(text, title = text) {
+    status.textContent = text
+    status.title = title
+  }
+
+  function enhance(row, source, pieces) {
+    const first = row.right === 1
+    if (source !== row.text && (!first || source.replace(/^\uFEFF/, '') !== row.text.replace(/^\uFEFF/, ''))) return
+    const offset = row.text.length - source.length
+    const content = document.createDocumentFragment()
+    const symbols = []
+    let end = 0
+    for (const piece of pieces) {
+      if (!piece || !Number.isInteger(piece.start) || !Number.isInteger(piece.length) || piece.length < 1) continue
+      const start = piece.start + offset
+      const next = start + piece.length
+      if (start < end || next > row.text.length) continue
+      content.append(row.text.slice(end, start))
+      const span = element('span', semanticStyles.has(piece.style) ? piece.style : '', row.text.slice(start, next))
+      if (Number.isInteger(piece.id) && piece.id >= 0) {
+        span.classList.add('rd-symbol')
+        span.setAttribute('role', 'button')
+        span.setAttribute('aria-haspopup', 'menu')
+        span.setAttribute('aria-keyshortcuts', 'F12 Control+B Shift+F12 Alt+F7')
+        span.tabIndex = -1
+        span.title = 'Symbol actions · Ctrl+Click for declaration · Alt+Click for usages'
+        const entry = { row, id: piece.id, line: row.right, column: piece.start + 1, element: span }
+        entries.push(entry)
+        byToken.set(span, entry)
+        symbols.push(entry)
+      }
+      content.append(span)
+      end = next
+    }
+    if (!end) return
+    content.append(row.text.slice(end))
+    row.code.replaceChildren(content)
+    if (symbols.length) byRow.set(row, symbols)
+  }
+
+  async function load() {
+    if (loading || !isCurrent()) return
+    loading = true
+    retry.hidden = true
+    setStatus('Preparing symbols…')
+    try {
+      const data = await navigation.load(text => {
+        if (loading && isCurrent()) setStatus(String(text))
+      })
+      if (!isCurrent()) return
+      for (const row of rows) {
+        if (row.right == null) continue
+        const text = data.lines?.[row.right - 1]
+        const pieces = data.tokens?.[row.right - 1]
+        if (typeof text === 'string' && Array.isArray(pieces)) enhance(row, text, pieces)
+      }
+      if (entries.length) {
+        const chosen = getSelected()
+        setCurrent(byRow.get(chosen?.side === 'RIGHT' ? chosen.row : undefined)?.[0] || entries[0])
+        setStatus('Symbols ready', 'Click a symbol for actions. F12 goes to its declaration. Shift+F12 finds usages.')
+      } else setStatus('No symbols in diff')
+    } catch (error) {
+      if (!isCurrent()) return
+      setStatus('Navigation unavailable', error?.message || 'Could not load code navigation.')
+      retry.hidden = false
+    } finally {
+      loading = false
+    }
+  }
+
+  function activate(event, entry, action) {
+    if (!entry || !action || event.defaultPrevented || window.getSelection()?.isCollapsed === false) return
+    event.preventDefault()
+    event.stopPropagation()
+    setCurrent(entry)
+    const { row, id, line, column, element } = entry
+    select(row)
+    navigation.activate({ id, action, line, column, element })
+  }
+  for (const type of ['click', 'contextmenu']) {
+    scroller.addEventListener(type, event => activate(event, entryAt(event.target), navigationAction(event)))
+  }
+  scroller.addEventListener('focusin', event => {
+    const entry = entryAt(event.target)
+    if (entry) setCurrent(entry)
+  })
+  scroller.addEventListener('keydown', event => {
+    if (event.isComposing || event.defaultPrevented) return
+    const entry = entryAt(event.target)
+    if (entry && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+      ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      const next = entries[entries.indexOf(entry) + (event.key === 'ArrowLeft' ? -1 : 1)]
+      if (next) {
+        event.preventDefault()
+        event.stopPropagation()
+        next.element.focus()
+      }
+      return
+    }
+    if (entry) activate(event, entry, navigationAction(event))
+    else if (event.target === scroller) {
+      const action = navigationAction(event)
+      const chosen = getSelected()
+      const fallback = !chosen ? current : chosen.side === 'RIGHT'
+        ? (current?.row === chosen.row ? current : byRow.get(chosen.row)?.[0]) : undefined
+      if (action !== 'menu') activate(event, fallback, action)
+    }
+  })
+  retry.addEventListener('click', load)
+  load()
+}
+
+let nextHintId = 0
+
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onOpen, focusLine, focusSide, onSelect, demo = false, navigation, commentHint }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -128,11 +274,14 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   scroller.setAttribute('aria-label', 'Unified diff')
   const lines = element('div', 'rd-lines')
   scroller.append(lines)
-  panel.append(toolbar, scroller)
+  panel.append(toolbar)
 
+  const hasLines = rows.some(row => row.left > 0 || row.right > 0)
   const firstNewLine = rows.find(row => row.kind === 'add')?.right ?? rows.find(row => row.right > 0)?.right
   const isDeleted = ['delete', 'deleted', 'remove', 'removed', 'd'].includes(String(file?.status).toLowerCase())
   const open = typeof onOpen === 'function' && file && !isDeleted ? button('Open in code', 'rd-open') : null
+  const commentable = canComment && typeof onComment === 'function' && !commentHint
+  const addHeaderComment = commentable && hasLines ? button('Comment', 'rd-view rd-comment-action') : null
   const mode = element('div', 'rd-view-controls')
   const wrap = button('Wrap', 'rd-view')
   const split = button('Split', 'rd-view rd-split-button')
@@ -140,15 +289,58 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   split.title = 'Show previous and current lines side by side'
   wrap.setAttribute('aria-pressed', 'false')
   split.setAttribute('aria-pressed', 'false')
-  mode.append(wrap, split)
-  if (rows.some(row => row.left != null || row.right != null)) toolbar.append(mode)
+  if (hasLines) mode.append(wrap, split)
+  const navStatus = navigation && element('span', 'rd-nav-status')
+  const retry = navigation && button('Retry', 'rd-view rd-nav-retry')
+  if (navigation) {
+    navStatus.setAttribute('role', 'status')
+    retry.hidden = true
+    retry.title = 'Retry loading code navigation'
+    mode.prepend(navStatus, retry)
+  }
+  if (addHeaderComment) {
+    addHeaderComment.title = 'Comment on the selected line'
+    mode.append(addHeaderComment)
+  }
+  let closeHint, hintPanel
+  if (commentHint) {
+    const toggle = button('Comments off', 'rd-view rd-comment-action')
+    hintPanel = element('div', 'rd-comment-hint')
+    hintPanel.id = 'rd-comment-hint-' + ++nextHintId
+    hintPanel.tabIndex = -1
+    hintPanel.setAttribute('role', 'region')
+    hintPanel.setAttribute('aria-label', 'Why comments are off')
+    toggle.setAttribute('aria-controls', hintPanel.id)
+    toggle.setAttribute('aria-expanded', 'false')
+    hintPanel.hidden = true
+    const dismiss = button('Dismiss', 'rd-view')
+    hintPanel.append(element('span', '', commentHint), dismiss)
+    closeHint = () => {
+      hintPanel.hidden = true
+      toggle.setAttribute('aria-expanded', 'false')
+      toggle.focus({ preventScroll: true })
+    }
+    dismiss.addEventListener('click', closeHint)
+    toggle.addEventListener('click', () => {
+      if (!hintPanel.hidden) closeHint()
+      else {
+        hintPanel.hidden = false
+        toggle.setAttribute('aria-expanded', 'true')
+        hintPanel.focus({ preventScroll: true })
+      }
+    })
+    mode.append(toggle)
+    panel.append(hintPanel)
+  }
   let isSplit = false
   let selected, composer, outsideComments
   let openLine = firstNewLine || 1
   if (open) {
     open.addEventListener('click', () => onOpen(openLine))
-    toolbar.append(open)
+    mode.append(open)
   }
+  if (mode.childElementCount) toolbar.append(mode)
+  panel.append(scroller)
 
   function displayRow(row, side) {
     return isSplit && side === 'LEFT' && row.oldNode ? row.oldNode : row.node
@@ -172,9 +364,15 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     if (returnFocus) trigger.focus({ preventScroll: true })
   }
 
+  function revealComposer(draft) {
+    draft.node.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const target = draft.pending ? draft.node : draft.input
+    target.focus({ preventScroll: true })
+  }
+
   function startComposer(row, trigger) {
     if (composer && (composer.pending || root.dataset.dirty === 'true' || composer.row === row)) {
-      composer.input.focus()
+      revealComposer(composer)
       return
     }
     closeComposer()
@@ -242,11 +440,18 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
         input.focus()
       }
     })
-    input.focus()
+    revealComposer(draft)
   }
 
   panel.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !composer) return
+    if (event.key !== 'Escape') return
+    if (hintPanel && !hintPanel.hidden) {
+      event.preventDefault()
+      event.stopPropagation()
+      closeHint()
+      return
+    }
+    if (!composer) return
     event.preventDefault()
     event.stopPropagation()
     if (composer.pending || event.isComposing) return
@@ -265,9 +470,10 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const newLine = element('span', 'rd-number', row.right)
     const gutter = element('span', 'rd-gutter', row.marker)
     const code = element('code', 'rd-code')
+    if (!oldCopy) row.code = code
     if (isCSharp) highlight(code, row.text)
     else code.textContent = row.text
-    if (!oldCopy && canComment && typeof onComment === 'function' && (row.right > 0 || row.left > 0)) {
+    if (!oldCopy && commentable && (row.right > 0 || row.left > 0)) {
       const add = button('+', 'rd-add-comment')
       add.title = 'Add inline comment'
       add.setAttribute('aria-label', 'Add comment on ' + (row.right == null ? 'old line ' + row.left : 'new line ' + row.right))
@@ -279,6 +485,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     }
     node.append(oldLine, newLine, gutter, code)
     node.addEventListener('click', event => {
+      if (event.target.closest('.rd-symbol')) return
       select(row, oldCopy || (!isSplit && event.target === oldLine && row.left != null) ? 'LEFT' : undefined)
     })
     return node
@@ -415,4 +622,10 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       }
     })
   }
+  addHeaderComment?.addEventListener('click', () => {
+    const row = selected?.row || byLine.get('RIGHT:' + firstNewLine) || rows.find(row => row.left > 0)
+    if (row) startComposer(row, addHeaderComment)
+  })
+  if (navigation) attachNavigation(navigation, rows, scroller, navStatus, retry,
+    () => root.firstChild === panel, select, () => selected)
 }

@@ -5,6 +5,8 @@ const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').
 const icon = (name,cls='') => `<svg class="${cls}" aria-hidden="true"><use href="/icons.svg#${name}"/></svg>`
 const btn = (action, title, img, text='', cls='') => `<button data-action="${action}" class="${cls}" title="${esc(title)}">${img?icon(img):''}${text}</button>`
 const cs = '<b class="cs">C#</b>'
+const isCs = path => /\.cs$/i.test(path)
+const fileIcon = path => isCs(path)?cs:icon(/\.(json|asmdef|asmref)$/i.test(path)?'braces':'text')
 const badge = kind => kind==='File'?cs:`<b class="badge ${kind}">${kind[0]}</b>`
 const spacer = '<div class="spacer"></div>'
 const base = path => path.split('/').pop()
@@ -50,7 +52,7 @@ let visits=[], pos=-1, request=0, scope='all', suggestions=[], choice=0, timer, 
 const labels = {usages:'Find Usages',implementations:'Implementations',calls:'Outgoing Calls'}
 const actions = {}
 const handlers = {}
-const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc})
+const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet})
 const keys = {'Pull requests':'Alt 9','Git history':'Alt 8','Search Everywhere':'Ctrl K','Find in Files':'Ctrl Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
 function toast(msg){
@@ -74,6 +76,11 @@ async function api(route, params={}) {
     throw Error('Review snapshot expired')
   }
   if(response.status===409){if(reviews.active())reviews.outdated();else location.reload();throw Error('Snapshot changed')}
+  if(!response.ok && route==='file'){
+    if(response.status===413)throw Error('File exceeds the server size limit (--max-kib).')
+    if(response.status===415)throw Error('Binary, Git LFS or unsupported text encoding. No text preview available.')
+    if(response.status===404)throw Error('File missing or excluded by the repository filters.')
+  }
   if(!response.ok) throw Error('Cannot load '+route)
   return response.json()
 }
@@ -90,7 +97,8 @@ async function documentFor(path){
   if(status.preview) return api('file',{path,blame:false})
   return cached(documents,path,()=>api('file',{path,blame:false}))
 }
-const semanticReady = () => !!file && status?.ready && !file.pending
+const semanticReady = () => !!file && status?.ready && !file.pending && !file.plainText
+const noLinks = () => toast(file?.plainText?'Symbol navigation is available in C# files':'Symbol links are available after indexing')
 const fileState = () => status.stats.error?'Index failed':file.scanned?'Scanned · links pending':'Scan pending'
 async function loadBlame(){
   const doc=file
@@ -130,11 +138,12 @@ function renderSide(){
       for(const [sub,folder] of node.folders)walk(folder,sub,level+1)
       for(const i of node.files){
         const p=status.files[i]
-        html+=`<button class="row ${file?.path===p?'sel':''}" style="padding-left:${indent+33}px" title="${esc(p)}" data-file="${i}">${cs}<span>${esc(base(p))}</span></button>`
+        html+=`<button class="row ${file?.path===p?'sel':''}" style="padding-left:${indent+33}px" title="${esc(p)}" data-file="${i}">${fileIcon(p)}<span>${esc(base(p))}</span></button>`
       }
     }
     walk(treeRoot,status.stats.name,0)
   } else if(mode==='structure'){
+    if(file?.plainText)html='<div class="pad muted">File structure is available in C# files.</div>'
     if(file?.pending)html='<div class="pad muted">'+fileState()+'. Structure is available after indexing.</div>'
     file?.members.forEach(({declaration:d},i)=>{
       html+=`<button class="row" title="${esc(d.label)}" data-member="${i}">${badge(d.kind)}<span>${esc(d.label)}</span></button>`
@@ -148,7 +157,7 @@ function renderSide(){
 }
 
 function renderTabs(){
-  $('#tabs').innerHTML=tabs.map((p,i)=>`<button class="tab ${file.path===p?'active':''}" data-tab="${i}" title="${esc(p)}">${cs}${esc(base(p))}<span class="close" data-close="${i}">${icon('x','small')}</span></button>`).join('')
+  $('#tabs').innerHTML=tabs.map((p,i)=>`<button class="tab ${file.path===p?'active':''}" data-tab="${i}" title="${esc(p)}">${fileIcon(p)}${esc(base(p))}<span class="close" data-close="${i}">${icon('x','small')}</span></button>`).join('')
   $('#tabs .active')?.scrollIntoView({block:'nearest',inline:'nearest'})
   document.title=base(file.path)+' — '+status.stats.name+' · CodeAtlas'
 }
@@ -159,13 +168,14 @@ function renderPath(){
   if(!file)return
   const d=activeMember()
   const crumb=file.path.split('/').slice(0,-1).map(esc).join(icon('chevron-right','small'))
-  const end=(file.members.length?badge(file.members[0].declaration.kind):cs)+esc(shortName(file.path))
+  const end=(file.members.length?badge(file.members[0].declaration.kind):fileIcon(file.path))+esc(shortName(file.path))
   const method=d && ['Method','Constructor'].includes(d.kind) ? icon('chevron-right','small')+badge(d.kind)+esc(d.text.slice(d.column-1,d.column-1+d.length)):''
   $('#path').innerHTML='<div id="crumbs">'+crumb+icon('chevron-right','small')+end+method+'</div>'+spacer+
     (file.pending?'<span class="fileProgress" role="status" title="'+(file.scanned?'This file has been scanned. Symbol navigation and usage counts become available when indexing finishes.':'Syntax highlighting is shown while this file waits to be scanned.')+'">'+fileState()+'</span>':'')+
     (file.assembly&&semanticReady()?btn('assemblies','Explore assembly dependencies · '+file.assembly,'layers','<span class="clip">'+esc(file.assembly)+'</span>','assemblyBtn')+'<i></i>':'')+
     btn('blame','Toggle Git Blame (Alt+B)','git-commit-horizontal',blame&&file.loading?'Blame…':'Blame',blame?'on':'')+'<i></i>'+btn('share','Copy link to line (Ctrl+Shift+L)','link')
-  $('#location').innerHTML=icon('boxes')+esc(status.stats.name)+icon('chevron-right','small')+crumb+icon('chevron-right','small')+cs+esc(base(file.path))
+  $('#location').innerHTML=icon('boxes')+esc(status.stats.name)+icon('chevron-right','small')+crumb+icon('chevron-right','small')+fileIcon(file.path)+esc(base(file.path))
+  $('#language').textContent=file.plainText?'Plain text':'C#'
   $('#cursor').textContent=line+':'+col
   $('[data-action=back]').disabled=pos<=0
   $('[data-action=next]').disabled=pos>=visits.length-1
@@ -287,6 +297,10 @@ async function openFile(hit,record=true,first=false){
   if(file&&record)remember()
   if(record){visits.splice(++pos);visits.push(hit)}
   file=data
+  if(data.plainText&&!status.files.includes(data.path)){
+    status.files.push(data.path)
+    buildTree()
+  }
   folds.clear()
   if(!tabs.includes(data.path))tabs.push(data.path)
   setPosition(hit.line||1,hit.column||1)
@@ -343,7 +357,7 @@ function renderResults(){
   if(resultIndex>=0)$('#hits .sel')?.scrollIntoView({block:'nearest'})
 }
 async function showResults(id,view='usages'){
-  if(!semanticReady())return toast('Symbol links are available after indexing')
+  if(!semanticReady())return noLinks()
   if(id==null)return toast('Select a symbol in the editor')
   result=await symbol(id)
   kind=view
@@ -360,7 +374,7 @@ async function chooseHit(i){
   await openFile(result[kind][resultIndex])
 }
 async function go(id){
-  if(!semanticReady())return toast('Symbol links are available after indexing')
+  if(!semanticReady())return noLinks()
   if(id==null)return toast('Select a symbol in the editor')
   const s=await symbol(id)
   if(s.declaration.file===file.path&&line===s.declaration.line&&col===s.declaration.column)
@@ -418,7 +432,7 @@ async function menu(id,x,y){
 }
 let nodes=[]
 async function diagram(id){
-  if(!semanticReady())return toast('Call hierarchy is available after indexing')
+  if(!semanticReady())return noLinks()
   if(id==null)return toast('Select a method first')
   const s=await symbol(id)
   if(!['Method','Constructor'].includes(s.kind))return toast('Select a method first')
@@ -802,12 +816,13 @@ async function start(){
   renderSide()
   const hash=new URLSearchParams(location.hash.slice(1))
   const initial=tabs[0]||status.files[0]
-  const direct=status.files.includes(hash.get('file'))
+  const requested=hash.get('file')
+  const direct=requested&&(!isCs(requested)||status.files.includes(requested))
   if(!initial)return editorMessage(status.preview?'Waiting for indexable files…':'No files in this snapshot')
   editorMessage('Opening file…')
   const seq=request
   try{
-    const method=status.ready&&status.stats.demo?
+    const method=!direct&&status.ready&&status.stats.demo?
       (await documentFor(initial)).members.find(m=>m.declaration.kind==='Method'):null
     if(request!==seq)return
     const hit=direct?{file:hash.get('file'),line:+hash.get('line'),column:+hash.get('col')}:method?.declaration||{file:initial}
@@ -816,12 +831,14 @@ async function start(){
     if(hash.has('pr')||hash.has('commit'))void reviews.fromLink(hash)
     if(method&&file?.path===initial&&line===method.declaration.line)await showResults(method.declaration.id)
   }catch(error){
-    if(!file)editorMessage('Could not open the initial file. Select another file in Solution.')
+    if(!file)editorMessage(error.message+' Select another file in Solution.')
     console.warn('[CodeAtlas] Initial file unavailable',error)
   }
 }
 async function finishPreview(update){
+  const extra=status.files.filter(path=>!isCs(path))
   status={...status,...update,preview:false}
+  status.files.push(...extra)
   documents.clear()
   symbols.clear()
   assemblyData=undefined
@@ -831,7 +848,7 @@ async function finishPreview(update){
   if(file&&paths.has(file.path)){
     renderSide()
     renderTabs()
-    await updateOpenFile()
+    if(!file.plainText)await updateOpenFile()
   }else{
     const missing=file?.path
     if(missing){

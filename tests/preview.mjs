@@ -71,16 +71,21 @@ try{
   assert(!preview.files.includes(untracked))
   assert(preview.history.some(revision=>revision.sha && sha.startsWith(revision.sha)))
 
-  const [file,openStatus,blame,results]=await Promise.all([
+  const [file,openStatus,blame,results,note]=await Promise.all([
     get('file',{sha,path}),
     get('status',{sha,path}),
     get('blame',{sha,path}),
     get('search',{sha,scope:'files',q:'Hit.cs'}),
+    get('file',{sha,path:'note.txt'}),
+    get('file',{sha:otherSha,path:'note.txt'},409),
     get('file',{sha,path:untracked},404),
     get('file',{sha,path:'Assets/Missing.cs'},404),
     get('file',{sha:otherSha,path},409),
   ])
   assert.equal(file.path,path)
+  assert.equal(note.plainText,true)
+  assert.deepEqual(note.lines,['ignored'])
+  assert(!preview.files.includes('note.txt'))
   assert.deepEqual(file.lines,[source])
   assert.equal(file.pending,true)
   assert.equal(typeof file.scanned,'boolean')

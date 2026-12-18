@@ -53,8 +53,25 @@ sealed class GitSource(string directory)
         return ReadBlobs(entries,maxKiB);
     }
 
+    // Look up a single tracked file without enumerating the Unity asset tree.
+    // Use the exact blob id and reject links, directories and submodules.
+    public (int Status,string? Text) ReviewText(string sha,string path,int maxKiB)
+    {
+        if (path.Length is 0 or > 8192 || path.Contains('\0') || path.Split('/').Any(s=>s is "" or "." or ".."))
+            return (404,null);
+        string row=Run("--literal-pathspecs","ls-tree","-lz","--full-tree",sha,"--",path);
+        int tab=row.IndexOf('\t');
+        if (tab<0 || !row.StartsWith("100",StringComparison.Ordinal) || row[(tab+1)..]!=path+"\0")
+            return (404,null);
+        var fields=row[..tab].Split(' ',StringSplitOptions.RemoveEmptyEntries);
+        if (fields.Length!=4 || fields[1]!="blob" || !long.TryParse(fields[3],out long size)) return (404,null);
+        if (size>maxKiB*1024L) return (413,null);
+        var text=ReadBlobs(new() { [path]=fields[2] },maxKiB,strictText:true).Single().Code;
+        return text==null ? (415,null) : (200,text);
+    }
+
     // Read immutable objects through a single process, independent of the checkout.
-    public IEnumerable<(string Path,string? Code)> ReadBlobs(Dictionary<string,string> entries, int maxKiB)
+    public IEnumerable<(string Path,string? Code)> ReadBlobs(Dictionary<string,string> entries, int maxKiB, bool strictText=false)
     {
         var info = StartInfo();
         info.RedirectStandardInput = true;
@@ -87,9 +104,10 @@ sealed class GitSource(string directory)
                 {
                     byte[] bytes = new byte[(int)size];
                     input.ReadExactly(bytes);
-                    using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, true);
-                    code = reader.ReadToEnd().ReplaceLineEndings("\n");
-                    if (code.Contains('\0') || code.StartsWith("version https://git-lfs.github.com/spec/")) code = null;
+                    using var reader = new StreamReader(new MemoryStream(bytes), strictText ? new UTF8Encoding(false,true) : Encoding.UTF8, true);
+                    try { code = reader.ReadToEnd().ReplaceLineEndings("\n"); }
+                    catch (DecoderFallbackException) when (strictText) { code=null; }
+                    if (code!=null && (code.Contains('\0') || code.StartsWith("version https://git-lfs.github.com/spec/"))) code = null;
                 }
                 else
                 {

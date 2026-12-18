@@ -95,13 +95,29 @@ async Task<List<Annotation>> Blame(string sha, string path, CancellationToken to
     finally { slots.Release(); }
 }
 
+async Task<IResult> ReviewText(string sha,string path,bool withBlame,bool blameOnly,CancellationToken token)
+{
+    if (path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase) || !options.InScope(path))
+        return Results.NotFound();
+    (int Status,string? Text) result;
+    await slots.WaitAsync(token);
+    try { result=await Task.Run(()=>git.ReviewText(sha,path,options.MaxKiB),token); }
+    finally { slots.Release(); }
+    if (result.Text==null) return Results.StatusCode(result.Status);
+    var rows=withBlame ? await Blame(sha,path,token) : [];
+    if (blameOnly) return Results.Ok(rows);
+    return Results.Ok(new { path, plainText=true, lines=result.Text.Split('\n'), blame=rows,
+        tokens=Array.Empty<object>(), members=Array.Empty<object>() });
+}
+
 app.MapGet("/api/blame", async (string path, string sha, CancellationToken token) =>
 {
     var snapshot=ForSha(sha);
     var pending=snapshot?.Preview;
     var data=snapshot?.Current;
     if (sha != (data?.Sha ?? pending?.Sha)) return Results.Conflict();
-    if (!(data?.Files.ContainsKey(path) ?? pending!.Blobs.ContainsKey(path))) return Results.NotFound();
+    if (!(data?.Files.ContainsKey(path) ?? pending!.Blobs.ContainsKey(path)))
+        return await ReviewText(sha,path,true,true,token);
     return Results.Ok(await Blame(sha,path,token));
 });
 app.MapGet("/api/assemblies", (string sha) =>
@@ -115,6 +131,9 @@ app.MapGet("/api/file", async (string path, string sha, bool? blame, Cancellatio
     var snapshot=ForSha(sha);
     var pending=snapshot?.Preview;
     var data=snapshot?.Current;
+    if (sha != (data?.Sha ?? pending?.Sha)) return Results.Conflict();
+    if (!path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase))
+        return await ReviewText(sha,path,blame==true,false,token);
     if (data == null && sha==pending?.Sha)
     {
         if (!pending.Blobs.ContainsKey(path)) return Results.NotFound();

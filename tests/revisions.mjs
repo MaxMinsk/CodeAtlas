@@ -29,13 +29,33 @@ try{
   write('Service.cs','public static class Service { public static int EarlierValue() => 17; }')
   write('Caller.cs','public class Caller { public int Read() => Service.EarlierValue(); }')
   write('Before.cs','public class Before {}')
+  const guide='Guide café.md'
+  const deleted='Retired.txt'
+  const untracked='Checkout-only.txt'
+  const binary='Binary.txt'
+  const lfs='Pointer.txt'
+  const oversized='Oversized.txt'
+  const oldGuide=['# Historical guide','Shared line from the first commit.']
+  const newGuide=['# Current guide','Shared line from the first commit.']
+  const retired=['Archived instructions.']
+  const writeLines=(path,lines)=>writeFileSync(join(repo,path),lines.join('\n'))
+  writeLines(guide,oldGuide)
+  writeLines(deleted,retired)
+  write(binary,'\0binary')
+  write(lfs,'version https://git-lfs.github.com/spec/v1\noid sha256:'+'0'.repeat(64)+'\nsize 8192')
+  write(oversized,'Oversized line.\n'.repeat(128))
   const earlier=commit('Historical snapshot')
 
   write('Service.cs','public static class Service { public static int CurrentValue() => 29; }')
   write('Caller.cs','public class Caller { public int Read() => Service.CurrentValue(); }')
   rmSync(join(repo,'Before.cs'))
   write('After.cs','public class After {}')
+  writeLines(guide,newGuide)
+  rmSync(join(repo,deleted))
   const primary=commit('Primary snapshot')
+  write(guide,'A different guide in the working tree.')
+  write(deleted,'An untracked replacement for the deleted file.')
+  write(untracked,'A file that only exists in the working tree.')
 
   const unreachable=git('commit-tree',primary+'^{tree}','-m','Unreachable snapshot')
   assert.notEqual(unreachable,primary)
@@ -48,7 +68,7 @@ try{
   probe.close()
   await released
   const origin='http://127.0.0.1:'+port
-  child=spawn('dotnet',[dll,'--repo',repo,'--ref','main','--offline','--no-cache','--port',port],{windowsHide:true})
+  child=spawn('dotnet',[dll,'--repo',repo,'--ref','main','--offline','--no-cache','--max-kib','1','--port',port],{windowsHide:true})
   closed=new Promise(done=>child.once('close',done))
   child.on('error',error=>{spawnError=error})
   for(const stream of [child.stdout,child.stderr]) stream.on('data',chunk=>{log=(log+chunk).slice(-12000)})
@@ -121,6 +141,34 @@ try{
   await request('file',{sha:earlier,path:'After.cs'},404)
   const primaryHistory=await request('history',{sha:primary})
   assert.deepEqual(primaryHistory.map(row=>row.message),['Primary snapshot','Historical snapshot'])
+
+  async function assertPlainText(sha,path,lines,commits){
+    const data=await request('file',{sha,path})
+    assert.deepEqual({
+      path:data.path,lines:data.lines,plainText:data.plainText,tokens:data.tokens,members:data.members,blame:data.blame
+    },{path,lines,plainText:true,tokens:[],members:[],blame:[]})
+    const blame=await request('blame',{sha,path})
+    assert.deepEqual(blame.map(row=>row.fullSha),commits)
+    const annotated=await request('file',{sha,path,blame:true})
+    assert.deepEqual(annotated.blame,blame)
+    assert.deepEqual(annotated.lines,lines)
+  }
+  await assertPlainText(earlier,guide,oldGuide,[earlier,earlier])
+  await assertPlainText(primary,guide,newGuide,[primary,earlier])
+  await assertPlainText(earlier,deleted,retired,[earlier])
+  for(const {sha,files} of [current,revision]){
+    for(const path of [guide,deleted,untracked,binary,lfs,oversized]) assert(!files.includes(path),path)
+    for(const route of ['file','blame']){
+      await request(route,{sha,path:'Missing.md'},404)
+      await request(route,{sha,path:untracked},404)
+      await request(route,{sha,path:binary},415)
+      await request(route,{sha,path:lfs},415)
+      await request(route,{sha,path:oversized},413)
+    }
+  }
+  await request('file',{sha:primary,path:deleted},404)
+  await request('blame',{sha:primary,path:deleted},404)
+
   assert.equal(git('rev-parse','HEAD'),primary,'Revision indexing must leave the checkout on its primary commit')
   assert.equal(git('symbolic-ref','--short','HEAD'),'main')
 
@@ -128,7 +176,7 @@ try{
   await loadRevision(primary,unreachable,404)
   await loadRevision(unreachable,earlier,409)
   await loadRevision(primary,earlier,403,null)
-  console.log('PASS: historical revision selection, independent indexes and checkout, and rejected revision requests')
+  console.log('PASS: historical revision selection, independent indexes and checkout, plain text and blame, and rejected requests')
 }catch(error){
   if(log) error.message+='\nServer log:\n'+log
   throw error

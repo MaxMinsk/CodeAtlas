@@ -116,10 +116,11 @@ sealed class Options
         return o;
     }
 
-    public bool Accepts(string path)
+    public bool Accepts(string path) => path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase) && InScope(path);
+
+    public bool InScope(string path)
     {
         bool Matches(string p) => path == p || path.StartsWith(p+"/",StringComparison.Ordinal);
-        return path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase)
-            && (Includes.Count == 0 || Includes.Any(Matches)) && !Excludes.Any(Matches);
+        return (Includes.Count == 0 || Includes.Any(Matches)) && !Excludes.Any(Matches);
     }
 }

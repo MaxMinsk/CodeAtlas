@@ -1,4 +1,17 @@
 #pulls{font-size:13px;color:#e6e9f0;gap:6px}
+.rd-comment-hint a{color:#a7c5ff}
+.rv-symbols{position:fixed;inset:auto;margin:0;min-width:min(254px,94vw);max-width:94vw;max-height:78vh;padding:5px;overflow:auto;background:#2b2d31;color:var(--text);border:1px solid #484b52;box-shadow:0 12px 36px #0008;border-radius:8px;font-size:13px}
+.rv-symbols::backdrop{background:transparent}
+.rv-symbols .rv-signature{margin:7px 10px 10px;max-width:min(420px,83vw);font:12px var(--mono);color:#b9bfcb;white-space:nowrap}
+.rv-symbols>button,.rv-hit-list button{width:100%;padding:7px 10px}
+.rv-matches{width:min(820px,94vw);padding:0}
+.rv-matches::backdrop{background:#11131855}
+.rv-matches .bar{position:sticky;top:0;background:var(--bar)}
+.rv-matches .bar code{color:var(--muted)}
+.rv-hit-list{padding:5px}
+.rv-hit-list button{display:grid;grid-template-columns:minmax(120px,35%) 1fr;text-align:left}
+.rv-hit-list button span{color:#99bef5;direction:rtl;text-align:left}
+.rv-hit-list code{font:12px var(--mono)}
 #reviewBack:not([hidden]){display:flex;padding:5px 9px;background:#303f58;border-radius:5px;color:#c1d7ff;white-space:nowrap;text-decoration:none}
 #reviewBack:hover{background:#415677}
 .revision header .brand{display:none}

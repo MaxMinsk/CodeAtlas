@@ -1,6 +1,7 @@
 import {renderDiff} from './diff.js'
+import {reviewNavigation} from './review-navigation.js'
 
-export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
+export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,snippet}){
   const root=document.getElementById('reviews')
   const find=selector=>root.querySelector(selector)
   const many=selector=>Array.from(root.querySelectorAll(selector))
@@ -84,7 +85,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
       body:JSON.stringify(body)
     }:{})})
     const data=await response.json().catch(()=>null)
-    if(!response.ok)throw Error(data?.error||'Unable to load review ('+response.status+')')
+    if(!response.ok)throw Object.assign(Error(data?.error||'Unable to load review ('+response.status+')'),{status:response.status})
     return data
   }
   function setLink(){
@@ -107,22 +108,30 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
   function localRevision(){
     return details && (!selected.number||selected.repo===config.origin) ? details.headSha||details.sha : null
   }
-  async function browse(line){
+  function revisionParams(id,row){
+    return row.number?{id,number:row.number,repo:row.repo,source:row.source}:{id}
+  }
+  async function browse(line,hit){
     const id=localRevision()
     if(!id||!proceed())return
-    const number=selected.number, seq=fileId
-    let target=details.files[focused]
-    if(target?.status==='removed'||!target?.path.toLowerCase().endsWith('.cs'))target=null
+    const seq=fileId
+    const target=details.files[focused]
+    const path=hit?.file||(!target?.binary&&target?.status!=='removed'?target?.path:null)
+    if(!selected.number&&id===getStatus().sha&&path){
+      close()
+      if(!obsolete)await openFile(hit||{file:path,line})
+      return
+    }
     const notice=find('.rv-notice')
     notice.hidden=false
     notice.textContent='Preparing '+short(id)+'…'
     try{
-      await request('revision',{id,...(number?{number,repo:selected.repo,source:selected.source}:{})},{})
+      await request('revision',revisionParams(id,selected),{})
       if(seq!==fileId||!proceed())return
       const url=new URL('/',location.origin)
       url.searchParams.set('revision',id)
       url.searchParams.set('back',location.hash.slice(1))
-      if(target)url.hash=new URLSearchParams({file:target.path,line:line||1,col:1})
+      if(path)url.hash=new URLSearchParams({file:path,line:hit?.line||line||1,col:hit?.column||1})
       location.assign(url)
     }catch(error){
       if(seq===fileId)notice.textContent=error.message
@@ -423,13 +432,15 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
         data.files[i]=file
       }
       const revision=localRevision()
-      const canOpen=revision&&(revision===getStatus().sha?getStatus().files.includes(path):path.toLowerCase().endsWith('.cs'))
-      const onOpen=canOpen?line=>{
-        if(!proceed())return
-        if(revision!==getStatus().sha)return browse(line)
-        close()
-        if(!obsolete)openFile({file:path,line})
-      }:null
+      const csharp=/\.cs$/i.test(path)
+      const canOpen=revision&&!file.binary&&file.status!=='removed'&&
+        (!csharp||revision!==getStatus().sha||getStatus().files.includes(path))
+      const onOpen=canOpen?line=>browse(line):null
+      const current=()=>active()&&!obsolete&&seq===fileId&&dest.isConnected
+      const navigation=canOpen&&csharp&&file.patch&&!getStatus().stats.textOnly&&
+        (!getStatus().stats.review||revision===getStatus().sha)
+        ?reviewNavigation({params:revisionParams(revision,row),path,current,request,getStatus,
+            jump:hit=>browse(null,hit),esc,icon,snippet}):null
       const onComment=async input=>{
         let c
         if(row.source==='demo'){
@@ -447,8 +458,22 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc}){
         anchor={line,side,head:data.headSha}
         setLink()
       }
-      renderDiff(dest,{file,comments:data.comments||[],canComment:demo||data.canComment,onOpen,onComment,
+      const canComment=(demo||data.canComment)&&!file.truncated&&!file.binary
+      const commentHint=canComment?null:
+        !row.number?'This is a commit diff. Open the pull request in Pull requests to comment on its changed lines.':
+        row.source==='git'?'Read-only Git refs. Sign in to GitHub CLI on the server (gh auth login), then restart CodeAtlas and refresh the PR.':
+        !data.canComment?'Sign in with gh auth login on the server and restart CodeAtlas. Locked PRs do not accept comments.':
+        file.binary?'Binary files do not support inline comments.':'This patch is incomplete. Open the PR on GitHub to comment.'
+      renderDiff(dest,{file,comments:data.comments||[],canComment,commentHint,onOpen,onComment,navigation,
         demo,onSelect,focusLine:position?.line,focusSide:position?.side})
+      if(commentHint&&!demo&&/^https:\/\/github\.com\//.test(data.pull?.url)){
+        const files=document.createElement('a')
+        files.textContent='Files changed on GitHub ↗'
+        files.href=data.pull.url+'/files'
+        files.target='_blank'
+        files.rel='noopener noreferrer'
+        dest.querySelector('.rd-comment-hint span')?.append(' ',files)
+      }
     }catch(error){
       if(seq===fileId)dest.innerHTML=note(error.message)+control('retry-file','Retry')
     }

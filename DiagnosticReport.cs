@@ -99,12 +99,26 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         bool documentsOnly=data?.DocumentsOnly??main.Preview?.DocumentsOnly??false;
         var groups=main.ErrorGroups.Where(g=>g.Code.Length is >=4 and <=7 && g.Code.StartsWith("CS",StringComparison.Ordinal)
             && g.Code.AsSpan(2).IndexOfAnyExceptInRange('0','9')<0).Take(100).ToArray();
+        var byProfile=stage.Number==3 && data?.Unity!=null
+            ? data.ErrorsByProfile().GroupBy(a=>a.Profile).Select(bucket=>new {
+                profile=bucket.Key, assembliesWithErrors=bucket.Count(),
+                errors=bucket.Sum(a=>a.Groups.Sum(g=>g.Count)),
+                missingReferences=bucket.Sum(a=>a.Groups.Where(g=>g.Code=="CS0012").Sum(g=>g.Count))
+            }).OrderByDescending(row=>row.errors).ToArray() : null;
+        var missing=groups.FirstOrDefault(g=>g.Code=="CS0012")?.Missing;
         var summary=new List<string>{
             $"CodeAtlas | {RuntimeInformation.ProcessArchitecture} | .NET {Environment.Version}",
             $"Index {(state.Failed?"failed":state.Busy?"running":state.Ready?"ready":"starting")} | stage {stage.Number} | {stage.Done}/{stage.Total} | skipped {stage.Skipped} | cache {state.Cache}",
             $"Roslyn errors {stage.Errors}"
         };
         if (documentsOnly) summary.Add("Documents only | No C# files in scope | Roslyn off");
+        if (state.Cache=="hit" && data!=null)
+            summary.Add($"Restored index built {data.Indexed:O} | No Roslyn reanalysis on this launch");
+        if (byProfile!=null)
+            foreach (var row in byProfile)
+                summary.Add($"Unity {row.profile} | {row.assembliesWithErrors} assemblies with errors | {row.errors} errors | CS0012 x {row.missingReferences}");
+        if (missing!=null)
+            summary.Add("CS0012 by missing assembly kind | "+string.Join(", ",missing.OrderByDescending(p=>p.Value).Select(p=>$"{p.Key} {p.Value}")));
         if (health!=null)
         {
             summary.Add($"Unity {health.EditorVersion??"unknown"} | source {health.Source} | {(options.UnityRefs==null?"automatic or Git only":"explicit folder")}");
@@ -128,7 +142,8 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
             accounts,
             roslyn=new {
                 stage.Errors,groups=groups.Select(g=>new { g.Code,g.Count,category=Category(g.Code),knownSymbols=KnownSymbols(g) }),
-                assembliesWithErrors=stage.Number==3?data?.AssembliesWithErrors:null
+                assembliesWithErrors=stage.Number==3?data?.AssembliesWithErrors:null,
+                byProfile, missingAssemblyKinds=missing
             },
             schemaVersion=1,capturedAt=DateTimeOffset.UtcNow,runtime=Runtime(),
             settings=new {

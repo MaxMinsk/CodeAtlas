@@ -40,6 +40,8 @@ sealed partial class CodeIndex(string sha)
     private List<SourceFile> files { get; init; } = [];
     private Dictionary<string,ErrorGroup[]> assemblyErrors { get; init; } = [];
     public int AssembliesWithErrors => assemblyErrors.Count;
+    public IEnumerable<(string Profile,ErrorGroup[] Groups)> ErrorsByProfile() =>
+        assemblyErrors.Select(pair=>(Unity?.ProfileKind(pair.Key)??"default",pair.Value));
     // An interface implementation can be inherited from a method in a different assembly.
     private Dictionary<(int Symbol,int Edge),string> implementationOrigins { get; init; } = [];
     // Trigram postings point to files, not individual lines. Recheck candidates for exact matches.
@@ -115,7 +117,7 @@ sealed partial class CodeIndex(string sha)
             [CSharpCompilation.Create("CodeAtlasSnapshot",trees,
                 standard.Concat(options.Libraries).Distinct().Select(p=>MetadataReference.CreateFromFile(p)),settings)];
         var active = compilations.Where(c=>reuse==null || reuse.Rebuild.Contains(c.AssemblyName!)).ToArray();
-        Bind(active,active.Sum(c=>c.SyntaxTrees.Length),progress,diagnostics,reuse);
+        Bind(active,active.Sum(c=>c.SyntaxTrees.Length),progress,diagnostics,reuse,unity);
         Diagnostics = diagnostics.Snapshot();
     }
 
@@ -126,7 +128,7 @@ sealed partial class CodeIndex(string sha)
         _ => s?.Kind.ToString() ?? ""
     };
 
-    private void Bind(CSharpCompilation[] compilations, int total, Action<Stage> progress, ErrorSummary diagnostics, Reuse? reuse)
+    private void Bind(CSharpCompilation[] compilations, int total, Action<Stage> progress, ErrorSummary diagnostics, Reuse? reuse, UnityGraph? unity)
     {
         var bySymbol = new Dictionary<ISymbol,SymbolEntry>(SymbolEqualityComparer.Default);
         var declarations = new Dictionary<(SyntaxTree,int),ISymbol>();
@@ -233,8 +235,12 @@ sealed partial class CodeIndex(string sha)
                 foreach (var diagnostic in model.GetDiagnostics())
                 {
                     if (diagnostic.Severity != DiagnosticSeverity.Error) continue;
-                    diagnostics.Add(diagnostic,tree.FilePath);
-                    local.Add(diagnostic,tree.FilePath);
+                    // Use the compiler identity, never parse or export names from CS0012 messages.
+                    MissingKind? missing=diagnostic.Id=="CS0012" && unity!=null
+                        ? unity.MissingReference(compilation.GetUnreferencedAssemblyIdentities(diagnostic).FirstOrDefault()?.Name)
+                        : null;
+                    diagnostics.Add(diagnostic,tree.FilePath,missing);
+                    local.Add(diagnostic,tree.FilePath,missing);
                     if (++Errors <= 3) Console.WriteLine($"Roslyn: {diagnostic.Id} at {tree.FilePath}:{diagnostic.Location.GetLineSpan().StartLinePosition.Line+1}");
                 }
                 var file = Files[tree.FilePath];

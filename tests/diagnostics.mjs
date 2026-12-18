@@ -72,7 +72,7 @@ async function wait(callback,message){
   throw Error(message)
 }
 
-async function start(desktop){
+async function start(desktop,caching=false){
   let address
   const mode=desktop?['--desktop']:[]
   if(!desktop){
@@ -83,7 +83,8 @@ async function start(desktop){
     address='http://127.0.0.1:'+port
     mode.push('--port',String(port))
   }
-  const child=spawn(command,[...entry,'--repo',repo,'--ref',branch,'--no-cache','--offline','--unity','--watch','1',...mode],{env,windowsHide:true})
+  const cache=caching?['--cache-dir',join(workspace,'cache')]:['--no-cache']
+  const child=spawn(command,[...entry,'--repo',repo,'--ref',branch,...cache,'--offline','--unity','--watch','1',...mode],{env,windowsHide:true})
   const closed=once(child,'close')
   let stdout='',stderr=''
   child.stdout.on('data',chunk=>stdout+=chunk)
@@ -149,6 +150,7 @@ try{
   assert.equal(local.unity.health.source,'git')
   assert.equal(local.unity.health.coreModule,false)
   assert.equal(local.roslyn.assembliesWithErrors,1)
+  assert.deepEqual(local.roslyn.byProfile,[{profile:'git',assembliesWithErrors:1,errors:local.index.errors,missingReferences:0}])
   assert(local.roslyn.groups.some(g=>g.code==='CS0246' && g.knownSymbols.includes('UnityEngine')))
   assert.match(local.summary,/CS0246 x 2/)
   assert.match(local.summary,/Unity DLLs are not loaded/)
@@ -168,6 +170,31 @@ try{
   assert(failure.components.includes('git'))
   assert.equal((await sidecar.report()).index.failed,true)
   await sidecar.close()
+  // A transitive source type needs an explicit assembly reference in the leaf.
+  // Classify the missing identity without exporting it, including on cache hits.
+  for(const [id,refs,code] of [
+    ['PrivateBase',[],'public class Parent {}'],
+    ['PrivateMiddle',['PrivateBase'],'public class Middle : Parent {}'],
+    ['PrivateLeaf',['PrivateMiddle'],'public class Leaf : Middle {}']
+  ]){
+    privateValues.push(id)
+    const dir=join(repo,'Assets',id)
+    mkdirSync(dir)
+    writeFileSync(join(dir,id+'.asmdef'),JSON.stringify({name:id,references:refs}))
+    writeFileSync(join(dir,id+'.cs'),code)
+  }
+  git('add','.')
+  git('commit','-qm','transitive reference')
+  sha=git('rev-parse','HEAD')
+  for(const state of ['saved','hit']){
+    const checked=await start(false,true)
+    const report=await checked.report()
+    assert.equal(report.cache.state,state)
+    assert(report.roslyn.missingAssemblyKinds.Source>0)
+    assert.equal(report.roslyn.byProfile[0].missingReferences,report.roslyn.missingAssemblyKinds.Source)
+    assert.equal(report.summary.includes('Restored index built'),state==='hit')
+    await checked.close()
+  }
   console.log('PASS: browser ZIP, desktop periodic reports, structured failures, redaction, and desktop-only IPC policy')
 }catch(error){
   for(const session of sessions)console.error(session.log)

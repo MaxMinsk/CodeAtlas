@@ -2,24 +2,32 @@ using Microsoft.CodeAnalysis;
 using System.Globalization;
 
 record ErrorExample(string File, int Line, int Column, string Message);
-record ErrorGroup(string Code, int Count, ErrorExample[] Examples);
+enum MissingKind { Unknown, Source, Package, Engine, Framework, Other }
+record ErrorGroup(string Code, int Count, ErrorExample[] Examples, Dictionary<MissingKind,int>? Missing=null);
 
 sealed class ErrorSummary
 {
     private sealed class Bucket
     {
         public int Count;
+        public Dictionary<MissingKind,int>? Missing;
+        public void Track(MissingKind kind,int count)
+        {
+            Missing??=[];
+            Missing[kind]=Missing.GetValueOrDefault(kind)+count;
+        }
         public readonly List<ErrorExample> Examples = [];
     }
     private readonly Dictionary<string,Bucket> groups = [];
 
     // Keep counts for every error, but never hold Roslyn Diagnostics (or their trees).
-    public void Add(Diagnostic error, string file)
+    public void Add(Diagnostic error, string file, MissingKind? missing=null)
     {
         lock (groups)
         {
             if (!groups.TryGetValue(error.Id,out var group)) groups[error.Id]=group=new();
             group.Count++;
+            if (missing.HasValue) group.Track(missing.Value,1);
             if (group.Examples.Count>=3) return;
             var message=error.GetMessage(CultureInfo.InvariantCulture);
             if (message.Length>320) message=message[..320]+"…";
@@ -36,6 +44,8 @@ sealed class ErrorSummary
         {
             if (!groups.TryGetValue(error.Code,out var group)) groups[error.Code]=group=new();
             group.Count += error.Count;
+            if (error.Missing!=null)
+                foreach (var (kind,count) in error.Missing) group.Track(kind,count);
             foreach (var example in error.Examples)
             {
                 if (group.Examples.Count>=3) break;
@@ -48,6 +58,7 @@ sealed class ErrorSummary
     {
         lock(groups)
             return groups.OrderByDescending(pair=>pair.Value.Count).ThenBy(pair=>pair.Key)
-                .Select(pair=>new ErrorGroup(pair.Key,pair.Value.Count,pair.Value.Examples.ToArray())).ToArray();
+                .Select(pair=>new ErrorGroup(pair.Key,pair.Value.Count,pair.Value.Examples.ToArray(),
+                    pair.Value.Missing==null?null:new(pair.Value.Missing))).ToArray();
     }
 }

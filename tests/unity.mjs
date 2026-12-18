@@ -39,7 +39,7 @@ await once(probe,'listening')
 const port=String(probe.address().port)
 probe.close()
 await once(probe,'close')
-async function check(state,extra=[],cycle=false,fallback=false){
+async function check(state,extra=[],cycle=false,fallback=false,isolated=false){
   const proc=spawn('dotnet',[dll,'--repo',cwd,'--unity',
     '--cache-dir',join(cwd,'cache'),'--port',port,...extra],{windowsHide:true})
   let log=''
@@ -59,7 +59,12 @@ async function check(state,extra=[],cycle=false,fallback=false){
       if(!status.ready)continue
       const {sha,stats}=status
       assert.equal(stats.cache.state,state)
-      assert.equal(stats.progress.errors,0,log)
+      assert.equal(stats.progress.errors,isolated?1:0,log)
+      if(isolated){
+        const {stats:details}=await get('status?details=true')
+        assert.equal(details.diagnostics[0].code,'CS0234')
+        assert.equal(details.diagnostics[0].examples[0].file,'game/Assets/Editor/Isolated.cs')
+      }
       assert.equal(stats.unity.textOnly,1)
       const {assemblies,warnings}=await get('assemblies?sha='+sha)
       if(cycle){
@@ -137,7 +142,10 @@ assert.throws(()=>execFileSync('dotnet',[...cli,...args,'--benchmark'],{stdio:'p
 // A project imported without loose Editor scripts has no Editor response
 // file. The new script in the Git snapshot still needs a package reference.
 write('Assets/Editor/Editor.cs','class Editor : S { void Log() => System.Console.WriteLine(1); }')
-git('add','Assets/Editor/Editor.cs')
+// Bee can add a package to an ordinary asmdef without a matching name or
+// unresolved GUID in its Git references (e.g. test assembly dependencies).
+write('game/Assets/UsesPackage.cs','class UsesPackage { void Log() => System.Console.WriteLine(2); }')
+git('add','Assets/Editor/Editor.cs','game/Assets/UsesPackage.cs')
 git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','--no-gpg-sign','-qm','editor fallback')
 const runtime=join(root,version,'System.Runtime.dll')
 const consoleRef=join(cwd,dag,'System.Console.ref.dll')
@@ -149,6 +157,15 @@ for(const {name} of graph.assemblies){
 copyFileSync(join(root,version,'System.Console.dll'),consoleRef)
 await check('saved',['--unity-refs',project],false,true)
 await check('hit',['--unity-refs',project],false,true)
+const implicitPack=join(cwd,'implicit-bundle')
+execFileSync('dotnet',[...cli,'--unity-refs',project,'--export-unity-refs',implicitPack],{stdio:'pipe'})
+await check('saved',['--unity-refs',implicitPack],false,true)
+// A neighbouring asmdef has no such compiler input. Do not grant it Game's package.
+write('game/Assets/Editor/Isolated.cs','class Isolated { void Log() => System.Console.WriteLine(3); }')
+git('add','game/Assets/Editor/Isolated.cs')
+git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','--no-gpg-sign','-qm','isolate packages')
+await check('saved',['--unity-refs',project],false,true,true)
+await check('saved',['--unity-refs',implicitPack],false,true,true)
 
 write('pkg/Base.asmdef',{name:'Contracts'})
 for(const [name,other] of [['LoopA','LoopB'],['LoopB','LoopA']]){

@@ -91,20 +91,20 @@ sealed class UnityReferences
         }
     }
     public bool Has(string name) => profiles.ContainsKey(name);
+    public bool HasPackage(string name) => packages.ContainsKey(name);
     public bool HasCore(string name) => Has(name)?Summary.CoreProfiles.Contains(name):Summary.FallbackCore;
     private Settings For(string name) => profiles.GetValueOrDefault(name,fallback);
     public IEnumerable<string> Defines(string name) => For(name).Defines;
     public IEnumerable<string> Libraries(string name, HashSet<string> external)
     {
         var settings = For(name);
-        // GUIDs for dependencies outside Git cannot be mapped to names here.
         var predefined = name is "Assembly-CSharp" or "Assembly-CSharp-Editor";
-        var implicitRefs = predefined || external.Any(k=>k.StartsWith("GUID:",StringComparison.OrdinalIgnoreCase));
-        // Unity may have compiled only asmdefs in this checkout. For a new
-        // predefined assembly, reuse package metadata already present in Bee.
-        // Do not broaden dependencies of asmdefs or an existing Editor profile.
+        // Bee injects package references (e.g. test runners) even for asmdefs
+        // with only local references. Keep this unit's compiler inputs. Both
+        // import paths exclude Git source assemblies, which the graph owns.
+        // Only a new predefined assembly without an rsp gets all packages.
         IEnumerable<string> packageNames = predefined && !Has(name) ? packages.Keys : settings.PackageNames;
-        var requested = implicitRefs ? packageNames.Concat(external) : external;
+        var requested = packageNames.Concat(external);
         return settings.Libraries.Concat(requested.Where(packages.ContainsKey).Select(n=>packages[n]));
     }
 

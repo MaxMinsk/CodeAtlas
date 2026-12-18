@@ -38,7 +38,8 @@ sealed partial class UnityGraph
     private int textOnly;
     private int fallbackAssemblies,assembliesWithoutCore;
     public bool HasCycles { get; private set; }
-    public string? ProfileKey => profile is null ? null : "implicit-packages-v3:"+profile.Key;
+    public string? ProfileKey => profile is null ? null :
+        (profile.IsEditor ? "implicit-packages-v3:" : "bee-packages-v4:")+profile.Key;
     public UnityHealth Health { get; private set; }
     public void ExportReferences(string path) =>
         (profile ?? throw new InvalidOperationException("Exporting Unity references requires --unity-refs.")).Export(path);
@@ -319,6 +320,22 @@ sealed partial class UnityGraph
     }
 
     public bool UsesPack => profile?.IsPack == true;
+    public string ProfileKind(string name) => profile switch {
+        null => "git", { IsEditor:true } => "editor",
+        _ when !profile.Has(name) => "fallback",
+        _ => profile.HasCore(name) ? "matchedWithCore" : "matchedWithoutCore"
+    };
+    public MissingKind MissingReference(string? name)
+    {
+        if (name==null) return MissingKind.Unknown;
+        if (units.ContainsKey(name)) return MissingKind.Source;
+        if (profile?.HasPackage(name)==true) return MissingKind.Package;
+        if (name is "UnityEngine" or "UnityEditor" || name.StartsWith("UnityEngine.",StringComparison.Ordinal)
+            || name.StartsWith("UnityEditor.",StringComparison.Ordinal)) return MissingKind.Engine;
+        if (name is "netstandard" or "mscorlib" or "System" || name.StartsWith("System.",StringComparison.Ordinal))
+            return MissingKind.Framework;
+        return MissingKind.Other;
+    }
     public object Summary => new {
         assemblies=Active.Count(), edges=Active.Sum(u=>u.Dependencies.Count(n=>units[n].Files>0)),
         external=Active.SelectMany(u=>u.External).Distinct().Count(), textOnly,

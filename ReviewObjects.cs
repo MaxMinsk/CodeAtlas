@@ -5,10 +5,14 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
+// Only controlled labels and counters go to diagnostics. Never retain Git stderr.
+record ReviewFetchStatus(DateTimeOffset Started,string Auth,string Transport,string Stage,
+    bool Completed=false,string? Failure=null,int? ExitCode=null);
+
 sealed class ReviewObjects
 {
     private static readonly Regex Origin = new(
-        @"\A(?:https://(?:[a-z0-9][a-z0-9-]{0,38}@)?github\.com/|ssh://git@github\.com/|git@github\.com:)(?<repo>[a-z0-9-]+/[a-z0-9_.-]+)\z",
+        @"\A(?:https://(?:[a-z0-9][a-z0-9_-]{0,38}@)?github\.com/|ssh://git@github\.com/|git@github\.com:)(?<repo>[a-z0-9-]+/[a-z0-9_.-]+)\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private readonly GitSource source;
     private readonly string expectedRepo;
@@ -25,16 +29,30 @@ sealed class ReviewObjects
     }
 
     public string ObjectsDirectory { get; }
+    private ReviewFetchStatus? status;
+    public ReviewFetchStatus? Status => Volatile.Read(ref status);
+    // ReviewIndex serializes all object requests, including background warmup.
+    private void Report(ReviewFetchStatus next) => Volatile.Write(ref status,next);
+    private void Stage(string stage) => Report(Status! with {Stage=stage});
+    private void Fail(string reason,int? exit=null) =>
+        Report(Status! with {Failure=reason,Completed=true,ExitCode=exit});
 
-    public async Task<string> Fetch(int number, CancellationToken token)
+    public async Task Fetch(int number,string expectedSha,GithubReviews? provider,CancellationToken token)
     {
         if (number <= 0) throw new ArgumentException("Invalid pull request number.", nameof(number));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
         var active = timeout.Token;
+        if (provider?.AuthMode=="anonymous") provider=null;
+        Report(new(DateTimeOffset.UtcNow,provider?.AuthMode??"origin","unknown","origin"));
         try
         {
             string origin = await ReadOrigin(active);
+            // Only the provider that verified this PR head can supply GitHub
+            // credentials. Git-only PRs continue to use the original transport.
+            if (provider!=null) origin="https://github.com/"+expectedRepo+".git";
+            Report(Status! with {Transport=origin.StartsWith("https://",StringComparison.OrdinalIgnoreCase)?"https":"ssh"});
+            Stage("sourceObjects");
             string sourceObjects = (await Git(source.Root, active, "rev-parse", "--path-format=absolute", "--git-path", "objects")).TrimEnd('\r', '\n');
             string format = (await Git(source.Root, active, "rev-parse", "--show-object-format")).Trim();
             if (!Path.IsPathFullyQualified(sourceObjects) || sourceObjects.Contains('\r') || sourceObjects.Contains('\n') ||
@@ -45,6 +63,7 @@ sealed class ReviewObjects
             if (Within(canonicalCache, ResolveDirectory(source.Root)) || Within(canonicalCache, ResolveDirectory(Path.GetDirectoryName(sourceObjects)!)))
                 throw new ReviewException(409, "The pull request object cache must be outside the source repository.");
 
+            Stage("cache");
             Directory.CreateDirectory(cache);
             await using var gate = await OpenLock(active);
             if (!File.Exists(Path.Combine(cache, "HEAD")))
@@ -67,6 +86,7 @@ sealed class ReviewObjects
                 throw new ReviewException(409, "The pull request object cache is associated with a different object database.");
 
             // Resolve credential-aware Git config offline and reject URL rewrites before any network command.
+            Stage("validateUrl");
             string url = (await Git(cache, active, "ls-remote", "--get-url", "--", origin)).TrimEnd('\r', '\n');
             if (!string.Equals(url, origin, StringComparison.Ordinal))
                 throw new ReviewException(409, "Git URL rewriting changed the validated GitHub origin.");
@@ -78,19 +98,33 @@ sealed class ReviewObjects
                 "+refs/pull/" + pull + "/head:" + localRef];
             if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 fetch = ["-c", $"http.{url}.followRedirects=false", "-c", $"http.{url}.sslVerify=true", ..fetch];
-            await Git(cache, active, fetch);
+            Stage("fetch");
+            await RunGit(cache,active,fetch,provider,url);
+            Stage("verify");
             string sha = (await Git(cache, active, "rev-parse", "--verify", "--end-of-options", localRef + "^{commit}")).Trim();
             if (sha.Length != (format == "sha1" ? 40 : 64) || !sha.All(char.IsAsciiHexDigit))
                 throw new ReviewException(502, "Git returned an invalid pull request object ID.");
-            return sha;
+            if (sha!=expectedSha)
+            {
+                Fail("headChanged");
+                throw new ReviewException(409,"The PR head changed during fetch. Refresh the diff.");
+            }
+            Report(Status! with {Completed=true,ExitCode=0});
+        }
+        catch (ReviewException e)
+        {
+            if (Status?.Failure==null) Fail(e.Status==401?"authentication":"validation");
+            throw;
         }
         catch (OperationCanceledException)
         {
+            Fail(token.IsCancellationRequested?"canceled":"timeout");
             token.ThrowIfCancellationRequested();
             throw new ReviewException(504, "The pull request object fetch timed out.");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
         {
+            Fail(e is Win32Exception?"process":e is UnauthorizedAccessException?"accessDenied":"io");
             throw new ReviewException(502, "The pull request object cache is unavailable.");
         }
     }
@@ -138,18 +172,24 @@ sealed class ReviewObjects
         return resolved;
     }
 
-    private async Task<string> Git(string directory, CancellationToken token, params string[] args)
+    private Task<string> Git(string directory,CancellationToken token,params string[] args) =>
+        RunGit(directory,token,args,null,null);
+
+    private async Task<string> RunGit(string directory,CancellationToken token,string[] args,GithubReviews? provider,string? url)
     {
         token.ThrowIfCancellationRequested();
         var info = new ProcessStartInfo("git") {
             WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding=Encoding.UTF8
         };
         foreach (string key in info.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase) &&
             k.ToUpperInvariant() is not ("GIT_CONFIG_GLOBAL" or "GIT_CONFIG_SYSTEM" or "GIT_CONFIG_NOSYSTEM")).ToArray())
             info.Environment.Remove(key);
         info.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        info.Environment["LC_ALL"]="C";
+        info.Environment.Remove("GH_DEBUG");
+        info.Environment.Remove("CODEATLAS_REVIEW_AUTH");
         info.Environment["GIT_OPTIONAL_LOCKS"] = "0";
         info.Environment["GIT_NO_LAZY_FETCH"] = "1";
         info.Environment["GIT_ALLOW_PROTOCOL"] = "https:ssh";
@@ -157,17 +197,20 @@ sealed class ReviewObjects
         info.Environment["SSH_ASKPASS_REQUIRE"] = "never";
         info.Environment["GIT_SSH_COMMAND"] = "ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=yes";
         foreach (string arg in new[] { "-c", "core.hooksPath=" + Path.Combine(cache, "disabled-hooks"), "-c", "credential.interactive=false",
-            "-c", "core.askPass=", "-c", "http.followRedirects=false", "-c", "http.sslVerify=true", "-c", "fetch.fsckObjects=true" }.Concat(args))
+            "-c", "core.askPass=", "-c", "http.followRedirects=false", "-c", "http.sslVerify=true", "-c", "fetch.fsckObjects=true" })
             info.ArgumentList.Add(arg);
+        if (provider!=null) await provider.ConfigureReviewFetch(info,url!,token);
+        foreach (string arg in args) info.ArgumentList.Add(arg);
         using var process = Process.Start(info)!;
+        info.Environment.Remove("CODEATLAS_REVIEW_AUTH");
         process.StandardInput.Close();
-        var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
+        var stderr = ReadOutput(process.StandardError, token,truncate:true);
         var stdout = ReadOutput(process.StandardOutput, token);
         try
         {
             await Task.WhenAll(process.WaitForExitAsync(token), stdout, stderr).WaitAsync(token);
             if (process.ExitCode != 0)
-                throw new ReviewException(502, "Git could not read the pull request objects. Check GitHub access and Git credentials.");
+                throw Failure(stderr.Result,process.ExitCode);
             return stdout.Result;
         }
         finally
@@ -177,7 +220,34 @@ sealed class ReviewObjects
         }
     }
 
-    private static async Task<string> ReadOutput(StreamReader reader, CancellationToken token)
+    private ReviewException Failure(string error,int exit)
+    {
+        bool Has(string fragment)=>error.Contains(fragment,StringComparison.OrdinalIgnoreCase);
+        ReviewException Problem(string reason,string message,int code=502)
+        {
+            Fail(reason,exit);
+            return new ReviewException(code,message);
+        }
+        if (Has("couldn't find remote ref")) return Problem("missingRef","PR head is no longer available. Refresh the review.",404);
+        if (Has("repository not found") || Has("error: 404"))
+            return Problem("notFound","GitHub could not find the repository or denied access to its contents. Check the account in Settings → Git & GitHub.",404);
+        if (Has("SAML") || Has("single sign-on")) return Problem("sso","GitHub requires organization SSO for this account.",403);
+        if (Has("error: 403") || Has("access denied")) return Problem("denied","GitHub denied Git read access. Check repository permissions and organization SSO.",403);
+        if (Has("authentication failed") || Has("could not read username") || Has("could not read password") ||
+            Has("terminal prompts disabled") || Has("error: 401") || Has("permission denied (publickey"))
+            return Problem("authentication","Git authentication failed. Choose an account with read access in Settings → Git & GitHub.",401);
+        if (Has("host key verification failed")) return Problem("hostKey","Git could not verify the SSH host key. Check your GitHub SSH configuration.");
+        if (Has("could not resolve") || Has("failed to connect") || Has("connection timed out"))
+            return Problem("network","Git could not connect to GitHub. Check your network or VPN.");
+        if (Has("certificate") || Has("SSL connect")) return Problem("tls","Git could not verify the HTTPS connection to GitHub.");
+        if (Has("no space left")) return Problem("diskFull","The review object cache has run out of disk space.");
+        if (Has("unknown option") || Has("unknown switch")) return Problem("unsupportedGit","Git rejected a required option. Check the installed Git version.");
+        if (Has("bad object") || Has("invalid object") || Has("missing blob") || Has("index-pack failed"))
+            return Problem("objects","Git could not verify the downloaded objects. Check the local clone and available disk space.");
+        return Problem("git",$"Git failed at {Status!.Stage} while loading PR objects (exit {exit}). Save diagnostics ZIP for details.");
+    }
+
+    private static async Task<string> ReadOutput(StreamReader reader, CancellationToken token,bool truncate=false)
     {
         const int limit = 16384;
         var output = new StringBuilder();
@@ -185,7 +255,7 @@ sealed class ReviewObjects
         int read;
         while ((read = await reader.ReadAsync(buffer.AsMemory(), token)) > 0)
             output.Append(buffer, 0, Math.Min(read, limit - output.Length));
-        if (output.Length == limit) throw new ReviewException(502, "Git returned unexpected pull request metadata.");
+        if (!truncate && output.Length == limit) throw new ReviewException(502, "Git returned unexpected pull request metadata.");
         return output.ToString();
     }
 }

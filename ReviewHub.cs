@@ -159,6 +159,7 @@ sealed class ReviewHub
                 RequireSession(context.Request);
                 Snapshot(sha);
                 if (id.Length!=sha.Length || !id.All(char.IsAsciiHexDigit)) throw new ReviewException(400,"Invalid revision.");
+                GithubReviews? provider=null;
                 if(branch!=null)
                 {
                     if(number!=null||remote==null)throw new ReviewException(400,"Choose one branch or PR.");
@@ -167,12 +168,13 @@ sealed class ReviewHub
                 else if (number is {} n)
                 {
                     if (repo==null || !Local(repo) || n<=0) throw new ReviewException(400,"Indexing requires the current repository.");
-                    string expected=source=="github" ? await accounts.Github(repo).Revision(n,token)
+                    if (source=="github") provider=accounts.Github(repo);
+                    string expected=provider!=null ? await provider.Revision(n,token)
                         : await LocalProvider(repo).Revision(sha,n,token);
                     if (id!=expected) throw new ReviewException(409,"PR changed. Refresh the diff before opening this revision.");
                 }
                 else id=CommitReview.Resolve(git,sha,id);
-                await revisions.Open(id,number,token,keepSource==true?sha:null);
+                await revisions.Open(id,number,token,keepSource==true?sha:null,provider);
                 return new {sha=id};
             },token));
         app.MapPost("/api/pull/comment",(HttpContext context,string sha,string repo,int number,

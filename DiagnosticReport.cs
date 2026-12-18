@@ -9,7 +9,7 @@ using Microsoft.CodeAnalysis.CSharp;
 // Copy only typed counters and timestamps, and translate text to closed vocabularies.
 sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revisions,Stopwatch uptime,ReviewHub reviews)
 {
-    public enum EventKind { Started, StatusChanged, IndexStarted, IndexReady, IndexFailed, FetchReady, FetchFailed, ServerFailed, AccountsChecked }
+    public enum EventKind { Started, StatusChanged, IndexStarted, IndexReady, IndexFailed, FetchReady, FetchFailed, ServerFailed, AccountsChecked, ReviewObjectsChecked }
 
     private const int EventLimit=32;
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web) {
@@ -112,6 +112,9 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         }
         var accounts=reviews.AccountHealth;
         summary.Add($"GitHub CLI {accounts.GhStatus} | saved accounts {accounts.GhAccountCount} | unverified {accounts.GhUnverifiedCount} | API {accounts.Access}");
+        var objects=revisions.ObjectStatus;
+        if (objects!=null)
+            summary.Add($"PR objects | {objects.Auth} over {objects.Transport} | {objects.Stage} | {objects.Failure??(objects.Completed?"success":"in progress")} | Git exit {objects.ExitCode?.ToString()??"n/a"}");
         if (groups.Length>0) summary.AddRange(groups.Take(15).Select(g=>$"{g.Code} x {g.Count}  {Category(g.Code)} {string.Join(", ",KnownSymbols(g))}"));
         return new {
             summary=string.Join("\n",summary)+"\n",
@@ -153,7 +156,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
             cache=new { state=state.Cache,bytes=cache.Bytes,warning=cache.Warning!=null },
             background=new {
                 git=new { attemptedAt=main.FetchTime,failed=fetchError },
-                pr=new { source=state.PrSource,checkedAt=Read<DateTimeOffset?>(monitor,"Checked"),open=Read<int?>(monitor,"Open"),
+                pr=new { objects,source=state.PrSource,checkedAt=Read<DateTimeOffset?>(monitor,"Checked"),open=Read<int?>(monitor,"Open"),
                     building=state.PrBusy,pollFailed=prError,buildFailed=prBuildError,
                     retained=Read<int?>(monitor,"retained"),capacity=Read<int?>(monitor,"capacity"),active=Read<int?>(monitor,"active") }
             },

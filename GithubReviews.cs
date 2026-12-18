@@ -108,7 +108,7 @@ internal sealed partial class GithubReviews
     public async Task<ReviewHead[]> OpenHeads(CancellationToken token)
     {
         var result=await Request(repositoryPath+"/pulls?state=open&sort=updated&direction=desc&per_page=100",token);
-        return result.Body.EnumerateArray().Select(p=>new ReviewHead(Number(p,"number"),Text(Child(p,"head"),"sha")))
+        return result.Body.EnumerateArray().Select(p=>new ReviewHead(Number(p,"number"),Text(Child(p,"head"),"sha"),this))
             .Where(h=>h.Number>0 && IsSha(h.Sha)).ToArray();
     }
 

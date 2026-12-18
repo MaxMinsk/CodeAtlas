@@ -1,5 +1,7 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.RegularExpressions;
 
 record GithubAccount(string Mode,string Login);
@@ -112,4 +114,33 @@ internal sealed partial class GithubReviews
 
     public async Task CheckAccess(CancellationToken token) =>
         _=await Request(repositoryPath+"/pulls?state=open&per_page=1",token);
+
+    // This is used only by the isolated PR cache after the origin and any URL
+    // rewrites have been checked. Never change the active CLI user or Git config.
+    internal async Task ConfigureReviewFetch(ProcessStartInfo info,string url,CancellationToken token)
+    {
+        if (url!="https://github.com/"+repository+".git" || AuthMode=="anonymous")
+            throw new ReviewException(409,"The selected GitHub repository changed. Refresh the review.");
+        void Config(string setting)
+        {
+            info.ArgumentList.Add("-c");
+            info.ArgumentList.Add(setting);
+        }
+        Config("credential.helper=");
+        Config("http."+url+".extraHeader=");
+        if (cli.Value!=null)
+        {
+            // The unpinned API provider uses the active GitHub CLI account.
+            Config("credential.helper=!gh auth git-credential");
+            return;
+        }
+        // A pinned gh/Git account may be different from the CLI default. Reuse
+        // the API sign-in for this HTTPS request only. Keep it out of argv.
+        var value=selected!=null ? (await AccountAuthorization(token)).Parameter : accessToken;
+        if (string.IsNullOrWhiteSpace(value))
+            throw new ReviewException(401,"Select a GitHub account in Settings → Git & GitHub.");
+        info.Environment["CODEATLAS_REVIEW_AUTH"]="Authorization: Basic "+
+            Convert.ToBase64String(Encoding.UTF8.GetBytes("x-access-token:"+value));
+        info.ArgumentList.Add("--config-env=http."+url+".extraHeader=CODEATLAS_REVIEW_AUTH");
+    }
 }

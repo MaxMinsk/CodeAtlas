@@ -1,4 +1,4 @@
-record ReviewHead(int Number,string Sha);
+record ReviewHead(int Number,string Sha,GithubReviews? Provider=null);
 
 // The primary branch is owned by the caller. Secondary revisions share a small
 // pool, and all builds still take the same Roslyn build semaphore.
@@ -14,6 +14,8 @@ sealed class ReviewIndex
     private readonly SemaphoreSlim requests=new(1);
     private readonly CancellationToken stop;
     private readonly ReviewObjects? objects;
+    public ReviewFetchStatus? ObjectStatus => objects?.Status;
+    public event Action? ObjectsChecked;
     private readonly object sync=new();
     private readonly Dictionary<string,Slot> pool=new(StringComparer.Ordinal);
     private long useOrder;
@@ -76,14 +78,14 @@ sealed class ReviewIndex
         }
     }
 
-    public async Task Open(string id,int? number,CancellationToken token,string? preserve=null)
+    public async Task Open(string id,int? number,CancellationToken token,string? preserve=null,GithubReviews? provider=null)
     {
         if (id==main.Sha) return;
         await requests.WaitAsync(token);
         try
         {
             lock (sync) if (AlreadyOpen(id)) return;
-            await EnsureObjects(id,number,token);
+            await EnsureObjects(id,number,provider,token);
             lock (sync)
             {
                 if (id==main.Sha || AlreadyOpen(id)) return;
@@ -98,14 +100,14 @@ sealed class ReviewIndex
         finally { requests.Release(); }
     }
 
-    private async Task EnsureObjects(string id,int? number,CancellationToken token)
+    private async Task EnsureObjects(string id,int? number,GithubReviews? provider,CancellationToken token)
     {
         try { if (git.Resolve(id)==id) return; }
         catch (InvalidOperationException) { }
         if (number==null || objects==null)
             throw new ReviewException(404,"Revision not available locally. Missing PR objects require an online server with disk caching.");
-        if (await objects.Fetch(number.Value,token)!=id)
-            throw new ReviewException(409,"The PR head changed during fetch. Refresh the diff.");
+        try { await objects.Fetch(number.Value,id,provider,token); }
+        finally { ObjectsChecked?.Invoke(); }
     }
 
     private int Capacity()
@@ -210,7 +212,7 @@ sealed class ReviewIndex
                 if (pool.GetValueOrDefault(head.Sha)?.Basis==Identity(branch)) return true;
                 if (!CanWarm(branch)) return false;
             }
-            await EnsureObjects(head.Sha,head.Number,stop);
+            await EnsureObjects(head.Sha,head.Number,head.Provider,stop);
         }
         finally { requests.Release(); }
 

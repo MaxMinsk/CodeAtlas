@@ -71,6 +71,8 @@ function contextGaps(hunks, data) {
     const left = Number(match[2] ?? 1), right = Number(match[4] ?? 1)
     const old = +match[1]+(left ? 0 : 1), next = +match[3]+(right ? 0 : 1)
     until(old, next, hunk.node)
+    hunk.range={old,next,left,right}
+    if (gaps.at(-1)?.anchor===hunk.node) hunk.beforeGap=gaps.at(-1)
     a = old+left
     b = next+right
   }
@@ -79,7 +81,7 @@ function contextGaps(hunks, data) {
 }
 
 export function smartDiff({panel, scroller, lines, rows, hunks, comparison, select, revealRow,
-  buildContext, contextChanged, previewCode, isSplit, syncTabStop}) {
+  buildContext, contextChanged, previewCode, isSplit, syncTabStop, restoreFull, showAllHunks, refreshHunks}) {
   const groups = changeGroups(rows)
   if (!groups.length) return
   const tools = el('div','sd-tools')
@@ -87,6 +89,12 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   const previous = action('↑','Previous change (Shift+F7)',()=>step(-1),'sd-step')
   const next = action('↓','Next change (F7)',()=>step(1),'sd-step')
   const state = el('span','sd-status','Reading context…')
+  const toggle = el('button','rd-view sd-full','Full file')
+  toggle.type='button'
+  toggle.disabled=true
+  toggle.title='Reading full file…'
+  toggle.setAttribute('aria-controls',panel.querySelector('.rd-scroll').id)
+  panel.querySelector('.rd-view-controls .rd-view:not(.rd-nav-retry)').before(toggle)
   const methods = el('select','sd-methods')
   methods.setAttribute('aria-label','Changed members')
   methods.hidden = true
@@ -95,6 +103,8 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   tools.append(previous,count,next,methods,state)
   panel.querySelector('.rd-scroll').before(tools)
   let data, gaps=[], members=[], visible=groups, current=-1
+  let full=false, chunks
+  comparison.signal?.addEventListener('abort',()=>chunks?.disconnect(),{once:true})
   const filters = new Set(), exceptions = new Set()
   const lookup = new Map()
   const cards = [], cardByRow = new Map()
@@ -133,7 +143,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   function applyFilters() {
     visible = []
     for (const group of groups) {
-      const hidden = filters.has(group.kind) && !exceptions.has(group) &&
+      const hidden = !full && filters.has(group.kind) && !exceptions.has(group) &&
         !group.rows.some(r=>r.leftNotes.childElementCount || r.rightNotes.childElementCount)
       group.hidden = hidden
       if (!hidden) visible.push(group)
@@ -144,6 +154,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       for (const unit of units) unit.hidden = hidden
       if (group.scope) group.scope.hidden = hidden
       group.notice?.remove()
+      group.notice=null
       if (hidden) {
         group.notice = action('Show '+group.rows.length+' lines · '+names[group.kind].toLowerCase(),
           'Reveal this change',()=>reveal(group.rows[0]),'sd-hidden')
@@ -168,20 +179,91 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
     tools.insertBefore(b,state)
   }
 
+  function setFull(value) {
+    full=value
+    panel.classList.toggle('sd-entire',full)
+    toggle.textContent=full?'Changes only':'Full file'
+    toggle.title=full?'Return to the diff for this file':'Show the entire file inline with changes highlighted'
+    toggle.setAttribute('aria-expanded',String(full))
+    showAllHunks(full)
+  }
+  toggle.onclick=()=>{
+    // Pin the nearest change, including when clicking a sticky file header
+    // several screens down. Never scroll into the neighbouring file.
+    const edge=Math.max(scroller.getBoundingClientRect().top,panel.querySelector('.rd-header').getBoundingClientRect().bottom)
+    const bounds=group=>{
+      const first=group.rows[0], card=cardByRow.get(first)
+      return (group.notice || (card?.compact ? card.node : container(first))).getBoundingClientRect()
+    }
+    let anchor, top
+    for (const group of groups) {
+      const rect=bounds(group)
+      if (!rect.height) continue
+      if (!anchor || Math.abs(rect.top-edge)<Math.abs(top-edge)) { anchor=group; top=rect.top }
+      if (rect.top>=edge) break
+    }
+    setFull(!full)
+    chunks?.disconnect()
+    for (const gap of gaps) fillGap(gap)
+    refreshHunks()
+    applyFilters()
+    const rect=anchor && bounds(anchor)
+    if (rect?.height) {
+      const start=panel.getBoundingClientRect().top-scroller.getBoundingClientRect().top
+      const target=Math.min(Math.max(edge+40,top),edge+scroller.clientHeight*.6)
+      scroller.scrollTop+=Math.max(Math.min(0,start),rect.top-target)
+    }
+  }
+
+  // Keep a large generated file scrollable without building both columns of
+  // every unchanged row up front. Mount each chunk only as it approaches.
+  function fullGap(gap,line,fragment) {
+    if (data.after.length<=1500) {
+      for (let n=gap.start;n<=gap.end;n++) fragment.append(line(n))
+      return
+    }
+    chunks??=new IntersectionObserver(entries=>{
+      for (const {target,isIntersecting} of entries) {
+        if (!isIntersecting || !target.isConnected || !full) continue
+        chunks.unobserve(target)
+        const part=document.createDocumentFragment()
+        for (let n=+target.dataset.start;n<=+target.dataset.end;n++)
+          part.append(buildContext(n+Number(target.dataset.offset),n,data.after[n-1]))
+        target.replaceWith(part)
+        contextChanged(+target.dataset.start,+target.dataset.end)
+      }
+    },{root:scroller,rootMargin:'1200px 0px'})
+    for (let start=gap.start;start<=gap.end;start+=96) {
+      const end=Math.min(start+95,gap.end)
+      const chunk=el('div','sd-chunk')
+      Object.assign(chunk.dataset,{start,end,offset:gap.old-gap.start})
+      chunk.style.height='calc('+ (end-start+1) +' * max(22px, 1lh))'
+      fragment.append(chunk)
+      chunks.observe(chunk)
+    }
+  }
   function fillGap(gap) {
     const node = gap.node
     const size = gap.end-gap.start+1
     const rest = size-gap.top-gap.bottom
     const bar = el('div','sd-gap-bar')
     const expand = (key,n) => {
-      const top = gap.anchor?.getBoundingClientRect().top
+      const next = gap.anchor?.nextElementSibling?.querySelector('.rd-row') || gap.anchor
+      const top = next?.getBoundingClientRect().top
       gap[key] += Math.min(n,rest)
       fillGap(gap)
-      if (key==='bottom' && gap.anchor) scroller.scrollTop += gap.anchor.getBoundingClientRect().top-top
+      refreshHunks()
+      if (key==='bottom' && next) scroller.scrollTop += next.getBoundingClientRect().top-top
     }
     const fragment = document.createDocumentFragment()
     function line(n) {
       return buildContext(gap.old+n-gap.start,n,data.after[n-1])
+    }
+    if (full) {
+      fullGap(gap,line,fragment)
+      node.replaceChildren(fragment)
+      contextChanged(gap.start,gap.end)
+      return
     }
     for (let i=0;i<gap.top;i++) fragment.append(line(gap.start+i))
     if (rest) {
@@ -189,17 +271,28 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       bar.append(action(rest+' unchanged '+(rest===1?'line':'lines'),'Expand unchanged context',()=>expand('top',Math.min(1000,rest))))
       if (gap.anchor && rest>20) bar.append(action('↑ 20','Show previous 20 lines',()=>expand('bottom',20)))
     }
-    if (rest<size) bar.append(action('Collapse','Collapse context',()=>{
+    const collapse=()=>{
       gap.top=gap.bottom=0
       fillGap(gap)
-      center(gap.anchor||node.querySelector('.sd-gap-bar'))
-    }))
-    fragment.append(bar)
+      refreshHunks()
+      const bar=node.querySelector('.sd-gap-bar')
+      bar.querySelector('button').focus({preventScroll:true})
+      center(bar)
+    }
+    if (rest) {
+      if (rest<size) bar.append(action('Collapse','Collapse context',collapse))
+      fragment.append(bar)
+    }
     for (let i=gap.bottom-1;i>=0;i--) fragment.append(line(gap.end-i))
+    if (!rest) {
+      const fold=action('−','Collapse context',event=>{event.stopPropagation();collapse()},'sd-fold-context')
+      fragment.querySelector('.rd-gutter').append(fold)
+    }
     node.replaceChildren(fragment)
     contextChanged(gap.start,gap.end)
   }
   function expandMember(member) {
+    if (full) return
     // Avoid mounting thousands of rows from generated methods in one frame.
     // The remaining gaps can still be expanded in chunks.
     let remaining=1000
@@ -238,6 +331,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
     if (!row) return
     methods.value=''
     expandMember(m)
+    refreshHunks()
     focus(row)
   }
 
@@ -341,8 +435,8 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       const foldable=card.complete && !shared.has(card) && !notes
       node.hidden=group.hidden
       if (!node.hidden) container(hits[0]).before(node)
-      card.compact=!node.hidden && !card.original && (foldable || !!preview)
-      toggle.hidden=!foldable && !preview
+      card.compact=!full && !node.hidden && !card.original && (foldable || !!preview)
+      toggle.hidden=full || (!foldable && !preview)
       if (preview) preview.hidden=!card.compact
       if (card.compact && foldable) for (const row of hits) container(row).hidden=true
       toggle.textContent=card.compact ? (foldable?'Show original':'Hide comparison') :
@@ -367,7 +461,8 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
 
   function decorate() {
     if (!data) return
-    const anchor = scroller.scrollTop > 0 && panel.getBoundingClientRect().top<=scroller.getBoundingClientRect().top &&
+    chunks?.disconnect()
+    const anchor = !full && scroller.scrollTop > 0 && panel.getBoundingClientRect().top<=scroller.getBoundingClientRect().top &&
       groups.find(g=>container(g.rows[0]).getBoundingClientRect().bottom>scroller.getBoundingClientRect().top)
     const top = anchor && container(anchor.rows[0]).getBoundingClientRect().top
     for (const gap of gaps) {
@@ -379,6 +474,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       if (!group.scope) continue
       container(group.scopeRow || group.rows[0]).before(group.scope)
     }
+    refreshHunks()
     applyFilters()
     if (anchor) {
       const first=anchor.rows[0], card=cardByRow.get(first)
@@ -460,11 +556,16 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
         state.textContent=data.analysis?'Text diff · syntax errors':'Text diff'
         state.title=data.analysis?'Could not parse both C# versions. No changes have been filtered.':'Context available'
       }
+      lines.style.setProperty('--rd-digits',String(Math.max(data.oldLength,data.after.length)).length+'ch')
+      toggle.hidden=!gaps.length && !cards.length
+      toggle.disabled=false
+      setFull(restoreFull && !toggle.hidden)
       decorate()
     } catch (error) {
       if (!comparison.current()) return
       state.textContent='Text diff · context unavailable'
       state.title=error.message || 'Unable to read this revision'
+      toggle.title=state.title
       const retry=action('Retry','Retry source comparison',()=>{
         retry.remove()
         state.textContent='Reading context…'
@@ -475,6 +576,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   }
   counter()
   // Most quick hops in the file list never require a second source read.
-  setTimeout(load,120)
-  return {decorate, jump, reveal, applyFilters, step}
+  const restoring=restoreFull ? load() : null
+  if (!restoring) setTimeout(load,120)
+  return {decorate, jump, reveal, applyFilters, step, restoring, full:()=>full || (!data && restoreFull)}
 }

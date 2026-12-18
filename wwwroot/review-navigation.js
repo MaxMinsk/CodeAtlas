@@ -139,9 +139,9 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
       placeMenu(popup,list?(innerWidth-popup.offsetWidth)/2:rect.left,list?innerHeight*.13:rect.bottom+6)
       popup.querySelector('button:not([data-dismiss])')?.focus({preventScroll:true})
     }
-    function follow(hit){
+    function follow(hit,action){
       popup.close()
-      if(current())return jump(hit)
+      if(current())return jump(hit,action)
     }
     let symbol
     try{
@@ -159,7 +159,7 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
     ]
     const title='<div class="clip rv-signature" title="'+esc(symbol.signature)+'">'+esc(symbol.signature)+'</div>'
     function choose(key){
-      if(key==='definition')return follow(symbol.declaration)
+      if(key==='definition')return follow(symbol.declaration,key)
       const hits=symbol[key]
       const label=actions.find(a=>a[0]===key)[1]
       show('<div class="bar"><strong>'+label+' ('+hits.length+')</strong>'+title+

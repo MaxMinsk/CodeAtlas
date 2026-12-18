@@ -35,6 +35,12 @@ export function reviewStream(port,files,{render,activate,remember,compact}){
   }
   const observer=new ResizeObserver(()=>{stabilize();schedule()})
   observer.observe(port)
+  // An inline expansion may scroll past the former end of the list to
+  // keep the change in view. Record that new end before ResizeObserver
+  // can mistake the adjustment for a scrollbar drag to the last file.
+  port.addEventListener('click',event=>{
+    if(active?.node.contains(event.target))lastStart=order.at(-1).node.offsetTop
+  },opts)
   port.addEventListener('scroll',()=>{
     scrolled=true
     // Lock the bottom edge immediately. A neighbour can finish loading
@@ -177,6 +183,11 @@ export function reviewStream(port,files,{render,activate,remember,compact}){
     if(slot!==active||closed||!view)return
     if(position && !draft)view.focusLine(position.line,position.side)
     else if(restore&&!draft){
+      // Wait for the original full-file height before clamping a saved offset.
+      if(view.restoring){
+        await view.restoring
+        if(slot!==active||closed||slot.view!==view)return
+      }
       port.scrollTop=slot.node.offsetTop+Math.min(restore,Math.max(0,slot.node.offsetHeight-1))
     }
     schedule()

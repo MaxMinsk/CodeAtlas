@@ -82,10 +82,69 @@ try {
   await checkPairing(page)
   await checkLocations(page)
   await checkFilteredReview(page)
+  await checkJoinedContext(page)
+  await checkLargeFile(page)
   assert.deepEqual(external,[])
   assert.deepEqual(errors,[])
   console.log('PASS: folding, split view, keyboard navigation, Markdown comments, drafts, scroll and deep links')
 }finally{await browser.close()}
+
+async function checkLargeFile(page){
+  await page.evaluate(()=>{
+    const file={path:'Long.txt',patch:'@@ -2001 +2001 @@\n-previous\n+updated'}
+    const after=Array.from({length:5000},(_,i)=>'Line '+(i+1))
+    after[2000]='updated'
+    window.render({file,navigation:null,comments:[],comparison:{path:file.path,sha:'a',current:()=>true,
+      load:async()=>({path:file.path,afterSha:'a',oldLength:5000,after,removed:['previous'],
+        blocks:[{oldStart:2001,newStart:2001,oldCount:1,newCount:1}]})}})
+  })
+  const scroll=page.locator('.rd-scroll')
+  const full=page.locator('.sd-full')
+  await full.click()
+  await page.getByText('Line 2000',{exact:true}).waitFor()
+  assert((await page.locator('.sd-extra').count())<1000)
+  await scroll.evaluate(el=>el.scrollTop=el.scrollHeight)
+  await page.getByText('Line 5000',{exact:true}).waitFor()
+  await page.locator('.rd-split-button').click()
+  await scroll.evaluate(el=>el.scrollTop=0)
+  await page.locator('.rd-right').getByText('Line 1',{exact:true}).waitFor()
+  await full.click()
+  assert.equal(await page.locator('.sd-chunk,.sd-extra').count(),0)
+  assert.equal(await page.locator('.sd-gap-bar').count(),2)
+}
+
+async function checkJoinedContext(page){
+  await page.evaluate(async()=>{
+    const {hasReviewLine}=await import('/diff.js')
+    const file={path:'Two.txt',patch:'@@ -1,2 +1,3 @@\n one\n+two\n three\n@@ -6,2 +7,2 @@\n-seven!\n+seven\n eight'}
+    const data={path:file.path,afterSha:'a',oldLength:7,
+      after:['one','two','three','four','five','six','seven','eight'],removed:['seven!'],
+      blocks:[{oldStart:2,newStart:2,oldCount:0,newCount:1},{oldStart:6,newStart:7,oldCount:1,newCount:1}]}
+    if(hasReviewLine(file,6)||!hasReviewLine(file,7)||!hasReviewLine(file,8))throw Error('Invalid declaration coordinates')
+    window.render({file,navigation:null,comments:[{id:1,line:7,side:'RIGHT',body:'Example'}],
+      comparison:{path:file.path,sha:'a',current:()=>true,load:async()=>data}})
+  })
+  const headers=page.locator('button.rd-hunk:visible')
+  await page.locator('.sd-gap-bar button').click()
+  assert.equal(await headers.count(),1)
+  assert.equal(await headers.first().textContent(),'@@ -1,7 +1,8 @@')
+  assert.equal(await page.locator('.sd-gap-bar').count(),0)
+  await headers.first().click()
+  assert.equal(await page.locator('.rd-row:visible,.rd-comment:visible').count(),0)
+  assert.match(await headers.first().getAttribute('data-fold-label'),/1 comment/)
+  await page.evaluate(()=>window.diff.focusLine(7,'RIGHT'))
+  assert.equal(await page.locator('.rd-row:visible').count(),9)
+  await page.locator('.rd-split-button').click()
+  assert.equal(await headers.count(),1)
+  await page.locator('.sd-fold-context').click()
+  assert.equal(await headers.count(),2)
+  assert.equal(await page.locator('.sd-extra').count(),0)
+  await headers.last().click()
+  await page.locator('.sd-full').click()
+  assert.equal(await page.locator('.rd-right .rd-row:visible').count(),8)
+  await page.locator('.sd-full').click()
+  assert.equal(await page.locator('.rd-hunk-body[hidden]').count(),1)
+}
 
 async function checkFilteredReview(page){
   await page.evaluate(()=>{
@@ -116,7 +175,7 @@ async function checkFilteredReview(page){
   assert.equal(await page.locator('.sd-extra .rd-add-comment').count(),0)
   await page.locator('.sd-extra .rd-code').click()
   assert(await page.locator('.rd-comment-action').isDisabled())
-  await page.locator('.sd-gap-bar button').filter({hasText:'Collapse'}).click()
+  await page.locator('.sd-fold-context').click()
   assert(await page.locator('.rd-comment-action').isEnabled())
   await page.evaluate(()=>window.renderFiltered(true))
   await page.locator('.sd-status').filter({hasText:'context unavailable'}).waitFor()

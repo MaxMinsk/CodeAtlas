@@ -5,6 +5,7 @@ import {renderCommentBody} from './comment-markdown.js'
 import {addLineActions,placeMenu,reviewMenu,selectedCode} from './line-menu.js'
 
 const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
+const countLabel = count => count ? ' · ' + count + (count === 1 ? ' comment' : ' comments') : ''
 const keywords = new Set((
   'abstract as async await base bool break byte case catch char checked class const continue decimal ' +
   'default delegate do double else enum event explicit extern false finally fixed float for foreach ' +
@@ -53,6 +54,13 @@ function parsePatch(patch) {
     }
   }
   return rows
+}
+
+// Only the right side belongs to the indexed PR revision. Do not jump to
+// a deletion just because its old line number matches the declaration.
+export function hasReviewLine(file,line) {
+  return !file.binary && Number.isSafeInteger(line) && line>0 &&
+    parsePatch(file.patch).some(row=>row.right===line)
 }
 
 function highlight(node, text) {
@@ -336,7 +344,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   const wrap = button('Wrap', 'rd-view')
   const split = button('Split', 'rd-view rd-split-button')
   wrap.title = 'Wrap long lines'
-  split.title = 'Show previous and current lines side by side'
+  split.title = 'Compare versions side by side · insertions and deletions use the full width'
   wrap.setAttribute('aria-pressed', 'false')
   split.setAttribute('aria-pressed', 'false')
   if (hasLines) mode.append(wrap, split)
@@ -420,11 +428,52 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     setFileFolded(folds?.file === true)
   }
   function setHunkFolded(hunk, folded) {
-    if (folded && composer && hunk.body.contains(composer.node)) return revealComposer(composer)
-    hunk.body.hidden = folded
-    hunk.node.setAttribute('aria-expanded', String(!folded))
-    hunk.node.title = (folded ? 'Expand' : 'Collapse') + ' change ' + (hunk.index + 1)
+    const parts=hunk.joined || [hunk]
+    if (folded && composer && parts.some(part=>part.body.contains(composer.node))) return revealComposer(composer)
+    for (const part of parts) {
+      part.body.hidden = folded
+      if (folded) foldedHunks.add(part.index)
+      else foldedHunks.delete(part.index)
+      if (part!==parts[0]) part.beforeGap.node.hidden=folded
+      part.node.setAttribute('aria-expanded', String(!folded))
+      part.node.title = (folded ? 'Expand' : 'Collapse') + ' change ' + (part.index + 1)
+    }
     syncTabStop?.()
+  }
+  // Keep Git's original rows and comment coordinates. Once the whole gap
+  // is visible, one header controls the contiguous range on both sides.
+  function refreshHunks() {
+    if (hunks.length<2 || !hunks[0].range) return
+    let parts
+    for (const hunk of hunks) {
+      const gap=hunk.beforeGap
+      const join=!!(parts && gap && gap.top+gap.bottom===gap.end-gap.start+1 &&
+        parts[0].body.hidden===hunk.body.hidden)
+      if (!join) parts=[]
+      hunk.joined=parts
+      parts.push(hunk)
+      hunk.caption??=hunk.node.textContent
+      hunk.node.hidden=join
+      hunk.body.classList.toggle('rd-joined',join)
+      if (gap) gap.node.hidden=join && hunk.body.hidden
+    }
+    for (const first of hunks) {
+      if (first.node.hidden) continue
+      const parts=first.joined, a=first.range, b=parts.at(-1).range
+      first.node.textContent=parts.length===1 ? first.caption :
+        '@@ -'+a.old+','+(b.old+b.left-a.old)+' +'+a.next+','+(b.next+b.right-a.next)+' @@'
+      first.node.setAttribute('aria-controls',parts.map(h=>h.body.id).join(' '))
+      const n=parts.reduce((sum,h)=>sum+(h.comments||0),0)
+      first.node.dataset.foldLabel=' · Folded'+countLabel(n)
+    }
+  }
+  function showAllHunks(full) {
+    for (const hunk of hunks) {
+      if (!hunk.body || !foldedHunks.has(hunk.index)) continue
+      // Keep an inline draft accessible when leaving full-file mode.
+      if (!full && composer && hunk.body.contains(composer.node)) setHunkFolded(hunk,false)
+      else hunk.body.hidden = !full
+    }
   }
   function revealRow(row) {
     smart?.reveal(row)
@@ -887,14 +936,17 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       active?.focus({ preventScroll: true })
     }
     // Keep hidden discussions discoverable, including comments added during review.
-    const countLabel = count => count ? ' · ' + count + (count === 1 ? ' comment' : ' comments') : ''
     showFile.textContent = 'Show file changes' + countLabel(commentCards.size)
     if (hunks.length > 1) {
       const counts = new Map()
       for (const { row } of commentCards.values()) {
         if (row) counts.set(row.hunk, (counts.get(row.hunk) || 0) + 1)
       }
-      for (const hunk of hunks) hunk.node.dataset.foldLabel = ' · Folded' + countLabel(counts.get(hunk))
+      for (const hunk of hunks) {
+        hunk.comments=counts.get(hunk)||0
+        hunk.node.dataset.foldLabel = ' · Folded' + countLabel(hunk.comments)
+      }
+      refreshHunks()
     }
     for (const row of rows) if (row.leftNotes) markComments(row)
     smart?.applyFilters()
@@ -914,26 +966,35 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const fragment = document.createDocumentFragment()
     let section = fragment
     if (summary) fragment.append(summary)
-    if (isSplit) {
+    if (isSplit && !isDeleted && file?.status!=='added') {
       const labels = element('div', 'rd-pair rd-column-labels')
       labels.append(element('span', '', 'Previous'), element('span', '', 'Current'))
       fragment.append(labels)
     }
 
+    let run
     function pair(left, right) {
       const node = element('div', 'rd-pair')
-      const oldSlot = element('div', 'rd-slot rd-left')
-      const newSlot = element('div', 'rd-slot rd-right')
+      if (!left || !right) {
+        const kind=left ? 'rd-only-remove' : 'rd-only-add'
+        node.classList.add('rd-only',kind)
+        // A single extra line already has its +/− gutter. Label longer runs once.
+        if (run?.classList.contains(kind)) run.dataset.label=left?'Removed · Previous':'Added · Current'
+        else run=node
+      } else run=null
       if (left) {
+        const oldSlot = element('div', 'rd-slot rd-left')
         if (left.kind === 'context' && !left.oldNode) left.oldNode = buildRow(left, true)
         oldSlot.append(displayRow(left, 'LEFT'), left.leftNotes)
+        node.append(oldSlot)
         markComments(left)
       }
       if (right) {
+        const newSlot = element('div', 'rd-slot rd-right')
         newSlot.append(right.node, right.rightNotes)
+        node.append(newSlot)
         markComments(right)
       }
-      node.append(oldSlot, newSlot)
       section.append(node)
     }
 
@@ -957,6 +1018,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
           else if (change.kind === 'add') added.push(change)
           else metadata.push(change.node)
         }
+        run=null
         for (const [left, right] of splitPairs(removed, added)) pair(left, right)
         section.append(...metadata)
         index = end - 1
@@ -974,6 +1036,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   applyLayout()
   if (comparison && hasLines && !file.truncated && !file.binary) {
     smart = smartDiff({panel,scroller:vertical,lines,rows,hunks,comparison,select,revealRow,buildContext,contextChanged,previewCode,
+      restoreFull:folds?.full===true,showAllHunks,refreshHunks,
       isSplit:()=>isSplit,syncTabStop:()=>syncTabStop?.()})
   }
   function applyLayout() {
@@ -1003,7 +1066,8 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     applyLayout()
     viewMode?.save()
     if (selected) select(selected.row, selected.side)
-    if (anchor) vertical.scrollTop += displayRow(anchor.row, anchor.side).getBoundingClientRect().top - top
+    if (anchor && displayRow(anchor.row,anchor.side).isConnected)
+      vertical.scrollTop += displayRow(anchor.row, anchor.side).getBoundingClientRect().top - top
     scroller.scrollLeft = 0
   })
   function goToLine(line, requestedSide) {
@@ -1012,13 +1076,16 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     if (!focused) return
     revealRow(focused)
     select(focused, side)
-    requestAnimationFrame(() => {
-      if (root.firstChild === panel && panel.isConnected && !composer) {
+    const center=()=>requestAnimationFrame(() => {
+      if (root.firstChild === panel && panel.isConnected && selected?.row===focused && (!composer || viewport)) {
         const y=displayRow(focused,side).getBoundingClientRect().top-vertical.getBoundingClientRect().top
         const start=viewport?root.getBoundingClientRect().top-vertical.getBoundingClientRect().top:0
         vertical.scrollTop+=Math.max(start,y-vertical.clientHeight/3)
       }
     })
+    center()
+    // A linked declaration may be selected before the preceding lines load.
+    smart?.restoring?.then(center)
   }
   if(focusLine)goToLine(focusLine,focusSide)
   addHeaderComment?.addEventListener('click', () => {
@@ -1041,11 +1108,17 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       enhanceContext=enhance
       for (const node of lines.querySelectorAll('.sd-extra,.sd-preview-code')) enhance(rowData.get(node))
     })
-  return { updateComments, revealComment, step:smart?.step, focusLine:goToLine,
+  if(composer && smart?.restoring) {
+    const pending=composer
+    smart.restoring.then(()=>{
+      if (composer===pending && panel.isConnected) revealComposer(pending)
+    })
+  }
+  return { updateComments, revealComment, step:smart?.step, focusLine:goToLine, restoring:smart?.restoring,
     syncLayout(state){
       Object.assign(layout,state)
       if(isSplit!==state.split){isSplit=state.split;applyLayout()}
       else setWrap(isSplit?state.splitWrap:state.wrap)
     },
-    folds: () => ({ file: scroller.inert, hunks: hunks.filter(h => h.body?.hidden).map(h => h.index) }) }
+    folds: () => ({ file: scroller.inert, hunks: [...foldedHunks], ...(smart?.full() ? {full:true} : {}) }) }
 }

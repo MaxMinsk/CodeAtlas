@@ -36,7 +36,7 @@
  .rd-view-controls .rd-open{margin-left:auto}
  .rd-nav-status{flex-basis:100%;max-width:100%}
 }
-.rd-scroll{flex:1;min-height:0;overflow:auto;container-type:inline-size;outline:none}
+.rd-scroll{flex:1;min-height:0;overflow:auto;overflow-anchor:none;container-type:inline-size;outline:none}
 .rd-scroll:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
 .rd-lines{--rd-number-width:max(48px,calc(var(--rd-digits) + 14px));min-width:100%;width:max-content;padding-bottom:16px;font:var(--size,14px)/var(--lh,1.58) var(--mono);font-variant-ligatures:none}
 .rd-row{display:grid;grid-template-columns:repeat(2,var(--rd-number-width)) 30px minmax(0,1fr);min-height:22px;color:#cdd0d8;position:relative}
@@ -58,6 +58,11 @@
 .rd-split .rd-lines{display:grid;grid-template-columns:repeat(2,minmax(330px,1fr));min-width:max(100%,660px)}
 .rd-pair,.rd-split .rd-lines>.rd-hunk,.rd-split .rd-lines>.rd-meta,.rd-split .rd-lines>.rd-notes,.rd-split .rd-lines>.rd-notice{grid-column:1 / -1}
 .rd-pair{display:grid;grid-template-columns:subgrid}
+.rd-only>.rd-slot{grid-column:1/-1;border:0}
+.rd-only .rd-notes{max-width:100cqw}
+.rd-only[data-label]::before{content:attr(data-label);grid-column:1/-1;padding:3px 10px;font:11px/1.4 'Segoe UI',system-ui,sans-serif;user-select:none}
+.rd-only-add[data-label]::before{color:#92d4a6;background:#1c2b24}
+.rd-only-remove[data-label]::before{color:#f2a7a6;background:#312326}
 .rd-slot{min-width:0;background:#191a1d}
 .rd-slot .rd-row{grid-template-columns:var(--rd-number-width) 30px minmax(0,1fr)}
 .rd-left .rd-number:nth-child(2),.rd-right .rd-number:first-child{display:none}
@@ -65,6 +70,8 @@
 .rd-slot .rd-notes{position:static;width:100%;max-width:max(330px,50cqw);padding:8px 12px}
 .rd-column-labels{font:12px 'Segoe UI',sans-serif;color:#aeb4bf;background:#25272c;border-bottom:1px solid var(--border);user-select:none}
 .rd-column-labels span{padding:6px 12px}
+.rd-column-labels span:first-child{color:#edb4b1}
+.rd-column-labels span:last-child{color:#9bd8b1}
 .rd-column-labels span:first-child{border-right:1px solid var(--border)}
 .rd-split .rd-hunk,.rd-split .rd-meta{padding-left:calc(var(--rd-number-width) + 30px)}
 .rd-hunk,.rd-meta{padding:3px 12px 3px calc(2 * var(--rd-number-width) + 30px);white-space:pre}

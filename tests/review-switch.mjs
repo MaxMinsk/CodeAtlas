@@ -251,7 +251,8 @@ try{
  await page.locator('.rd-reveal-file').click()
  await page.locator('.sd-status').filter({hasText:'C#'}).waitFor()
  const diffFile=await page.locator('.rd-file-path').textContent()
- const symbol=page.locator('.rd-symbol').first()
+ // Only lines in the provider patch can accept the draft below.
+ const symbol=page.locator('.rd-row:not(.sd-extra) .rd-symbol').first()
  const symbolLine=await symbol.evaluate(el=>el.closest('.rd-row').children[1].textContent)
  await symbol.click({button:'right'})
  assert.equal(await page.locator('.rv-symbols .copy-github').count(),0,'Demo commits have no GitHub URL')

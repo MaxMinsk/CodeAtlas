@@ -1,4 +1,4 @@
-import {renderDiff} from './diff.js'
+import {renderDiff,hasReviewLine} from './diff.js'
 import {reviewStream} from './review-stream.js'
 import {githubDiffLinks} from './line-menu.js'
 import {renderCommentBody,commentPreview} from './comment-markdown.js'
@@ -135,7 +135,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   try{continuous=localStorage.getItem('atlas.reviewFlow')!=='single'}catch{}
   const multi=()=>selected?.number&&details?.files.length>1
   const positionKey=()=>JSON.stringify([getStatus().stats.repositoryKey,selected.source,rowKey(selected),
-    details.reviewer||selected.accountId,details.headSha||details.sha,details.pullHead])
+    details.reviewer||selected.accountId,details.headSha||details.sha,details.pullHead,multi()&&continuous?'all':'single'])
   function savePosition(){
     if(stream)return stream.save()
     if(!details||!diffView)return
@@ -607,7 +607,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         (files.length>1?control('prev','','arrow-up')+control('next','','arrow-down'):'')+
         (multi()?'<div class="rv-flow" role="group" aria-label="Diff display">'+
           '<button type="button" data-flow="all" title="Scroll through all files" aria-label="All files">'+icon('files','small')+'<span>All files</span></button>'+
-          '<button type="button" data-flow="single" title="Review one file at a time" aria-label="One file">'+icon('panel-right','small')+'<span>One file</span></button></div>':'')+
+          '<button type="button" data-flow="single" title="Show the selected file in full with its own scrollbar" aria-label="One file">'+icon('panel-right','small')+'<span>One file</span></button></div>':'')+
         '<span class="rv-green">+'+sum('additions')+'</span><span class="rv-red">−'+sum('deletions')+'</span>'+
         (p?'<button type="button" data-rv="drafts" hidden></button>':'')+
         '<div class="spacer"></div>'+(p&&files.length>1?'<span class="rv-progress" role="status"></span>'+control('unread','Next unread'):'')+
@@ -1009,6 +1009,15 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const view=await renderFileDiff(i,position,focusDraft,dest,signal)
     if(!signal.aborted)diffView=view
   }
+  async function readPatch(row,data,i,signal){
+    const file=data.files[i], path=file.path
+    if(file.patch||file.binary||row.source==='github')return file
+    const patch=data.pullHead?await request('pull/commit/file',{...pullParams(row,data.pullHead),id:data.sha,path},null,signal):
+      await request(row.number?'pull/file':'commit/file',row.number?
+        {repo:row.repo,number:row.number,head:data.headSha,path}:{id:data.sha,path},null,signal)
+    if(patch.path!==path)throw Error('Unexpected file in review.')
+    return data.files[i]=patch
+  }
   async function renderFileDiff(i,position,focusDraft,dest,signal,slot){
     const seq=fileId
     const row=selected, data=details
@@ -1016,15 +1025,9 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const activate=()=>{if(slot&&current())useFile(i,slot.view)}
     dest.innerHTML=loading('Loading diff…')
     try{
-      let file=data.files[i]
+      const file=await readPatch(row,data,i,signal)
+      if(!current())return
       const path=file.path
-      if(!file.patch&&!file.binary&&row.source!=='github'){
-        file=data.pullHead?await request('pull/commit/file',{...pullParams(row,data.pullHead),id:data.sha,path},null,signal):
-          await request(row.number?'pull/file':'commit/file',row.number?
-            {repo:row.repo,number:row.number,head:data.headSha,path}:{id:data.sha,path},null,signal)
-        if(!current())return
-        data.files[i]=file
-      }
       const githubLink=await githubDiffLinks(config.demo?null:row.number?row.repo:config.origin,data,file)
       if(!current())return
       const revision=localRevision()
@@ -1041,10 +1044,27 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         if(feed&&route==='status')return feed.status(()=>request(route,params,body,detailRead.signal))
         return request(route,params,body,signal)
       }
+      async function jump(hit,action){
+        activate()
+        if(row.number && action==='definition'){
+          const index=data.files.findIndex(f=>f.path===hit.file)
+          if(index>=0){
+            // Local Git reviews load the patch lazily. Check it before
+            // leaving the current file or clearing any active filters.
+            const target=await readPatch(row,data,index,signal).catch(()=>null)
+            if(!current()||details!==data||revision!==localRevision()||focused!==i)return
+            if(target&&hasReviewLine(target,hit.line)){
+              if(index===i)return diffView?.focusLine(hit.line,'RIGHT')
+              return showFile(index,{line:hit.line,side:'RIGHT'})
+            }
+          }
+        }
+        return browse(null,hit)
+      }
       const navigation=canOpen&&csharp&&file.patch&&!getStatus().stats.textOnly
         ?reviewNavigation({params:revisionParams(revision,row),path,current,getStatus,githubLink,
             request:readVisible,queue:revisions,onMonitor:monitor,
-            jump:hit=>{activate();return browse(null,hit)},esc,icon,snippet}):null
+            jump,esc,icon,snippet}):null
       if(navigation)updateBadges(revision)
       const submitComment=async (input,reply=false)=>{
         let c
@@ -1084,7 +1104,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const compareParams=row.number?{...pullParams(row,data.pullHead||data.headSha),path,
         ...(data.pullHead?{id:data.sha}:{}),...(accountId?{accountId}:{})}:{id:data.sha,path}
       const comparison=config.smartDiff?{
-        path,sha:data.headSha||data.sha,current,
+        path,sha:data.headSha||data.sha,current,signal,
         hasFile:target=>data.files.some(f=>f.path===target),
         jump:(target,line,side)=>{
           if(!current())return
@@ -1109,8 +1129,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         layout.save()
         stream?.each((other,index)=>{if(index!==i)other.syncLayout(layout.state)})
       }}:layout
+      const folds=slot?.folds??saved?.folds
       const view=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,comparison,
-        locations:commentLocations(),githubLink,viewMode,folds:slot?.folds??saved?.folds,viewport:slot?dest.parentElement:null,
+        locations:commentLocations(),githubLink,viewMode,viewport:slot?dest.parentElement:null,
+        folds:row.number&&!slot ? {...folds,full:true} : folds,
         onComment:submitComment,onReply:github?input=>submitComment(input,true):null,draftStore,
         focusDraft,onDraftChange:message=>{
           if(!current())return
@@ -1132,10 +1154,17 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         scroll.removeEventListener('scroll',startReading)
         compactSummary(true)
       })
-      if(!slot&&saved&&scroll&&!dest.querySelector('.rd-input')){
+      if(!slot&&saved&&scroll&&!dest.querySelector('.rd-input')&&(!view.restoring||saved.folds?.full)){
         if(saved.top>=32)compactSummary(true)
-        scroll.scrollTop=saved.top
-        scroll.scrollLeft=saved.left
+        const restoreScroll=()=>{
+          if(!current()||dest.querySelector('.rd-input'))return
+          scroll.scrollTop=saved.top
+          scroll.scrollLeft=saved.left
+        }
+        // Register the view immediately so folding and switching files while
+        // context loads still save the user's latest choices.
+        if(view.restoring)view.restoring.then(restoreScroll)
+        else restoreScroll()
       }
       if(commentHint&&data.pull&&!data.canComment&&canChooseAccount(row)){
         dest.querySelector('.rd-comment-hint span')?.insertAdjacentHTML('beforeend',' '+reviewAccount(row,data))
@@ -1290,12 +1319,12 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     }
     if(b.dataset.flow){
       if(continuous===(b.dataset.flow==='all')||!proceed())return
-      continuous=b.dataset.flow==='all'
-      try{localStorage.setItem('atlas.reviewFlow',b.dataset.flow)}catch{}
-      syncFlow()
       const i=focused>=0?focused:fileOrder[0]
       leaveFile()
       diffView=null
+      continuous=b.dataset.flow==='all'
+      try{localStorage.setItem('atlas.reviewFlow',b.dataset.flow)}catch{}
+      syncFlow()
       return showFile(i,null,null,{restore:true})
     }
     if(b.dataset.viewed!=null)return toggleViewed(+b.dataset.viewed)

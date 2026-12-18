@@ -1184,10 +1184,15 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(current())dest.innerHTML=note(error.message)+control('retry-file','Retry')
     }
   }
-  async function openBlame({blame,preferred:path,blameText},serial){
+  async function openBlame({blame,preferred:path,blameText,pullOnly},serial){
     const commit=()=>open('commits',{id:blame,preferred:path})
-    if(!config.origin||config.offline&&!config.demo)return commit()
+    function unavailable(message='Could not open a merged pull request for '+short(blame)){
+      if(!pullOnly)return commit()
+      close()
+      toast(message)
+    }
     clearDetail()
+    if(!config.origin||config.offline&&!config.demo)return unavailable('Pull request lookup is unavailable for this repository')
     rows=[]
     listRead?.abort()
     listRead=new AbortController()
@@ -1200,21 +1205,21 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     try{
       match=await request('commit/pull',{id:blame},null,signal)
       if(serial!==generation)return
-      if(!match.number||match.repo!==config.origin)return commit()
+      if(!match.number||match.repo!==config.origin)return unavailable('No merged pull request found for '+short(blame))
       const {repo,number,source}=match
       data=await request('pull',{repo,number,source},null,signal)
       if(serial!==generation)return
       if(data.pull?.number!==number||data.pull.state!=='merged'||
-         (match.accountId && match.accountId!==data.accountId))return commit()
+         (match.accountId && match.accountId!==data.accountId))return unavailable()
     }catch{
-      if(serial===generation)return commit()
+      if(serial===generation)return unavailable()
       return
     }
     const row={...match,...data.pull,fromBlame:true}
     const index=data.files.findIndex(f=>f.path===path||f.previousPath===path)
     const target=index<0?null:await readPatch(row,data,index,signal).catch(()=>null)
     if(serial!==generation)return
-    if(index>=0&&!target)return commit()
+    if(index>=0&&!target)return unavailable()
     if(target)preferred=target.path
     const line=blameAddition(target,blameText)
     repo=match.repo

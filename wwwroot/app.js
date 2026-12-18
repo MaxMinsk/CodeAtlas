@@ -347,7 +347,7 @@ function renderCode(){
     html+=`<div class="line" data-line="${i+1}">`
     if(blame){
       const label=a&&commit!==previousCommit?'<span class="clip">'+esc(a.author)+'</span><small>'+esc(a.date)+'</small>':''
-      html+=a?`<span class="blame" data-commit="${esc(commit)}" title="${esc(a.author+' · '+(age?.date||a.date)+' · '+a.sha+' · '+a.message)}&#10;Open merged PR or commit · Shift+click for commit only"${tint}>${label}</span>`:'<span class="blame"></span>'
+      html+=a?`<span class="blame" data-commit="${esc(commit)}" title="${esc(a.author+' · '+(age?.date||a.date)+' · '+a.sha+' · '+a.message)}&#10;Open merged PR or commit · Shift+click for commit only · Right-click to choose"${tint}>${label}</span>`:'<span class="blame"></span>'
       previousCommit=commit
     }
     html+=`<span class="lineno" data-number="${i+1}" title="Select line">${i+1}</span><span class="fold" ${blocks[i]?'data-fold="'+i+'"':''}>${blocks[i]?icon(folded?'chevron-right':'chevron-down'):''}</span>`
@@ -721,17 +721,42 @@ async function updateSearch(){
   $('#suggest').innerHTML=data.map((h,i)=>`<button class="item ${i===0?'sel':''}" data-choice="${i}">${h.kind==='Text'||h.kind==='File'?fileIcon(h.file):badge(h.kind)}<span class="clip">${h.kind==='Text'?snippet(h):esc(h.label)}</span><small>${esc(h.file)}${h.kind==='File'?'':':'+h.line}</small></button>`).join('')+
     (!data.length?'<div class="pad muted">'+(!q.trim()?'Start typing to search the codebase':'No matches')+'</div>':'')
 }
-let menuScroll
-async function menu(id,x,y,selection){
+function openBlame(sha,doc,n,pullOnly=false){
+  pinnedCommit=sha
+  renderSide()
+  return reviews.open('pulls',{blame:sha,preferred:doc.path,blameText:doc.lines[n-1],pullOnly})
+}
+function addBlameActions(sha,doc,n){
+  const author=doc.blame[n-1]?.author
+  popup.innerHTML='<div class="clip">'+esc([sha.slice(0,8),author].filter(Boolean).join(' · '))+'</div>'
+  function option(label,glyph,open){
+    const button=document.createElement('button')
+    button.type='button'
+    button.innerHTML=glyph
+    button.append(label)
+    button.onclick=event=>{
+      event.stopPropagation()
+      popup.hidden=true
+      if(file===doc)open()
+    }
+    popup.append(button)
+  }
+  option('Open pull request',$('#pulls svg').outerHTML,()=>openBlame(sha,doc,n,true))
+  option('Open commit',icon('git-commit-horizontal'),()=>handlers.commit(sha))
+}
+let menuScroll,menuId=0
+async function menu(id,x,y,selection,blameSha){
+  const serial=++menuId
   const doc=file, n=line
   const s=id==null?null:await symbol(id).catch(()=>null)
-  if(doc!==file||line!==n||(id!=null&&selected!==id)||dialog.open||reviews.active())return
+  if(serial!==menuId||doc!==file||line!==n||(id!=null&&selected!==id)||dialog.open||reviews.active())return
   popup.innerHTML=!s?'':'<div class="clip">'+esc(s.signature)+'</div>'+
     btn('definition','Go to Declaration','corner-down-left','Go to Declaration<kbd>Ctrl B</kbd>')+
     btn('usages','Find Usages','search','Find Usages ('+s.usages.length+')<kbd>Alt F7</kbd>')+
     btn('implementations','Implementations','list-tree','Implementations ('+s.implementations.length+')')+
     btn('calls','Outgoing Calls','network','Outgoing Calls ('+s.calls.length+')')+
     (['Method','Constructor'].includes(s.kind)?btn('diagram','Call Hierarchy','git-fork','Call Hierarchy'):'')
+  if(blameSha)addBlameActions(blameSha,doc,n)
   const start=selection?+selection.first.dataset.line:n
   const end=selection?+selection.last.dataset.line:n
   addLineActions(popup,doc.path,n,githubFileLink(status.stats.githubRepository,status.sha,doc.path,start,end),selection)
@@ -1118,9 +1143,7 @@ async function handle(e){
   const attribution=e.target.closest('#code .blame[data-commit]')
   if(attribution && !e.shiftKey){
     const line=Number(attribution.closest('.line').dataset.line)
-    pinnedCommit=attribution.dataset.commit
-    renderSide()
-    return reviews.open('pulls',{blame:pinnedCommit,preferred:file.path,blameText:file.lines[line-1]})
+    return openBlame(attribution.dataset.commit,file,line)
   }
   for(let node=e.target;node&&node!==document;node=node.parentElement){
     for(const key of Object.keys(node.dataset||{})){
@@ -1147,7 +1170,7 @@ code.addEventListener('contextmenu',e=>{
   popup.hidden=true
   setPosition(+row.dataset.line,token?+token.dataset.col:1,false)
   highlight()
-  menu(token?selected:null,e.clientX,e.clientY,selection)
+  menu(token?selected:null,e.clientX,e.clientY,selection,e.target.closest('.blame[data-commit]')?.dataset.commit)
 })
 code.addEventListener('scroll',()=>{
   // A queued scroll event from revealing the line can arrive after the right click.

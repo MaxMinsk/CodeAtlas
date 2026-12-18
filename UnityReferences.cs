@@ -28,13 +28,14 @@ sealed class UnityReferences
     private readonly HashSet<string> missing = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string,string> dllNames = [];
     private int matchingFiles,editorFiles,referenceRows,attemptedDags;
+    private readonly string? editorDagKind;
     public UnityHealth Describe(UnityHealth probe)
     {
         string Name(string path)=>dllNames.GetValueOrDefault(path) ?? Path.GetFileNameWithoutExtension(path);
         bool Core(string path)=>Name(path)=="UnityEngine.CoreModule";
         var libraries=profiles.Values.Append(fallback).SelectMany(p=>p.Libraries).Distinct().ToArray();
         return probe with {
-            Source=IsPack?"pack":IsEditor?"editor":"bee",MatchedProfiles=profiles.Count,
+            Source=IsPack?"pack":IsEditor?"editor":"bee",MatchedProfiles=profiles.Count,EditorDagKind=editorDagKind,
             MissingDlls=Math.Max(probe.MissingDlls,missing.Count),MissingEngineDlls=missing.Count(n=>n.StartsWith("UnityEngine.",StringComparison.OrdinalIgnoreCase)),
             PackageDlls=packages.Count,MetadataDlls=libraries.Length,
             CoreModule=libraries.Any(Core),EditorModule=libraries.Any(p=>Name(p) is "UnityEditor.CoreModule" or "UnityEditor"),
@@ -94,7 +95,11 @@ sealed class UnityReferences
             attemptedDags++;
             ReadDag(dag,project,names,files);
             progress?.Invoke(matchingFiles,editorFiles,referenceRows,attemptedDags,missing.Count);
-            if (profiles.Count>0) break;
+            if (profiles.Count>0)
+            {
+                editorDagKind=UnityHealth.EditorKind(dag);
+                break;
+            }
             files.Clear();
             packages.Clear();
             missing.Clear();
@@ -109,7 +114,7 @@ sealed class UnityReferences
 
     private void ReadDag(DirectoryInfo dag,string project,HashSet<string> names,SortedSet<string> files)
     {
-        foreach (var rsp in dag.EnumerateFiles("*.rsp").OrderBy(f=>f.Name,StringComparer.Ordinal))
+        foreach (var rsp in UnityHealth.Responses(dag).OrderBy(f=>f.Name,StringComparer.Ordinal))
         {
             string name = Path.GetFileNameWithoutExtension(rsp.Name);
             if (!names.Contains(name)) continue;

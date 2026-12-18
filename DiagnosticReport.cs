@@ -106,6 +106,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         {
             summary.Add($"Unity {health.EditorVersion??"unknown"} | source {health.Source} | {(options.UnityRefs==null?"automatic or Git only":"explicit folder")}");
             summary.Add($"Bee projects {health.BeeProjects} | Editor DAGs {health.EditorDags} | response files {health.ResponseFiles} | matching profiles {health.MatchedProfiles}");
+            if (health.EditorDagKind is {} kind) summary.Add($"Selected Editor DAG suffix {kind}.dag");
             summary.Add($"UnityEngine.CoreModule {(health.CoreModule?"present":"not found in profile")} | profiles with core {health.ProfilesWithCore} | missing DLLs {health.MissingDlls}");
             if (health.Advice is {} advice) summary.Add(advice);
         }

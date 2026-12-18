@@ -1111,7 +1111,7 @@ function unityView(u){
 function unityHealthView(h){
   if(!h)return ''
   const source={bee:'Bee profiles',git:'Git only',editor:'Installed Editor',pack:'Reference pack'}[h.source]??'Unknown'
-  return '<div class="unityHealth"><strong>Unity '+esc(h.editorVersion??'')+' · '+source+'</strong>'+
+  return '<div class="unityHealth"><strong>Unity '+esc(h.editorVersion??'')+' · '+source+(h.editorDagKind?' · '+esc(h.editorDagKind)+'.dag':'')+'</strong>'+
     '<div>'+number(h.responseFiles)+' response files · '+number(h.matchedProfiles)+' matched profiles · '+number(h.missingDlls)+' missing DLLs</div>'+
     '<div>UnityEngine.CoreModule · '+(h.coreModule?'Available':'Missing from profile')+'</div>'+
     (h.advice?'<div class="warn">'+esc(h.advice)+'</div>':'')+'</div>'

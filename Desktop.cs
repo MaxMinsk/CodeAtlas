@@ -88,14 +88,19 @@ static class Desktop
                 folder=folder[..Math.Max(0,folder.LastIndexOf('/'))];
             }
         }
-        var imported=projects.Where(project=>Directory.Exists(Path.Combine(project,"Library","Bee","artifacts"))).ToArray();
-        if (imported.Length>1 && imported.Count(p=>Within(requested,p))!=1) return null;
+        static bool HasEditorData(string project)
+        {
+            try { return UnityHealth.Dags(project).Length>0; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        }
+        var imported=projects.Where(HasEditorData).ToHashSet(StringComparer.Ordinal);
+        if (imported.Count>1 && imported.Count(p=>Within(requested,p))!=1) return null;
         foreach (string project in projects.OrderByDescending(p=>Within(requested,p)).ThenByDescending(p=>p.Length).ThenBy(p=>p,StringComparer.Ordinal))
         {
             foreach (string candidate in new[] { project,Path.Combine(project,"unity-refs"),Path.Combine(project,".atlas","unity-refs") })
             {
                 if (!File.Exists(Path.Combine(candidate,"unity-references.json")) &&
-                    !Directory.Exists(Path.Combine(candidate,"Library","Bee","artifacts"))) continue;
+                    !(candidate==project ? imported.Contains(project) : HasEditorData(candidate))) continue;
                 try
                 {
                     var options=Options.Parse(["--repo",git.Root,"--unity-refs",candidate]);

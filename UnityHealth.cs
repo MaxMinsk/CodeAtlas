@@ -6,7 +6,7 @@ sealed record UnityHealth(string Source, string? EditorVersion, int Projects, in
     int EditorDags, int ResponseFiles, int MatchedProfiles, int MissingDlls, int MissingEngineDlls,
     int PackageDlls, int MetadataDlls, bool CoreModule, bool EditorModule, int ProfilesWithCore,
     bool MatchingEditorInstalled, string? Failure = null,int MatchingResponseFiles=0,int WithEditorDefine=0,
-    int ReferenceRows=0,int AttemptedDags=0,int ProjectsWithEditorData=0)
+    int ReferenceRows=0,int AttemptedDags=0,int ProjectsWithEditorData=0,string? EditorDagKind=null)
 {
     public string? Advice => Failure switch {
         "noEditorDag" => "No Editor Bee data. Import the project in Unity, wait for compilation, then select the project root.",
@@ -51,10 +51,24 @@ sealed record UnityHealth(string Source, string? EditorVersion, int Projects, in
         return null;
     }
 
+    // Bee may append a build configuration after the E (Editor) marker.
+    // Never treat player DAGs as editor imports, even when their timestamps are newer.
+    public static string? EditorKind(DirectoryInfo dag)
+    {
+        foreach (var kind in new[] { "E", "EDbg", "ERel" })
+            if (dag.Name.EndsWith(kind+".dag",StringComparison.Ordinal)) return kind;
+        return null;
+    }
+
+    public static IEnumerable<FileInfo> Responses(DirectoryInfo dag) =>
+        dag.EnumerateFiles("*.rsp").Where(file=>!file.Name.EndsWith(".dll.mvfrm.rsp",StringComparison.OrdinalIgnoreCase));
+
     public static DirectoryInfo[] Dags(string project)
     {
         var root=new DirectoryInfo(Path.Combine(project,"Library","Bee","artifacts"));
-        return root.Exists ? root.EnumerateDirectories("*E.dag").OrderByDescending(d=>d.LastWriteTimeUtc).ToArray() : [];
+        return root.Exists ? root.EnumerateDirectories("*.dag")
+            .Where(d=>EditorKind(d)!=null && Responses(d).Any())
+            .OrderByDescending(d=>d.LastWriteTimeUtc).ThenBy(d=>d.Name,StringComparer.Ordinal).ToArray() : [];
     }
 
     public static UnityHealth Probe(Dictionary<string,string?> projects,string? selected,out string? singleProject)
@@ -72,7 +86,7 @@ sealed record UnityHealth(string Source, string? EditorVersion, int Projects, in
                 foreach (var dag in candidates)
                 {
                     dags++;
-                    files+=dag.EnumerateFiles("*.rsp").Count();
+                    files+=Responses(dag).Count();
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }

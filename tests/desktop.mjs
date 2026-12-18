@@ -40,7 +40,8 @@ function inspect(folder){
   return JSON.parse(row)
 }
 function desktop(args,extra={}){
-  const child=spawn(command,[...entry,'--desktop','--repo',repo,'--no-cache',...args],{cwd,env:{...env,...extra},windowsHide:true})
+  const cache=args.includes('--cache-dir')?[]:['--no-cache']
+  const child=spawn(command,[...entry,'--desktop','--repo',repo,...cache,...args],{cwd,env:{...env,...extra},windowsHide:true})
   const closed=new Promise(done=>child.once('close',(code,signal)=>done({code,signal})))
   let stdout='',stderr='',failure
   child.on('error',error=>{failure=error})
@@ -112,7 +113,7 @@ try{
   mkdirSync(cwd)
   git('init','-q','-b','main')
   git('config','core.autocrlf','false')
-  write(join(project,'ProjectSettings','ProjectVersion.txt'),'m_EditorVersion: 6000.0.0f1\n')
+  write(join(project,'ProjectSettings','ProjectVersion.txt'),'m_EditorVersion: 6000.0.79f1\n')
   write(join(repo,'Sibling','ProjectSettings','ProjectVersion.txt'),'m_EditorVersion: 6000.0.2f1\n')
   write(join(project,'Assets','Fixture.asmdef'),'{"name":"Fixture"}\n')
   const game='Unity Project/Assets/Game.cs'
@@ -130,9 +131,38 @@ try{
   assert.deepEqual({...first,path:resolve(first.path)}, {path:resolve(repo),name:'repo',branch:'origin/develop',
     branches:['develop','main','origin/develop','origin/main'],unity:true,unityRefs:null,github:'Fixture/Example',files:1})
 
-  const rsp=join(project,'Library','Bee','artifacts','ExampleE.dag','Fixture.rsp')
+  const rsp=join(project,'Library','Bee','artifacts','200b0aEDbg.dag','Fixture.rsp')
+  const sibling=join(repo,'Sibling','Library','Bee','artifacts')
+  write(join(sibling,'200b0aPDbg.dag','Fixture.rsp'),'-define:UNITY_EDITOR\n')
+  write(join(sibling,'UnusedE.dag','Fixture.dll.mvfrm.rsp'),'-define:UNITY_EDITOR\n')
+  write(join(dirname(rsp),'Fixture.dll.mvfrm.rsp'),'ignored by the editor compiler\n')
+  assert.equal(inspect(repo).unityRefs,null)
+  const cachedArgs=['--offline','--unity','--ref','main','--cache-dir',join(workspace,'cache')]
+  async function index(){
+    const session=desktop(cachedArgs)
+    const {stats}=await ready(await session.address(),primary)
+    await session.close()
+    return stats
+  }
+  const beforeBee=await index()
+  assert.equal(beforeBee.unityHealth.source,'git')
+  assert.equal(beforeBee.cache.state,'saved')
   write(rsp,`-define:UNITY_EDITOR\n-r:"${join(dirname(atlas),'CodeAtlas.dll')}"\n`)
   assert.equal(resolve(inspect(project).unityRefs),resolve(project))
+  assert.equal(resolve(inspect(repo).unityRefs),resolve(project))
+  const runtime=execFileSync('dotnet',['--list-runtimes'],{encoding:'utf8'})
+  const [,version,root]=[...runtime.matchAll(/^Microsoft\.NETCore\.App (10\.\S+) \[(.+)\]\r?$/gm)].at(-1)
+  const core=join(root,version,'System.Private.CoreLib.dll')
+  write(rsp,'-define:UNITY_EDITOR\n-r:"'+core+'"\n')
+  for(const state of ['saved','hit']){
+    const stats=await index()
+    assert.equal(stats.cache.state,state)
+    assert.equal(stats.unityHealth.source,'bee')
+    assert.equal(stats.unityHealth.editorDagKind,'EDbg')
+    assert.equal(stats.unityHealth.responseFiles,1)
+    assert.equal(stats.unityHealth.matchedProfiles,1)
+    assert.equal(stats.progress.errors,0)
+  }
   // A recent project saved with an empty folder must re-probe the local import.
   write(rsp,'  /define:UNITY_EDITOR;EDITOR_TEST\n/reference:"'+join(dirname(atlas),'CodeAtlas.dll')+'"\n-r:"missing/UnityEngine.CoreModule.dll"\n')
   write(join(project,'Library','Bee','artifacts','NewerE.dag','Other.rsp'),'-define:UNITY_EDITOR\n')
@@ -142,7 +172,9 @@ try{
   assert.equal(detectedStats.unityHealth.editorDags,2)
   assert.equal(detectedStats.unityHealth.projects,2)
   assert.equal(detectedStats.unityHealth.projectsWithEditorData,1)
-  assert.equal(detectedStats.unityHealth.editorVersion,'6000.0.0f1')
+  assert.equal(detectedStats.unityHealth.editorVersion,'6000.0.79f1')
+  assert.equal(detectedStats.unityHealth.editorDagKind,'EDbg')
+  assert.equal(detectedStats.unityHealth.responseFiles,2)
   assert.equal(detectedStats.unityHealth.matchedProfiles,1)
   assert.equal(detectedStats.unityHealth.withEditorDefine,1)
   assert.equal(detectedStats.unityHealth.referenceRows,2)

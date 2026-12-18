@@ -168,15 +168,32 @@ jobs:
             npm run desktop:bundle -- --no-sign
           fi
 
-      - name: Exercise the runtime inside the macOS app
+      - name: Verify the macOS installer and exercise its bundled runtime
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          for app in desktop/target/release/bundle/macos/*.app; do
-            host="$app/Contents/Resources/backend/CodeAtlas"
-            test -x "$host"
-            node tests/diagnostics.mjs "$host"
-          done
+          # A DMG-only Tauri build removes its intermediate .app. Exercise the
+          # actual installer and copy it as a user would before first launch.
+          shopt -s nullglob
+          images=(desktop/target/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          image="${images[0]}"
+          staging="$(mktemp -d "$RUNNER_TEMP/codeatlas-install.XXXXXX")"
+          mount="$staging/disk"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$staging/CodeAtlas.app"
+          ditto "$mount/CodeAtlas.app" "$app"
+          hdiutil detach "$mount"
+          trap - EXIT
+          host="$app/Contents/Resources/backend/CodeAtlas"
+          test -x "$host"
+          if [[ "${CODEATLAS_SIGNED:-}" == 1 ]]; then
+            codesign --verify --deep --strict "$app"
+            xcrun stapler validate "$app"
+            codesign --verify --strict "$image"
+          fi
+          node tests/diagnostics.mjs "$host"
 
       - name: Verify Windows installer signature
         if: runner.os == 'Windows' && env.CODEATLAS_SIGNED == '1'
@@ -188,18 +205,6 @@ jobs:
               throw "Invalid Authenticode signature on $($installer.Name): $($signature.Status)"
             }
           }
-
-      - name: Verify macOS app signature and notarization
-        if: runner.os == 'macOS' && env.CODEATLAS_SIGNED == '1'
-        shell: bash
-        run: |
-          for app in desktop/target/release/bundle/macos/*.app; do
-            codesign --verify --deep --strict "$app"
-            xcrun stapler validate "$app"
-          done
-          for dmg in desktop/target/release/bundle/dmg/*.dmg; do
-            codesign --verify --strict "$dmg"
-          done
 
       - name: Remove Apple signing material
         if: always() && runner.os == 'macOS'

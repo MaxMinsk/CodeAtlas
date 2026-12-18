@@ -44,10 +44,57 @@ try{
   assert.equal(await cells.count(),0)
   await page.keyboard.press('Alt+b')
   await cells.first().waitFor()
-  const id=await cells.first().getAttribute('data-commit')
-  await cells.first().locator('.clip').click()
+  await page.locator('#code [data-fold]').last().click()
+  const close=()=>page.locator('#reviews [data-rv="close"]').first().click()
+  const hash=()=>new URLSearchParams(new URL(page.url()).hash.slice(1))
+  const ordered=[...new Set(rows.map(row=>row.id))]
+  const id=ordered[0], merged=ordered[1]
+  const cell=sha=>page.locator('#code .blame[data-commit="'+sha+'"]').first()
+  let requests=0
+  page.on('request',request=>{if(new URL(request.url()).pathname==='/api/commit/pull')requests++})
+  await cell(id).click()
   await page.locator('#reviews .rd-header').waitFor()
-  assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('commit'),id)
+  assert.equal(hash().get('commit'),id)
+  await close()
+  await cell(merged).click()
+  await page.locator('#reviews .rd-header').first().waitFor()
+  assert.equal(hash().get('pr'),'101')
+  assert.equal(hash().get('source'),'demo')
+  assert.match(hash().get('diff'),/DamageService\.cs$/)
+  const path=hash().get('diff')
+  assert.equal(requests,2)
+  await close()
+  await cell(merged).click({modifiers:['Shift']})
+  await page.locator('#reviews .rd-header').waitFor()
+  assert.equal(hash().get('commit'),merged)
+  assert.equal(requests,2)
+  await close()
+  await page.route('**/api/pull?*',route=>route.fulfill({status:403,json:{error:'No access'}}))
+  await cell(merged).click()
+  await page.locator('#reviews .rd-header').waitFor()
+  assert.equal(hash().get('commit'),merged)
+  assert.equal(requests,3)
+  await close()
+  // A merged PR not on page one, with a line that has moved since merge.
+  const link={number:18,repo:'Demo/Starfall',source:'github',accountId:'me'}
+  const text=await cell(merged).evaluate(el=>el.closest('.line').querySelector('pre').textContent)
+  await page.route('**/api/commit/pull?*',route=>route.fulfill({json:link}))
+  await page.route('**/api/pull?*',route=>route.fulfill({json:{
+    pull:{number:18,author:'Ada',date:'2025-01-01',title:'Earlier change',state:'merged',url:''},
+    body:'',base:'develop',head:'earlier',headSha:merged,accountId:'me',comments:[],files:[
+      {path:'Other.txt',patch:'@@ -1 +1 @@\n-a\n+b',status:'modified',additions:1,deletions:1},
+      {path,patch:'@@ -41,0 +42 @@\n+'+text,status:'modified',additions:1,deletions:0}
+    ]}}))
+  await cell(merged).click()
+  await page.locator('#reviews .rd-selected.rd-add').waitFor().catch(async e=>{
+    console.log({text,hash:String(hash()),errors,review:(await page.locator('#reviews').innerText()).slice(-500)})
+    throw e
+  })
+  await page.locator('.rv-row.rv-current').filter({hasText:'Earlier change'}).waitFor()
+  assert.equal(hash().get('pr'),'18')
+  assert.equal(hash().get('diffLine'),'42')
+  assert.equal(hash().get('diffSide'),'RIGHT')
+  assert.equal(hash().get('diff'),path)
   assert.deepEqual(errors,[])
-  console.log('PASS: age scale, full timestamps, folds, Blame toggle and exact commit click')
+  console.log('PASS: age scale, folds, Blame → merged PR, Shift+click and fallback to exact commit')
 }finally{server.kill();await browser.close()}

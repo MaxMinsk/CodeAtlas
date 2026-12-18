@@ -63,6 +63,14 @@ export function hasReviewLine(file,line) {
     parsePatch(file.patch).some(row=>row.right===line)
 }
 
+// A line may have moved since the PR merged. Only focus an unambiguous
+// addition in that PR, never the current editor's line number.
+export function blameAddition(file,text) {
+  if (!file?.patch || file.truncated || !text?.trim()) return
+  const hits=parsePatch(file.patch).filter(row=>row.kind==='add' && row.text===text)
+  if (hits.length===1) return hits[0].right
+}
+
 function highlight(node, text) {
   let end = 0
   for (const match of text.matchAll(csToken)) {

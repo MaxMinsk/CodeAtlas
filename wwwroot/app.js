@@ -347,7 +347,7 @@ function renderCode(){
     html+=`<div class="line" data-line="${i+1}">`
     if(blame){
       const label=a&&commit!==previousCommit?'<span class="clip">'+esc(a.author)+'</span><small>'+esc(a.date)+'</small>':''
-      html+=a?`<span class="blame" data-commit="${esc(commit)}" title="${esc(a.author+' · '+(age?.date||a.date)+' · '+a.sha+' · '+a.message)}"${tint}>${label}</span>`:'<span class="blame"></span>'
+      html+=a?`<span class="blame" data-commit="${esc(commit)}" title="${esc(a.author+' · '+(age?.date||a.date)+' · '+a.sha+' · '+a.message)}&#10;Open merged PR or commit · Shift+click for commit only"${tint}>${label}</span>`:'<span class="blame"></span>'
       previousCommit=commit
     }
     html+=`<span class="lineno" data-number="${i+1}" title="Select line">${i+1}</span><span class="fold" ${blocks[i]?'data-fold="'+i+'"':''}>${blocks[i]?icon(folded?'chevron-right':'chevron-down'):''}</span>`
@@ -1114,6 +1114,13 @@ async function handle(e){
     if(e.ctrlKey||e.metaKey)return go(selected)
     if(e.altKey)return showResults(selected)
     return menu(selected,e.clientX,e.clientY)
+  }
+  const attribution=e.target.closest('#code .blame[data-commit]')
+  if(attribution && !e.shiftKey){
+    const line=Number(attribution.closest('.line').dataset.line)
+    pinnedCommit=attribution.dataset.commit
+    renderSide()
+    return reviews.open('pulls',{blame:pinnedCommit,preferred:file.path,blameText:file.lines[line-1]})
   }
   for(let node=e.target;node&&node!==document;node=node.parentElement){
     for(const key of Object.keys(node.dataset||{})){

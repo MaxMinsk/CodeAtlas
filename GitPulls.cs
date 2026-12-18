@@ -15,6 +15,15 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
 
     public bool Limited => Volatile.Read(ref cached)?.Limited==true;
 
+    // Only use proven merges. A Blame click must not fetch a remote ref catalog.
+    public int? KnownMerge(string sha,string id)
+    {
+        var catalog=Volatile.Read(ref cached);
+        var entries=demo ? Demo(sha) : catalog?.Snapshot==sha ? catalog.Entries : null;
+        return entries?.Values.FirstOrDefault(e=>e.Item.State=="merged" &&
+            (e.To==id || e.Advertised==id))?.Item.Number;
+    }
+
     public async Task<PullPage> List(string sha,string state,string? author,string? query,int page,
         bool refresh,CancellationToken token)
     {

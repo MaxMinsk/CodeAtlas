@@ -123,6 +123,16 @@ bool more = false;
 int status = 200;
 if (method == "GET" && endpoint=="user") result=File.Exists(update+".switch") ? new { login="reviewer" } : user;
 else if (method == "GET" && endpoint==repo+"/pulls?state=open&per_page=1") result=new[]{pull};
+else if (method=="GET" && endpoint==repo+"/commits/"+primary+"/pulls?per_page=100")
+{
+    var basis=new { repo=new { full_name="Fixture/Game" } };
+    result=new object[]{
+        new { number=4, @base=basis, state="open", merge_commit_sha=primary },
+        new { number=5, @base=new { repo=new { full_name="Other/Repo" } }, merged_at=updated_at, merge_commit_sha=primary },
+        new { number=6, @base=basis, merged_at="2026-10-01T10:00:00Z", merge_commit_sha=first },
+        new { number=10, @base=basis, merged_at=updated_at, merge_commit_sha=primary }
+    };
+}
 else if (method=="GET" && endpoint.StartsWith(repo+"/pulls/comments/"))
 {
     int id=int.Parse(endpoint.Split('/').Last());
@@ -299,8 +309,10 @@ async function checkPullCommits({request,address,session},source){
     await open(id,onDemandHead,404)
   }
   if(source==='github'){
-    assert(!readCalls().includes('GET repos/Fixture/Game/commits/'+head))
-    assert(!readCalls().includes('GET repos/Fixture/Game/commits/'+primary))
+    // A Blame association lookup is separate from reading commit details.
+    for(const hash of [head,primary]){
+      assert(!readCalls().split('\n').some(line=>line.split('?')[0]==='GET repos/Fixture/Game/commits/'+hash))
+    }
   }
   assert.deepEqual(await open(onDemandFirst),{sha:onDemandFirst})
   let index
@@ -338,6 +350,15 @@ try{
     assert.deepEqual((await request('reviews')).repositories,[repository])
     assert.equal((await request('status')).stats.githubRepository,repository)
     await request('reviews/avatar/583231',{},404) // Not yet seen in any GitHub review.
+    await request('commit/pull',{id:head},404)
+    await request('commit/pull',{id:'HEAD'},400)
+    const associated=await request('commit/pull',{id:primary})
+    assert.equal(associated.number,10)
+    assert.equal(associated.repo,repository)
+    assert.equal(associated.source,'github')
+    const afterLookup=readCalls()
+    assert.deepEqual(await request('commit/pull',{id:primary.slice(0,10)}),associated)
+    assert.equal(readCalls(),afterLookup)
     for(const state of ['open','merged','closed','all']){
       const page=await request('pulls',{state,author:'octocat',q:'Update Game'})
       assert.equal(page.auth,'gh')
@@ -523,6 +544,7 @@ try{
   await withServer(['--offline'],async ({request,address,session})=>{
     const config=await request('reviews')
     assert.equal(config.offline,true)
+    assert.equal((await request('commit/pull',{id:primary})).number,null)
     assert.equal((await request('tools',{})).mode,'offline')
     assert.deepEqual(config.repositories,[])
     await request('reviews/avatar/583231',{},404)

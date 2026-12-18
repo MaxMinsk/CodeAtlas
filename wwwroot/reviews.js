@@ -1,4 +1,4 @@
-import {renderDiff,hasReviewLine} from './diff.js'
+import {renderDiff,hasReviewLine,blameAddition} from './diff.js'
 import {reviewStream} from './review-stream.js'
 import {githubDiffLinks} from './line-menu.js'
 import {renderCommentBody,commentPreview} from './comment-markdown.js'
@@ -497,6 +497,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         if(!append)rows=[]
         const known=new Set(rows.map(rowKey))
         rows.push(...pageRows.filter(r=>!known.has(rowKey(r))).sort((a,b)=>b.date.localeCompare(a.date)))
+        // A merged PR opened from Blame can be much older than page one.
+        if(quiet&&selected?.fromBlame&&!rows.some(selectedRow))rows.unshift(selected)
         if(source==='git')warnings.unshift('Git refs · Read-only. Authors and titles come from commits. '+githubSetup)
         if(source==='demo')warnings.unshift('Demo reviews from local Starfall commits. No GitHub connection.')
       }
@@ -1182,9 +1184,54 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(current())dest.innerHTML=note(error.message)+control('retry-file','Retry')
     }
   }
+  async function openBlame({blame,preferred:path,blameText},serial){
+    const commit=()=>open('commits',{id:blame,preferred:path})
+    if(!config.origin||config.offline&&!config.demo)return commit()
+    clearDetail()
+    rows=[]
+    listRead?.abort()
+    listRead=new AbortController()
+    const {signal}=listRead
+    const work=find('.rv-work')
+    work.innerHTML=loading('Finding merged pull request for '+esc(short(blame))+'…')
+    work.firstElementChild.insertAdjacentHTML('beforeend','<button class="rd-open">Open commit '+esc(short(blame))+'</button>')
+    work.querySelector('button').onclick=commit
+    let match,data
+    try{
+      match=await request('commit/pull',{id:blame},null,signal)
+      if(serial!==generation)return
+      if(!match.number||match.repo!==config.origin)return commit()
+      const {repo,number,source}=match
+      data=await request('pull',{repo,number,source},null,signal)
+      if(serial!==generation)return
+      if(data.pull?.number!==number||data.pull.state!=='merged'||
+         (match.accountId && match.accountId!==data.accountId))return commit()
+    }catch{
+      if(serial===generation)return commit()
+      return
+    }
+    const row={...match,...data.pull,fromBlame:true}
+    const index=data.files.findIndex(f=>f.path===path||f.previousPath===path)
+    const target=index<0?null:await readPatch(row,data,index,signal).catch(()=>null)
+    if(serial!==generation)return
+    if(index>=0&&!target)return commit()
+    if(target)preferred=target.path
+    const line=blameAddition(target,blameText)
+    repo=match.repo
+    state='merged'
+    requestedByMe=false
+    author=query=''
+    filters()
+    rows=[row]
+    list()
+    compactQueue(true)
+    await choose(row,line?{line,side:'RIGHT',head:data.headSha}:null,data)
+    // Do not make opening an old PR wait for the first page of the queue.
+    if(serial===generation && selectedRow(row))void load({quiet:true})
+  }
   async function open(next='pulls',initial={}){
     if(!getStatus()?.sha||!proceed())return
-    if(next==='pulls'){
+    if(next==='pulls'&&!initial.blame){
       if(resume&&!initial.number)initial=resume
       if(returnToRow&&!initial.number)initial={...initial,returnToRow}
       resume=returnToRow=null
@@ -1206,6 +1253,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     try{
       config??=await request('reviews')
       if(serial!==generation)return
+      if(initial.blame)return openBlame(initial,serial)
       if(!config.repositories.includes(repo))repo=config.repositories.length===1?config.repositories[0]:''
       if(initial.repo&&config.repositories.includes(initial.repo))repo=initial.repo
       filters()

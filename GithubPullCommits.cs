@@ -6,6 +6,27 @@ internal sealed partial class GithubReviews
     // One provider per account and repository. Only cache the membership
     // proof for an exact PR/base/head triple, never permissions or patches.
     private readonly MemoryCache members=new(new MemoryCacheOptions { SizeLimit=4096 });
+    private readonly MemoryCache mergedByCommit=new(new MemoryCacheOptions { SizeLimit=1024 });
+
+    // GitHub may also return open PRs for commits outside the default branch.
+    // Cache associations only on this account's provider, never the review body.
+    public async Task<int?> MergedPull(string id,CancellationToken token)
+    {
+        if (mergedByCommit.TryGetValue(id,out int cached)) return cached==0 ? null : cached;
+        var result=await Request(repositoryPath+"/commits/"+id+"/pulls?per_page=100",token);
+        if (result.Body.ValueKind!=JsonValueKind.Array)
+            throw new ReviewException(502,"Invalid pull request associations.");
+        var number=result.Body.EnumerateArray()
+            .Where(p=>Number(p,"number")>0 && !string.IsNullOrEmpty(OptionalText(p,"merged_at")) &&
+                string.Equals(Text(Child(Child(p,"base"),"repo"),"full_name"),repository,StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(p=>Text(p,"merge_commit_sha")==id)
+            .ThenBy(p=>Text(p,"merged_at"),StringComparer.Ordinal)
+            .ThenBy(p=>Number(p,"number"))
+            .Select(p=>Number(p,"number")).FirstOrDefault();
+        mergedByCommit.Set(id,number,new MemoryCacheEntryOptions().SetSize(1)
+            .SetAbsoluteExpiration(TimeSpan.FromMinutes(number==0?1:30)));
+        return number==0 ? null : number;
+    }
     private const int PullCommitLimit=250;
     private const int CommitPages=(PullCommitLimit+PullCommitPage.Size-1)/PullCommitPage.Size;
 

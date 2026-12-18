@@ -125,6 +125,27 @@ sealed class ReviewHub
             Read(()=>CommitReview.History(git,Snapshot(sha),offset??0,path,author,q),token));
         app.MapGet("/api/commit",(string sha,string id,CancellationToken token)=>
             Read(()=>CommitReview.Details(git,Snapshot(sha),id),token));
+        app.MapGet("/api/commit/pull",(string sha,string id,CancellationToken token)=>
+            Execute(async ()=>{
+                var hash=CommitReview.Resolve(git,Snapshot(sha),id);
+                if (origin==null || refs==null) return new {number=(int?)null};
+                if (!demo && !offline)
+                {
+                    var github=accounts.Github(origin);
+                    using var lookup=CancellationTokenSource.CreateLinkedTokenSource(token);
+                    lookup.CancelAfter(TimeSpan.FromSeconds(6));
+                    try
+                    {
+                        var number=await github.MergedPull(hash,lookup.Token);
+                        if (number!=null && github==accounts.Github(origin))
+                            return new {number,repo=origin,source="github",github.AccountId};
+                    }
+                    catch (ReviewException) { /* Try an already verified Git merge below. */ }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                }
+                token.ThrowIfCancellationRequested();
+                return new {number=refs.KnownMerge(sha,hash),repo=origin,source=demo?"demo":"git"};
+            },token));
         app.MapGet("/api/commit/file",(string sha,string id,string path,CancellationToken token)=>
             Read(()=>CommitReview.Patch(git,Snapshot(sha),id,path),token));
 

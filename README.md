@@ -6,7 +6,7 @@ CodeAtlas показывает C#-код локального Git-репозит
 
 Зайдите в [закрытый репозиторий CodeAtlas](https://github.com/MaxMinsk/CodeAtlas) под учётной записью с доступом. Если вместо репозитория открывается 404, проверьте, какой аккаунт активен в этом браузере. Авторизация Git в терминале и вход на сайт GitHub действуют отдельно.
 
-1. Скачайте установщик из [Releases](https://github.com/MaxMinsk/CodeAtlas/releases). На Mac откройте ** → Об этом Mac**. Для процессора Apple M-серии выбирайте `CodeAtlas-macos-arm64.dmg`, для Intel — `CodeAtlas-macos-x64.dmg`. Для Windows x64 предусмотрен `CodeAtlas-windows-x64.exe`.
+1. Скачайте установщик из [Releases](https://github.com/MaxMinsk/CodeAtlas/releases). Для Mac с Apple Silicon выберите `CodeAtlas-macos-arm64.dmg`, для Windows x64 — `CodeAtlas-windows-x64.exe`. На Mac с Intel доступен [запуск из исходников](#запуск-из-исходников-на-macos).
 2. Если выпуск ещё не опубликован, откройте [Actions → CodeAtlas Desktop](https://github.com/MaxMinsk/CodeAtlas/actions/workflows/desktop.yml), выберите успешный запуск и скачайте архив своей платформы в разделе **Artifacts**. Распакуйте ZIP. Если запусков ещё нет, воспользуйтесь [запуском из исходников](#запуск-из-исходников-на-macos).
 3. Проверьте [контрольную сумму скачанного файла](desktop/DISTRIBUTION.md). Откройте DMG, перенесите **CodeAtlas** в **Программы** и запустите его оттуда. Тестовые сборки без нотарификации Apple может заблокировать macOS. В этом случае доступен запуск из исходников.
 4. В Терминале выполните `git --version`. Если macOS предложит установить инструменты командной строки, завершите установку и перезапустите CodeAtlas.

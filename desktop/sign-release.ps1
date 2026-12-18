@@ -8,7 +8,7 @@ if ((Get-Content -LiteralPath "$key.pub" -Raw).Trim() -cne $config.plugins.updat
     throw 'Signing key does not match the update channel.'
 }
 $cli = Join-Path $PSScriptRoot '../node_modules/@tauri-apps/cli/tauri.js'
-$files = 'CodeAtlas-macos-arm64.app.tar.gz','CodeAtlas-macos-x64.app.tar.gz','CodeAtlas-windows-x64.exe'
+$files = 'CodeAtlas-macos-arm64.app.tar.gz','CodeAtlas-windows-x64.exe'
 foreach ($file in $files) {
     $path = Join-Path $release $file
     $expected = ((Get-Content -LiteralPath "$path.sha256" -Raw) -split '\s+')[0]

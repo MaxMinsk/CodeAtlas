@@ -31,11 +31,6 @@ jobs:
             architecture: arm64
             bundle: dmg
             extension: dmg
-          - platform: macos-x64
-            runner: macos-15-intel
-            architecture: x64
-            bundle: dmg
-            extension: dmg
     steps:
       - uses: actions/checkout@v7
         with:
@@ -277,7 +272,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          installers=(CodeAtlas-windows-x64.exe CodeAtlas-macos-arm64.dmg CodeAtlas-macos-x64.dmg CodeAtlas-macos-arm64.app.tar.gz CodeAtlas-macos-x64.app.tar.gz)
+          installers=(CodeAtlas-windows-x64.exe CodeAtlas-macos-arm64.dmg CodeAtlas-macos-arm64.app.tar.gz)
           assets=()
           for installer in "${installers[@]}"; do
             test -f "$installer"

@@ -1,4 +1,5 @@
 import {renderDiff} from './diff.js'
+import {renderCommentBody,commentPreview} from './comment-markdown.js'
 import {createDiffPreferences} from './diff-preferences.js'
 import {avatar} from './avatars.js'
 import {reviewNavigation,reviewQueue,indexLabel} from './review-navigation.js'
@@ -651,6 +652,42 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     for(const b of many('[data-row]'))b.classList.toggle('rv-current',!!selectedRow(rows[b.dataset.row]))
     find('.rv-row.rv-current')?.scrollIntoView({block:'nearest'})
   }
+  function commentRow(c,i){
+    const matched=commentFiles.has(c)
+    const row=document.createElement(matched?'button':'article')
+    const location=esc(c.path||'File unavailable')+(c.fileLevel?' · File comment':
+      c.outdated||!c.line?' · Outdated'+(c.originalLine?' line '+esc(c.originalLine):''):' · Line '+esc(c.line))
+    const author=avatar(c.author,c.avatarId)+esc(c.author||'GitHub user')
+    row.innerHTML='<strong>'+location+'</strong><small>'+author+' · </small>'
+    const body=renderCommentBody(c.body)
+    if(matched){
+      row.type='button'
+      row.dataset.rvcomment=i
+      row.lastElementChild.append(commentPreview(body))
+    }else{
+      row.className='rv-comment-unmatched'
+      row.lastElementChild.append('File outside this diff')
+      row.append(body)
+      row.insertAdjacentHTML('beforeend',link(c.url))
+    }
+    return row
+  }
+  function renderCommentList(comments){
+    const list=find('.rv-comments')
+    // File filters also call renderFiles. Only parse the overview when opened or updated.
+    if(!list||list.comments===comments&&list.commentCount===comments.length)return
+    list.comments=comments
+    list.commentCount=comments.length
+    list.hidden=!comments.length
+    list.querySelector('summary').textContent=comments.length+' inline '+(comments.length===1?'comment':'comments')
+    function populate(){
+      if(!list.open)return
+      list.ontoggle=null
+      list.querySelector('.rv-comment-list').replaceChildren(...comments.map(commentRow))
+    }
+    if(list.open)populate()
+    else list.ontoggle=populate
+  }
   function renderFiles(){
     const pathIndices=new Map()
     details.files.forEach((file,index)=>{if(file.previousPath)pathIndices.set(file.previousPath,index)})
@@ -664,20 +701,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       commentFiles.set(comment,index)
       counts.set(index,(counts.get(index)||0)+1)
     }
-    const list=find('.rv-comments')
-    if(list){
-      list.hidden=!comments.length
-      list.querySelector('summary').textContent=comments.length+' inline '+(comments.length===1?'comment':'comments')
-      list.querySelector('.rv-comment-list').innerHTML=comments.map((c,i)=>{
-        const location=esc(c.path||'File unavailable')+(c.fileLevel?' · File comment':
-          c.outdated||!c.line?' · Outdated'+(c.originalLine?' line '+esc(c.originalLine):''):' · Line '+esc(c.line))
-        const author=avatar(c.author,c.avatarId)+esc(c.author||'GitHub user')
-        if(!commentFiles.has(c)) return '<article class="rv-comment-unmatched"><strong>'+location+'</strong><small>'+author+
-          ' · File outside this diff</small><p>'+esc(c.body)+'</p>'+link(c.url)+'</article>'
-        return '<button type="button" data-rvcomment="'+i+'"><strong>'+location+'</strong><small>'+author+
-          ' · '+esc((c.body||'').slice(0,150))+'</small></button>'
-      }).join('')
-    }
+    renderCommentList(comments)
     const tree=treeMode()
     fileOrder=tree?hierarchy.order:flatOrder
     find('.rv-files').classList.toggle('rv-tree-mode',tree)

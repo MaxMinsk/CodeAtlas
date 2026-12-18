@@ -1,4 +1,5 @@
 import {avatar} from './avatars.js'
+import {renderCommentBody} from './comment-markdown.js'
 
 const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 const keywords = new Set((
@@ -103,7 +104,7 @@ function displayComment(comment) {
     link.rel = 'noopener noreferrer'
     heading.append(link)
   }
-  card.append(heading, element('div', 'rd-comment-body', comment.body))
+  card.append(heading, renderCommentBody(comment.body))
   return card
 }
 

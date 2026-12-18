@@ -11,14 +11,18 @@ const browser=await chromium.launch({
 try {
   const page=await browser.newPage({viewport:{width:1024,height:480}})
   page.setDefaultTimeout(4000)
-  const errors=[]
+  const errors=[],external=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.route('**/*',route=>{
+    if(new URL(route.request().url()).origin!=='http://localhost'){
+      external.push(route.request().resourceType())
+      return route.abort()
+    }
     const path=new URL(route.request().url()).pathname
     if(path==='/')return route.fulfill({contentType:'text/html',body:
       '<!doctype html><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/reviews.css">'+
       '<link rel="stylesheet" href="/diff.css"><div class="rv-diff"></div>'})
-    if(!/^\/[\w.-]+$/.test(path))return route.abort()
+    if(path!=='/vendor/markdown.js'&&!/^\/[\w.-]+$/.test(path))return route.abort()
     return route.fulfill({path:resolve('wwwroot',path.slice(1))})
   })
   await page.goto('http://localhost/')
@@ -74,6 +78,61 @@ try {
   assert(await page.locator('.rd-reveal-file').isVisible())
   await fold.press('Space')
   assert(await scroll.isVisible())
+  await checkReviewMarkdown(page)
+  assert.deepEqual(external,[])
   assert.deepEqual(errors,[])
-  console.log('PASS: folding, split view, keyboard navigation, comments, drafts, scroll and deep links')
+  console.log('PASS: folding, split view, keyboard navigation, Markdown comments, drafts, scroll and deep links')
 }finally{await browser.close()}
+
+async function checkReviewMarkdown(page){
+  const sha='abcdef0123'.repeat(4)
+  const location='Assets/Features/Rewards/Runtime/Processors/RewardRegistrationProcessor.cs#L56-L60'
+  const path='https://github.com/example/demo/blob/'+sha+'/'+location
+  const action=(route,label)=>'<a href="https://cursor.com/'+route+'?link=sample"><picture>'+
+    '<source srcset="https://example.org/dark.png"><img alt="'+label+'" src="https://example.org/light.png"></picture></a>'
+  const report=[
+    '### Reset skipped after claiming a reward','','**High Severity**','',
+    '<!-- DESCRIPTION START -->',
+    '`ClaimReward` sets `_isClaiming` and skips `OnStateChanged` during the claim. The event fires before the await resumes. Clearing the flag in `finally` does not call `ResetRewards` again, so expired rewards stay in place.',
+    '<!-- DESCRIPTION END -->','','<!-- BUGBOT_BUG_ID: sample -->','',
+    '<!-- LOCATIONS START',location,'LOCATIONS END -->',
+    '<details>','<summary>Additional Locations (1)</summary>','','- [`'+location+'`]('+path+')','','</details>','',
+    '<div>'+action('open','Fix in Cursor')+'&nbsp;'+action('agents','Fix in Web')+'</div>','',
+    '<sup>Reviewed by [Cursor Bugbot](https://cursor.com/bugbot) for commit '+sha+
+      '. Configure [here](https://www.cursor.com/dashboard/bugbot).</sup>'
+  ].join('\n')
+  const pasted=report.replace(/([<*(&]|^-)/gm,'\\$1').replace(/\n/g,'\\\n')
+    .replace(/https:\/\/[^"\s)]+/g,'[$&]($&)')
+  const card=page.locator('.rd-comment').first()
+  const body=card.locator('.rd-comment-body')
+  await page.setViewportSize({width:1040,height:820})
+  for(const text of [report,pasted]){
+    await page.evaluate(body=>window.render({comments:[
+      {id:1,line:1,side:'RIGHT',author:'cursor[bot]',date:'2026-12-14',url:'https://github.com/example/demo/pull/1',body},
+      {id:2,inReplyToId:1,author:'Reviewer',body:'**Example**\n\n```cs\n<!-- literal -->\n```\n\n<div class="extra" data-id="1"><a href="https://example.org/">More</a></div>'}
+    ]}),text)
+    assert.equal(await body.locator('h3').textContent(),'Reset skipped after claiming a reward')
+    assert.equal(await body.locator('.rc-severity').getAttribute('data-level'),'high')
+    assert.equal(await body.locator('p > code').count(),5)
+    assert.doesNotMatch(await body.textContent(),/BUGBOT_BUG_ID|DESCRIPTION|LOCATIONS START|https:|<picture>/)
+    assert.equal(await body.locator('img,source,picture').count(),0)
+    assert.deepEqual(await body.locator('.rc-action').allTextContents(),['Fix in Cursor','Fix in Web'])
+    assert.equal(await body.locator('.rc-action').first().getAttribute('href'),'https://cursor.com/open?link=sample')
+    assert.equal(await body.locator('sup code').getAttribute('title'),sha)
+    assert.equal(await body.locator('sup a').count(),2)
+    const link=body.locator('details a')
+    assert(!await link.isVisible())
+    await body.locator('summary').click()
+    assert(await link.isVisible())
+    assert.equal(await link.getAttribute('href'),path)
+    assert.equal(await link.getAttribute('rel'),'noopener noreferrer')
+    const reply=page.locator('.rd-comment-reply .rd-comment-body')
+    assert.equal(await reply.locator('strong').textContent(),'Example')
+    assert.equal(await reply.locator('pre code').textContent(),'<!-- literal -->\n')
+    assert.equal(await reply.locator('a,.extra,[data-id]').count(),0)
+    if(process.env.CODEATLAS_CARD_PREVIEW)await card.screenshot({path:'.atlas/review-comment.png'})
+  }
+  await page.locator('.rd-split-button').click()
+  await body.locator('summary').click()
+  assert(await body.evaluate(el=>el.scrollWidth<=el.clientWidth))
+}

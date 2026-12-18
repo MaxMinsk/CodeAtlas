@@ -303,12 +303,21 @@ fn editor_capability(label: &str, url: &Url) -> CapabilityBuilder {
         .permission("export-diagnostics")
 }
 
-fn external_link(url: &Url) {
-    if url.scheme() == "https"
-        && url.host_str() == Some("github.com")
+fn supported_external_link(url: &Url) -> bool {
+    url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
-    {
+        && (url.host_str() == Some("github.com")
+            || (url.port().is_none()
+                && matches!(
+                    (url.host_str(), url.path()),
+                    (Some("cursor.com"), "/open" | "/agents" | "/bugbot")
+                        | (Some("www.cursor.com"), "/dashboard/bugbot")
+                )))
+}
+
+fn external_link(url: &Url) {
+    if supported_external_link(url) {
         let _ = open::that_detached(url.as_str());
     }
 }
@@ -496,6 +505,19 @@ fn main() {
 mod tests {
     use super::*;
     use tauri::ipc::RuntimeCapability;
+
+    #[test]
+    fn review_links_open_only_on_supported_destinations() {
+        let allowed = |s| supported_external_link(&Url::parse(s).unwrap());
+        assert!(allowed("https://github.com/example/project/pull/1"));
+        assert!(allowed("https://cursor.com/open?link=sample"));
+        assert!(allowed("https://cursor.com/agents?link=sample"));
+        assert!(allowed("https://cursor.com/bugbot"));
+        assert!(allowed("https://www.cursor.com/dashboard/bugbot"));
+        assert!(!allowed("https://cursor.com/other"));
+        assert!(!allowed("https://example.org/open"));
+        assert!(!allowed("http://cursor.com/open"));
+    }
 
     #[test]
     fn editor_capability_binds_only_the_editor_and_its_backend() {

@@ -27,7 +27,8 @@ try{
     patch:'@@ -1 +1 @@\n-    var reward = 10;\n+    var reward = '+(11+i)+';'}))
   const review={pull,body:'',base:'develop',head:'feature/rewards',headSha:'b'.repeat(40),files,
     canComment:true,reviewer:'Noah',accountId:'fixture',comments:[
-      {path:paths[2],author:'Sofia',line:1,id:14,side:'RIGHT',body:'Check the test.'}]}
+      {path:paths[2],author:'Sofia',line:1,id:14,side:'RIGHT',body:'### Check the test\n\n**Medium Severity**\n\n<!-- note -->'},
+      {path:'Other.cs',author:'Max',line:2,id:15,side:'RIGHT',body:'See **previous revision**.'}]}
   await page.route('**/*',route=>{
     const path=new URL(route.request().url()).pathname
     if(path==='/')return route.fulfill({contentType:'text/html',body:
@@ -37,7 +38,7 @@ try{
     if(path==='/api/pulls')return route.fulfill({json:{repository:repo,accountId:'fixture',source:'github',
       list:{items:[pull],total:1,authors:[pull.author]}}})
     if(path==='/api/pull')return route.fulfill({json:review})
-    if(!/^\/[\w.-]+$/.test(path))return route.abort()
+    if(path!=='/vendor/markdown.js'&&!/^\/[\w.-]+$/.test(path))return route.abort()
     return route.fulfill({path:resolve('wwwroot',path.slice(1))})
   })
   async function open(){
@@ -58,6 +59,17 @@ try{
   await open()
   assert.equal(await layout('tree').getAttribute('aria-pressed'),'true')
   await active(1)
+  await loc('.rv-comments > summary').click()
+  const preview=loc('[data-rvcomment="0"]')
+  assert.equal(await preview.locator('.rc-severity').textContent(),'Medium Severity')
+  assert.match(await preview.textContent(),/Medium Severity Check the test/)
+  assert.doesNotMatch(await preview.textContent(),/###|\*\*|<!--/)
+  assert.equal(await loc('.rv-comment-unmatched .rd-comment-body strong').textContent(),'previous revision')
+  await preview.click()
+  await active(2)
+  assert.equal(await loc('.rd-comment-body h3').textContent(),'Check the test')
+  await loc('.rv-comments > summary').click()
+  await file(1).click()
   assert.deepEqual(await loc('[data-rvdir] .clip').allTextContents(),
     ['Assets','Features/Events','Runtime','Tests','Shared/UI','Docs/A & B'])
   assert.equal(await file(5).locator('strong').textContent(),'<reward>.md')

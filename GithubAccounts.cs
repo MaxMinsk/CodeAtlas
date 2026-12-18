@@ -16,7 +16,8 @@ internal sealed partial class GithubReviews
     private readonly GithubAccount? selected;
     private readonly SemaphoreSlim accountLock=new(1);
     private AuthenticationHeaderValue? authorization;
-    private string? reviewer;
+    private sealed record Reviewer(string Login,long? AvatarId);
+    private Reviewer? reviewer;
     private static bool Login(string value) =>
         Regex.IsMatch(value,@"\A[A-Za-z0-9][A-Za-z0-9_-]{0,38}\z");
 
@@ -102,12 +103,13 @@ internal sealed partial class GithubReviews
     {
         // An explicitly selected account or environment token is pinned to
         // this provider. The system's active CLI account may change externally.
-        if(Volatile.Read(ref reviewer) is {} known && cli.Value==null)return known;
-        string login=Text((await Request("user",token)).Body,"login");
+        if(Volatile.Read(ref reviewer) is {} known && cli.Value==null)return known.Login;
+        var user=(await Request("user",token)).Body;
+        string login=Text(user,"login");
         if(!Login(login)||selected is {Login.Length:>0} && !login.Equals(selected.Login,StringComparison.OrdinalIgnoreCase))
             throw new ReviewException(403,"GitHub returned a different account. Check the selected sign-in.");
-        var first=Interlocked.CompareExchange(ref reviewer,login,null);
-        if(first!=null&&!first.Equals(login,StringComparison.OrdinalIgnoreCase))
+        var first=Interlocked.CompareExchange(ref reviewer,new Reviewer(login,avatars?.Observe(user)),null);
+        if(first!=null&&!first.Login.Equals(login,StringComparison.OrdinalIgnoreCase))
             throw new ReviewException(409,"The active GitHub user changed. Select an account in Settings or restart CodeAtlas.");
         return login;
     }

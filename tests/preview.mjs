@@ -13,7 +13,7 @@ const fixture=fileURLToPath(new URL('./fixture.mjs',import.meta.url))
 const repo=execFileSync(process.execPath,[fixture,'1200'],{encoding:'utf8'}).trim()
 assert.equal(dirname(resolve(repo)),resolve(tmpdir()))
 assert.match(basename(repo),/^CodeAtlas test /)
-const dll=fileURLToPath(new URL('../bin/Release/net10.0/CodeAtlas.dll',import.meta.url))
+const dll=process.argv[2]??fileURLToPath(new URL('../bin/Release/net10.0/CodeAtlas.dll',import.meta.url))
 const path='Assets/Тест с пробелом/Hit.cs'
 const source='public class Hit { public int Run() => Game.Unit1.Read0(1); }'
 const untracked='Assets/Untracked.cs'
@@ -21,6 +21,7 @@ const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8'}).trim()
 let child, exited, spawnError, log=''
 
 try{
+  const definition='Assets/Profile.asmdef'
   const sha=git('rev-parse','develop')
   const otherSha=git('rev-parse','other')
   writeFileSync(join(repo,path),'// changed in the checkout')
@@ -70,6 +71,9 @@ try{
   assert.notEqual(preview.files[0],path)
   assert(!preview.files.includes(untracked))
   assert(preview.history.some(revision=>revision.sha && sha.startsWith(revision.sha)))
+  assert.deepEqual(await get('documents',{sha}),[definition])
+  assert.equal((await get('search',{sha,scope:'files',q:'profile.asmdef'}))[0].file,definition)
+  assert.deepEqual((await get('file',{sha,path:definition})).lines,['{"name":"Profile"}'])
 
   const [file,openStatus,blame,results,note]=await Promise.all([
     get('file',{sha,path}),

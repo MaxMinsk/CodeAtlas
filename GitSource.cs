@@ -81,16 +81,20 @@ sealed class GitSource(string directory)
 
     // Reuse a tree walk the indexer already performs. A warm snapshot may have
     // skipped it, so populate this small path-only catalog lazily in that case.
-    private readonly Dictionary<string,string[]> markdownFiles = new(StringComparer.Ordinal);
-    public string[] MarkdownFiles(string sha)
+    private readonly Dictionary<string,string[]> documentFiles = new(StringComparer.Ordinal);
+    public string[] DocumentFiles(string sha)
     {
-        lock(markdownFiles) if(markdownFiles.TryGetValue(sha,out var known))return known;
-        return Blobs(sha,IsMarkdown).Keys.ToArray();
+        lock(documentFiles) if(documentFiles.TryGetValue(sha,out var known))return known;
+        Blobs(sha,static _=>false,out var paths);
+        return paths;
     }
-    private static bool IsMarkdown(string path) => path.EndsWith(".md",StringComparison.OrdinalIgnoreCase)
+    public static bool IsMarkdown(string path) => path.EndsWith(".md",StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(".markdown",StringComparison.OrdinalIgnoreCase);
+    public static bool IsAssemblyFile(string path) => path.EndsWith(".asmdef",StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".asmref",StringComparison.OrdinalIgnoreCase);
 
-    public Dictionary<string,string> Blobs(string sha, Func<string,bool> select)
+    public Dictionary<string,string> Blobs(string sha, Func<string,bool> select) => Blobs(sha,select,out _);
+    private Dictionary<string,string> Blobs(string sha, Func<string,bool> select,out string[] paths)
     {
         var docs=new List<string>();
         var entries = new Dictionary<string,string>(StringComparer.Ordinal);
@@ -99,13 +103,14 @@ sealed class GitSource(string directory)
             if (!row.StartsWith("100",StringComparison.Ordinal)) continue;
             int tab = row.IndexOf('\t');
             string path = row[(tab+1)..];
-            if (IsMarkdown(path)) docs.Add(path);
+            if (IsMarkdown(path)||IsAssemblyFile(path)) docs.Add(path);
             if (select(path)) entries.Add(path,row[(row.LastIndexOf(' ',tab)+1)..tab]);
         }
-        lock(markdownFiles)
+        paths=docs.ToArray();
+        lock(documentFiles)
         {
-            if(markdownFiles.Count>=8) markdownFiles.Remove(markdownFiles.Keys.First());
-            markdownFiles[sha]=docs.ToArray();
+            if(documentFiles.Count>=8 && !documentFiles.ContainsKey(sha)) documentFiles.Remove(documentFiles.Keys.First());
+            documentFiles[sha]=paths;
         }
         return entries;
     }

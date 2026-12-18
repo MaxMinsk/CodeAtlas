@@ -120,6 +120,8 @@ sealed class ReviewHub
             Read(()=>CommitReview.Patch(git,Snapshot(sha),id,path),token));
 
         app.MapGet("/api/reviews",()=>Configuration());
+        if(!offline && accounts.Repositories.Any())
+            app.MapGet("/api/reviews/avatar/{id:long}",accounts.Avatars.Get);
         app.MapGet("/api/pulls",(string sha,string repo,string? state,string? author,string? q,int? page,
             bool? refresh,CancellationToken token)=>Execute(()=>List(Snapshot(sha),repo,state??"open",author,q,
                 page??1,refresh==true,token),token));

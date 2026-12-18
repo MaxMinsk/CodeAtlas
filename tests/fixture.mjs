@@ -17,6 +17,7 @@ write('Root.cs','public class Root { public static int Level => 42; }')
 write('note.txt','ignored')
 write('Excluded.cs','public class Old { }')
 mkdirSync(join(cwd,'Assets','Тест с пробелом'),{recursive:true})
+write('Assets/Profile.asmdef','{"name":"Profile"}')
 write('Assets/Тест с пробелом/Hit.cs','public class Hit { public int Run() => Game.Unit1.Read0(1); }')
 for(let i=0; i<count; i++){
   const folder='Assets/Combat/Group'+Math.floor(i/100)

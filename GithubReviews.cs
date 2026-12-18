@@ -24,14 +24,16 @@ internal sealed partial class GithubReviews
     private readonly string repositoryPath;
     private readonly string? accessToken;
     private readonly Lazy<string?> cli;
+    private readonly GithubAvatars? avatars;
 
-    public GithubReviews(string repository,GithubAccount? selected=null)
+    public GithubReviews(string repository,GithubAccount? selected=null,GithubAvatars? avatars=null)
     {
         if (!Regex.IsMatch(repository, @"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\z")
             || repository.Split('/')[1] is "." or "..")
             throw new ArgumentException("Select a GitHub repository in owner/name format.", nameof(repository));
 
         this.repository = repository;
+        this.avatars = avatars;
         repositoryPath = $"repos/{repository}";
         this.selected=selected;
         accessToken = selected!=null ? null : new[] { "GH_TOKEN", "GITHUB_TOKEN" }
@@ -135,7 +137,7 @@ internal sealed partial class GithubReviews
             Text(Child(pull, "head"), "ref"), head, files.Items, comments.Items,
             files.Truncated || comments.Truncated || Number(pull, "changed_files") > files.Items.Length
                 || files.Items.Any(file => file.Truncated),
-            author!=null,AccountId,author);
+            author!=null,AccountId,author,author==null?null:reviewer?.AvatarId);
     }
 
     public async Task<ReviewComment> Comment(int number, string head, string path, int line, string side, string body,
@@ -216,12 +218,12 @@ internal sealed partial class GithubReviews
         return (items.ToArray(), true);
     }
 
-    private static PullItem ParsePull(JsonElement value)
+    private PullItem ParsePull(JsonElement value)
     {
         bool merged = Flag(value, "merged") || OptionalText(Child(value, "pull_request"), "merged_at") is not null;
         return new PullItem(Number(value, "number"), Text(value, "title"), Author(value),
             merged ? "merged" : Text(value, "state"), Flag(value, "draft"),
-            Text(value, "updated_at"), Text(value, "html_url"));
+            Text(value, "updated_at"), Text(value, "html_url"),avatars?.Observe(Child(value,"user")));
     }
 
     private static ReviewFile ParseFile(JsonElement value)
@@ -248,7 +250,7 @@ internal sealed partial class GithubReviews
         return additions == 0 && deletions == 0;
     }
 
-    private static ReviewComment ParseComment(JsonElement value)
+    private ReviewComment ParseComment(JsonElement value)
     {
         var id = Child(value, "id");
         var line = Child(value, "line");
@@ -261,7 +263,8 @@ internal sealed partial class GithubReviews
             Text(value, "side"), Text(value, "created_at"), Text(value, "html_url"),
             parent.ValueKind==JsonValueKind.Number ? parent.GetInt64() : null,
             original.ValueKind==JsonValueKind.Number ? original.GetInt32() : null,
-            !fileLevel && line.ValueKind==JsonValueKind.Null && original.ValueKind==JsonValueKind.Number,fileLevel);
+            !fileLevel && line.ValueKind==JsonValueKind.Null && original.ValueKind==JsonValueKind.Number,fileLevel,
+            avatars?.Observe(Child(value,"user")));
     }
 
     private static JsonElement Child(JsonElement value, string name) =>

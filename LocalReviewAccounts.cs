@@ -11,6 +11,7 @@ sealed class LocalReviewAccounts
     private AccountCheck health=new();
     public AccountCheck Health=>Volatile.Read(ref health);
     public IEnumerable<string> Repositories => providers.Keys;
+    public GithubAvatars Avatars { get; }=new();
 
     public LocalReviewAccounts(string? origin,string login,Options options)
     {
@@ -21,9 +22,9 @@ sealed class LocalReviewAccounts
         if (!offline)
         {
             if (origin!=null && !demo) providers.TryAdd(origin,new GithubReviews(origin,
-                options.GithubGitAuth?new GithubAccount("git",login):null));
+                options.GithubGitAuth?new GithubAccount("git",login):null,Avatars));
             foreach (var name in options.ReviewRepos)
-                providers.TryAdd(name,new GithubReviews(name));
+                providers.TryAdd(name,new GithubReviews(name,avatars:Avatars));
         }
     }
 
@@ -65,7 +66,7 @@ sealed class LocalReviewAccounts
             throw new ReviewException(400,"Choose a GitHub account from the available accounts.");
         if(enabled)
         {
-            var provider=change==null?Github(origin!):new GithubReviews(origin!,change);
+            var provider=change==null?Github(origin!):new GithubReviews(origin!,change,Avatars);
             mode=provider.AuthMode;
             if(mode!="anonymous")
             {

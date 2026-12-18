@@ -52,6 +52,20 @@
   <main>
     <div class="bar" id="tabs"></div>
     <div class="bar" id="path"></div>
+    <div class="bar" id="fileFind" role="search" aria-label="Find in file" hidden>
+      <label>
+        <b data-icon="search"></b>
+        <input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="4096" aria-label="Find in file" aria-keyshortcuts="Control+f Meta+f" placeholder="Find in file">
+        <span role="status"></span>
+      </label>
+      <button id="findCase" aria-pressed="false" title="Match case" aria-label="Match case">Aa</button>
+      <button id="findPrev" title="Previous match (Shift+Enter)" aria-label="Previous match" disabled><b data-icon="arrow-up"></b></button>
+      <button id="findNext" title="Next match (Enter)" aria-label="Next match" disabled><b data-icon="arrow-down"></b></button>
+      <i></i>
+      <button data-action="text" title="Find in Files (Ctrl / ⌘ Shift F)" aria-label="Find in Files"><b data-icon="text-search"></b>Find in Files</button>
+      <div class="spacer"></div>
+      <button id="findClose" title="Close (Esc)" aria-label="Close find"><b data-icon="x"></b></button>
+    </div>
     <div id="viewport">
       <div id="code" tabindex="0" aria-label="Read-only code"></div>
       <div id="marks"></div>

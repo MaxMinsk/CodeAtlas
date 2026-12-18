@@ -9,6 +9,7 @@ import {createServer} from 'node:net'
 import {setTimeout as pause} from 'node:timers/promises'
 
 const cwd=mkdtempSync(join(tmpdir(),'CodeAtlas Unity '))
+const dll=process.argv[2]??'bin/Release/net10.0/CodeAtlas.dll'
 const git=(...args)=>execFileSync('git',args,{cwd,stdio:'pipe'})
 function write(path,content){
   mkdirSync(dirname(join(cwd,path)),{recursive:true})
@@ -39,7 +40,7 @@ const port=String(probe.address().port)
 probe.close()
 await once(probe,'close')
 async function check(state,extra=[],cycle=false,fallback=false){
-  const proc=spawn('dotnet',['bin/Release/net10.0/CodeAtlas.dll','--repo',cwd,'--unity',
+  const proc=spawn('dotnet',[dll,'--repo',cwd,'--unity',
     '--cache-dir',join(cwd,'cache'),'--port',port,...extra],{windowsHide:true})
   let log=''
   for(const stream of [proc.stdout,proc.stderr])stream.on('data',chunk=>log+=chunk)
@@ -75,6 +76,19 @@ async function check(state,extra=[],cycle=false,fallback=false){
       assert.deepEqual(unit('Assembly-CSharp').references,['Contracts'])
       assert(unit('Assembly-CSharp-Editor').references.includes('Assembly-CSharp'))
       const file=p=>get('file?sha='+sha+'&path='+p)
+      const docs=await get('documents?sha='+sha)
+      assert.equal(stats.progress.total,status.files.length)
+      assert(status.files.every(path=>path.endsWith('.cs')))
+      assert(docs.includes('pkg/Base.asmdef') && !docs.includes('pkg/Base.asmdef.meta'))
+      const definition=await file(unit('Contracts').path)
+      assert.equal(definition.plainText,true)
+      assert.equal(JSON.parse(definition.lines.join('\n')).name,'Contracts')
+      for(const scope of ['files','all']){
+        const hits=await get('search?sha='+sha+'&scope='+scope+'&q=base.ASMREF')
+        assert.equal(hits[0].file,'game/Assets/Addons/Base.asmref')
+        assert.equal(hits[0].kind,'File')
+        assert.equal(JSON.parse((await file(hits[0].file)).lines.join('\n')).reference,'GUID:'+guid)
+      }
       const symbol=id=>get('symbol/'+id+'?sha='+sha)
       const method=async p=>symbol((await file(p)).members.find(m=>m.declaration.kind==='Method').declaration.id)
       const run=await method('game/Assets/Logic.cs')
@@ -105,7 +119,7 @@ const project=join(cwd,'profile'),pack=join(cwd,'bundle')
 const dag='profile/Library/Bee/artifacts/testE.dag/'
 for(const {name} of graph.assemblies)
   write(dag+name+'.rsp','-define:UNITY_EDITOR\n-r:"'+core+'"\n')
-const cli=['bin/Release/net10.0/CodeAtlas.dll','--repo',cwd]
+const cli=[dll,'--repo',cwd]
 const exportPack=()=>execFileSync('dotnet',[...cli,'--unity-refs',project,'--export-unity-refs',pack],{stdio:'pipe'})
 exportPack()
 assert.throws(exportPack)

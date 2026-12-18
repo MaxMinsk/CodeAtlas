@@ -131,16 +131,27 @@ app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? previ
 
 using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit=80_000 });
 using var slots = new SemaphoreSlim(2);
-app.MapGet("/api/markdown",async (string sha,CancellationToken token)=>
+async Task<string[]> DocumentPaths(string sha,CancellationToken token)
 {
-    if(ForSha(sha)?.Sha!=sha)return Results.Conflict();
+    if (cache.TryGetValue(sha,out string[]? cached)) return cached!;
     await slots.WaitAsync(token);
     try
     {
-        var paths=await Task.Run(()=>git.MarkdownFiles(sha).Where(options.InScope).ToArray(),token);
-        return Results.Ok(paths);
+        if (cache.TryGetValue(sha,out cached)) return cached!;
+        var paths=await Task.Run(()=>git.DocumentFiles(sha).Where(options.InScope).ToArray(),token);
+        return cache.Set(sha,paths,new MemoryCacheEntryOptions().SetSize(paths.Length+1));
     }
     finally { slots.Release(); }
+}
+app.MapGet("/api/documents",async (string sha,CancellationToken token)=>
+{
+    if(ForSha(sha)?.Sha!=sha)return Results.Conflict();
+    return Results.Ok(await DocumentPaths(sha,token));
+});
+app.MapGet("/api/markdown",async (string sha,CancellationToken token)=>
+{
+    if(ForSha(sha)?.Sha!=sha)return Results.Conflict();
+    return Results.Ok((await DocumentPaths(sha,token)).Where(GitSource.IsMarkdown));
 });
 MarkdownAssets.Map(app,git,options,sha=>ForSha(sha)?.Sha==sha,slots);
 async Task<List<Annotation>> Blame(string sha, string path, CancellationToken token)
@@ -217,14 +228,25 @@ app.MapGet("/api/symbol/{id:int}", (int id, string sha) =>
     if (data == null || sha != data.Sha) return Results.Conflict();
     return (uint)id < data.Symbols.Count ? Results.Ok(data.Symbols[id]) : Results.NotFound();
 });
-app.MapGet("/api/search", (string q, string scope, string sha) =>
+app.MapGet("/api/search", async (string q, string scope, string sha,CancellationToken token) =>
 {
     var snapshot=ForSha(sha);
     var pending=snapshot?.Preview;
     var data=snapshot?.Current;
-    if (data==null && sha==pending?.Sha) return Results.Ok(pending.Search(q,scope));
-    if (data == null || sha != data.Sha) return Results.Conflict();
-    return Results.Ok(data.Search(q,scope).Take(100).ToArray());
+    if (sha!=(data?.Sha??pending?.Sha)) return Results.Conflict();
+    var hits=(data?.Search(q,scope)??pending!.Search(q,scope)).Take(100).ToList();
+    q=q.Trim();
+    if (q.Length>0 && scope is "all" or "files")
+    {
+        bool preferDocs=GitSource.IsAssemblyFile(q)||GitSource.IsMarkdown(q)||
+            q.Contains("readme",StringComparison.OrdinalIgnoreCase)||q.Contains('/');
+        var docs=(await DocumentPaths(sha,token))
+            .Where(p=>p.Contains(q,StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(p=>Path.GetFileName(p).StartsWith(q,StringComparison.OrdinalIgnoreCase))
+            .Take(preferDocs||scope=="files"?100:30).Select(p=>new Hit(p,1,1,"",Path.GetFileName(p),"File",null,0));
+        hits.InsertRange(preferDocs?0:Math.Min(6,hits.Count),docs);
+    }
+    return Results.Ok(hits.Take(100));
 });
 
 reviews.Map(app,git,sha=>ForSha(sha)?.Sha==sha,serverId,revisions,

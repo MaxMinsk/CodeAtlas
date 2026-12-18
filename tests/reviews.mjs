@@ -7,6 +7,7 @@ import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
 import {delimiter, join} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
+import {avatar} from '../wwwroot/avatars.js'
 
 const temp=mkdtempSync(join(tmpdir(),'CodeAtlas reviews '))
 const repo=join(temp,'repo')
@@ -96,7 +97,7 @@ if (File.Exists(update)) sha = File.ReadAllText(update);
 string endpoint = Uri.UnescapeDataString(args[1]);
 string method = args[6];
 if (!endpoint.Contains("/comments?")) Log(method + " " + endpoint);
-var user = new { login = "octocat" };
+var user = new { login = "octocat", id = 583231, avatar_url = "https://example.invalid/ignore-me" };
 var updated_at = "2026-12-16T12:00:00Z";
 var pull = new { number = 7, title = "Update Game", state = "open", draft = true, user, updated_at, html_url = url,
     body = "Review Game", changed_files = 2, head = new { sha, @ref = "feature" }, @base = new { @ref = "develop" } };
@@ -159,7 +160,7 @@ else if (method == "GET" && endpoint == repo + "/pulls/7/files?per_page=100&page
 }
 else if (method == "GET" && endpoint == repo + "/pulls/7/comments?per_page=100&page=1")
 {
-    result = new object[] { comment, new { id=12L, in_reply_to_id=11L, user=new { login="reviewer" },
+    result = new object[] { comment, new { id=12L, in_reply_to_id=11L, user=new { login="reviewer", id=-5 },
         body="A reply", path="Game.cs", side="RIGHT", line=1, original_line=1 } };
     more=true;
 }
@@ -225,16 +226,22 @@ const post=(headers,body={})=>({
   body:JSON.stringify({head,path:'Game.cs',line:1,side:'RIGHT',body:commentBody,...body})
 })
 try{
+  assert.match(avatar('Ada Lovelace'),/data-initials="AL"/)
+  assert.match(avatar('DevTeam',583231),/src="\/api\/reviews\/avatar\/583231"/)
+  assert.doesNotMatch(avatar('"><script>', 'https://example.invalid/'),/src=|script|example/i)
   prepareFixture()
   await withServer([],async ({request,address,session})=>{
     assert.match(session,/^[a-f0-9]{32}$/)
     assert.deepEqual((await request('reviews')).repositories,[repository])
+    await request('reviews/avatar/583231',{},404) // Not yet seen in any GitHub review.
     for(const state of ['open','merged','closed','all']){
       const page=await request('pulls',{state,author:'octocat',q:'Update Game'})
       assert.equal(page.auth,'gh')
       assert.equal(page.source,'github')
       assert.equal(page.list.items[0].state,state==='all'?'open':state)
       assert.equal(page.list.items[0].draft,true)
+      assert.equal(page.list.items[0].avatarId,583231)
+      assert.doesNotMatch(JSON.stringify(page.list),/ignore-me/)
       assert.deepEqual(page.list.authors,['octocat'])
     }
     assert.deepEqual((await request('pulls',{author:'nobody'})).list.items,[])
@@ -244,6 +251,13 @@ try{
     assert.match(readCalls(),/is:open author:octocat in:title,body "Update Game"/)
     const pull=await request('pull',{number:7,source:'github'})
     assert.equal(pull.headSha,head)
+    assert.equal(pull.pull.avatarId,583231)
+    assert.equal(pull.reviewerAvatarId,583231)
+    assert.equal(pull.comments[0].avatarId,583231)
+    assert.equal(pull.comments[1].avatarId,null)
+    await request('reviews/avatar/583231',{},204) // CDN access disabled by the fixture proxy.
+    await request('reviews/avatar/-5',{},404)
+    await request('reviews/avatar/other',{},404)
     assert.equal(pull.canComment,true)
     assert.equal(pull.truncated,false)
     assert.deepEqual(pull.files.map(file=>file.path),['Game.cs','Other.cs'])
@@ -305,6 +319,7 @@ try{
     const result=await reply(200)
     assert.equal(result.body,'Fixture reply')
     assert.equal(result.inReplyToId,11)
+    assert.equal(result.avatarId,583231)
     assert.deepEqual(readCalls().trimEnd().split('\n').slice(-4),[
       'GET repos/Fixture/Game/pulls/comments/11','GET user',
       'GET repos/Fixture/Game/pulls/7','POST repos/Fixture/Game/pulls/7/comments/11/replies'
@@ -329,6 +344,7 @@ try{
     assert.equal(config.offline,true)
     assert.equal((await request('tools',{})).mode,'offline')
     assert.deepEqual(config.repositories,[])
+    await request('reviews/avatar/583231',{},404)
     await request('pulls',{},404)
     await request('pull',{number:7,source:'github'},404)
     await request('pull/comment',{number:7},404,post({origin:address,'X-CodeAtlas-Session':session}))

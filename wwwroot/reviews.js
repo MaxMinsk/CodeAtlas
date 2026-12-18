@@ -1,4 +1,5 @@
 import {renderDiff} from './diff.js'
+import {avatar} from './avatars.js'
 import {reviewNavigation} from './review-navigation.js'
 
 export function githubDrafts({repo,number,head,path,accountId}, storage=()=>sessionStorage){
@@ -52,7 +53,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   const githubSetup='Choose an account in Settings → Git & GitHub, or run gh auth login on the server and restart CodeAtlas.'
   const active=()=>root.open
   const dirty=()=>!!find('[data-dirty="true"]')
-  const mobile=()=>innerWidth<850
+  const mobile=()=>matchMedia('(max-width:849px)').matches
+  const filesOverlay=()=>matchMedia('(max-width:1080px)').matches
   let config,view,repo='',author='',query='',state='all',path='',preferred='',rows=[],selected,details,focused=-1
   let generation=0,detailId=0,fileId=0,lastHash='',timer,refreshTimer,obsolete=false,loadingList=false
   const authors=new Set(),commitAuthors=new Set()
@@ -255,7 +257,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         icon('git-commit-horizontal')+'<code>'+esc(row.sha)+'</code>'
       return '<button class="rv-row '+(selectedRow(row)?'rv-current':'')+'" data-row="'+i+'" title="'+esc(title)+'">'+
         '<div>'+line+'<time>'+date(row.date)+'</time></div><strong>'+esc(title||'(no subject)')+'</strong>'+
-        '<small>'+esc(row.author||'Unknown author')+'</small></button>'
+        '<small class="clip">'+avatar(row.author,row.avatarId)+esc(row.author||'Unknown author')+'</small></button>'
     }).join('')
     current.scrollTop=top
   }
@@ -377,7 +379,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const [title,...rest]=p?[p.title]:data.message.split('\n')
       const description=(p?data.body:rest.join('\n')).trim()
       const head=p?chip(p)+'<span>#'+p.number+'</span>':'<code>'+esc(short(data.sha))+'</code>'
-      const by=esc((p||data).author||'Unknown')+' · '+date((p||data).date)
+      const by=avatar((p||data).author,p?.avatarId)+esc((p||data).author||'Unknown')+' · '+date((p||data).date)
       const context=p?esc(row.repo)+' · '+esc(data.head)+' → '+esc(data.base):'Parent '+esc(short(data.parent)||'—')
       const files=data.files
       const sum=k=>files.reduce((n,f)=>n+f[k],0)
@@ -452,7 +454,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       list.querySelector('.rv-comment-list').innerHTML=comments.map((c,i)=>{
         const location=esc(c.path||'File unavailable')+(c.fileLevel?' · File comment':
           c.outdated||!c.line?' · Outdated'+(c.originalLine?' line '+esc(c.originalLine):''):' · Line '+esc(c.line))
-        const author=esc(c.author||'GitHub user')
+        const author=avatar(c.author,c.avatarId)+esc(c.author||'GitHub user')
         if(!commentFiles.has(c)) return '<article class="rv-comment-unmatched"><strong>'+location+'</strong><small>'+author+
           ' · File outside this diff</small><p>'+esc(c.body)+'</p>'+link(c.url)+'</article>'
         return '<button type="button" data-rvcomment="'+i+'"><strong>'+location+'</strong><small>'+author+
@@ -511,7 +513,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     anchor=null
     focused=i;markFile();setLink()
     find('[data-rvfile="'+i+'"]')?.scrollIntoView({block:'nearest'})
-    if(innerWidth<1080)find('.rv-main').classList.remove('rv-expanded')
+    if(filesOverlay())find('.rv-main').classList.remove('rv-expanded')
     dest.innerHTML=loading('Loading diff…')
     try{
       let file=data.files[i]
@@ -562,7 +564,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         'This patch is incomplete. Open the PR on GitHub to start a new line comment.'
       const draftStore=github?githubDrafts({repo:row.repo,number:row.number,head:data.headSha,path,accountId:data.accountId}):null
       diffView=renderDiff(dest,{file,comments:commentsForFile(i),canComment,commentHint,onOpen,navigation,
-        onComment:submitComment,onReply:github?input=>submitComment(input,true):null,reviewer:github?data.reviewer:null,draftStore,
+        onComment:submitComment,onReply:github?input=>submitComment(input,true):null,draftStore,
+        reviewer:github?{login:data.reviewer,avatarId:data.reviewerAvatarId}:null,
         demo,onSelect,focusLine:position?.line,focusSide:position?.side})
       if(commentHint&&!demo&&/^https:\/\/github\.com\//.test(data.pull?.url)){
         const files=document.createElement('a')
@@ -725,7 +728,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         return
       case 'prev':return showFile(focused-1)
       case 'next':return showFile(focused+1)
-      case 'toggle-files':return find('.rv-main').classList.toggle(innerWidth<1080?'rv-expanded':'rv-collapsed')
+      case 'toggle-files':return find('.rv-main').classList.toggle(filesOverlay()?'rv-expanded':'rv-collapsed')
     }
   })
   root.addEventListener('keydown',event=>{

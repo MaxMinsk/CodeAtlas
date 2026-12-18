@@ -4,11 +4,11 @@ using System.Text.RegularExpressions;
 record ReviewFile(string Path,string? PreviousPath,string Status,int Additions,int Deletions,
     string? Patch=null,bool Truncated=false,bool Binary=false);
 record PullPage(PullItem[] Items,int Total,bool More,string[] Authors);
-record PullItem(int Number,string Title,string Author,string State,bool Draft,string Date,string Url);
+record PullItem(int Number,string Title,string Author,string State,bool Draft,string Date,string Url,long? AvatarId=null);
 record PullDetails(PullItem Pull,string Body,string Base,string Head,string HeadSha,ReviewFile[] Files,
-    ReviewComment[] Comments,bool Truncated,bool CanComment,string? AccountId=null,string? Reviewer=null);
+    ReviewComment[] Comments,bool Truncated,bool CanComment,string? AccountId=null,string? Reviewer=null,long? ReviewerAvatarId=null);
 record ReviewComment(long Id,string Author,string Body,string Path,int? Line,string Side,string Date,string Url,
-    long? InReplyToId=null,int? OriginalLine=null,bool Outdated=false,bool FileLevel=false);
+    long? InReplyToId=null,int? OriginalLine=null,bool Outdated=false,bool FileLevel=false,long? AvatarId=null);
 record CommentRequest(string Head,string Path,int Line,string Side,string Body,string? AccountId=null);
 record ReplyRequest(string Head,long CommentId,string Body,string? AccountId=null);
 

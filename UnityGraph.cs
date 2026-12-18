@@ -42,8 +42,7 @@ sealed class UnityGraph
         var definitions = new Dictionary<string,Definition>();
         var redirects = new Dictionary<string,string>();
         var projects = new Dictionary<string,string?>();
-        bool Select(string p) => p.EndsWith(".asmdef",StringComparison.OrdinalIgnoreCase)
-            || p.EndsWith(".asmref",StringComparison.OrdinalIgnoreCase)
+        bool Select(string p) => GitSource.IsAssemblyFile(p)
             || p.EndsWith(".asmdef.meta",StringComparison.OrdinalIgnoreCase)
             || p.EndsWith(VersionFile,StringComparison.Ordinal);
         foreach (var (path,code) in git.Sources(sha,Select,1024))

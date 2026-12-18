@@ -1,4 +1,5 @@
 import {projectMenu} from './projects.js'
+import {createFileFind} from './file-find.js'
 import {createReviews} from './reviews.js'
 const $ = s => document.querySelector(s)
 const $$ = s => [...document.querySelectorAll(s)]
@@ -8,7 +9,8 @@ const btn = (action, title, img, text='', cls='') => `<button data-action="${act
 const cs = '<b class="cs">C#</b>'
 const isCs = path => /\.cs$/i.test(path)
 const isMarkdown=path=>/\.(md|markdown)$/i.test(path)
-const fileIcon = path => isCs(path)?cs:isMarkdown(path)?icon('book-open'):icon(/\.(json|asmdef|asmref)$/i.test(path)?'braces':'text')
+const isJson=path=>/\.(json|asmdef|asmref)$/i.test(path)
+const fileIcon = path => isCs(path)?cs:isMarkdown(path)?icon('book-open'):icon(isJson(path)?'braces':'text')
 const badge = kind => kind==='File'?cs:`<b class="badge ${kind}">${kind[0]}</b>`
 const spacer = '<div class="spacer"></div>'
 const base = path => path.split('/').pop()
@@ -42,20 +44,18 @@ if(revision){
   document.body.classList.add('revision')
 }
 const mdPreview=$('#mdPreview')
-let unmountMarkdown,mdAnchor='',mdPaths=[],viewGeneration=0
+let unmountMarkdown,mdAnchor='',viewGeneration=0
 const previewing=()=>!mdPreview.hidden
 async function loadDocumentPaths(sha){
   try{
-    const paths=await api('markdown',{sha})
+    const paths=await api('documents',{sha})
     if(sha!==status?.sha)return
-    mdPaths=paths
     const existing=new Set(status.files)
     for(const path of paths)if(!existing.has(path))status.files.push(path)
     if(!paths.length)return
     buildTree()
     renderSide()
-    if(dialog.open&&$('#suggest'))void updateSearch()
-  }catch{console.warn('[CodeAtlas] Could not load Markdown paths')}
+  }catch{console.warn('[CodeAtlas] Could not load Markdown and assembly file paths')}
 }
 function resetPreview(){
   viewGeneration++
@@ -68,6 +68,7 @@ function resetPreview(){
 }
 async function previewMarkdown(hit={}){
   if(!isMarkdown(file?.path))return
+  fileFind.close()
   resetPreview()
   const generation=viewGeneration,doc=file
   mdAnchor=hit.anchor||''
@@ -115,7 +116,9 @@ function buildTree(resetFolds=false){
       }
       node=node.folders.get(name)
     }
-    node.files.push(i)
+    // Keep the assembly boundary visible above long lists of C# sources.
+    if(/\.(asmdef|asmref)$/i.test(path))node.files.unshift(i)
+    else node.files.push(i)
   })
 }
 const folds = new Set()
@@ -126,8 +129,18 @@ let visits=[], pos=-1, request=0, scope='all', suggestions=[], choice=0, timer, 
 const labels = {usages:'Find Usages',implementations:'Implementations',calls:'Outgoing Calls'}
 const actions = {}
 const handlers = {}
+const fileFind=createFileFind({code,getFile:()=>file,cursor:()=>({line,col}),showSource,
+  visit(n,c){
+    setPosition(n,c,false)
+    if(folds.size&&!code.querySelector('[data-line="'+n+'"]')){
+      const ends=foldBlocks(file.lines)
+      for(const start of folds)if(start<n-1&&ends[start]>=n-1)folds.delete(start)
+      renderCode()
+    }else highlight()
+  }
+})
 const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet})
-const keys = {'Pull requests':'Alt 9','Git history':'Alt 8','Search Everywhere':'Ctrl K','Find in Files':'Ctrl Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
+const keys = {'Pull requests':'Alt 9','Git history':'Alt 8','Search Everywhere':'Ctrl / ⌘ K','Find in File':'Ctrl / ⌘ F','Find in Files':'Ctrl / ⌘ Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
 const setProjectName=projectMenu({icon,esc})
 if(setProjectName)keys['Open or switch projects']='Ctrl / ⌘ O'
@@ -255,15 +268,25 @@ function renderPath(){
     (isMarkdown(file.path)?'<div class="mdMode" role="group" aria-label="Markdown display">'+
       btn('mdPreview','Preview Markdown','book-open','Preview',previewing()?'on':'')+
       btn('mdSource','View source','code-xml','Source',previewing()?'':'on')+'</div>':'')+
+    btn('fileFind','Find in file (Ctrl / ⌘ F)','search')+
     btn('blame','Toggle Git Blame (Alt+B)','git-commit-horizontal',blame&&file.loading?'Blame…':'Blame',blame&&!previewing()?'on':'')+'<i></i>'+btn('share',previewing()?'Copy link to document':'Copy link to line (Ctrl+Shift+L)','link')
   $('#location').innerHTML=icon('boxes')+esc(status.stats.name)+icon('chevron-right','small')+(crumb?crumb+icon('chevron-right','small'):'')+fileIcon(file.path)+esc(base(file.path))
-  $('#language').textContent=isMarkdown(file.path)?'Markdown':file.plainText?'Plain text':'C#'
+  $('#language').textContent=isMarkdown(file.path)?'Markdown':isJson(file.path)?'JSON':file.plainText?'Plain text':'C#'
   $('#cursor').textContent=previewing()?'':line+':'+col
   $('[data-action=back]').disabled=pos<=0
   $('[data-action=next]').disabled=pos>=visits.length-1
 }
+// Preserve the exact Git text and line numbers, including comments and invalid JSON.
+function* jsonTokens(text){
+  for(const match of text.matchAll(/\/\/.*|"(?:[^"\\]|\\.)*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)){
+    const value=match[0],key=value.endsWith(':')&&value.startsWith('"')
+    const style=key?'prop':value[0]==='"'?'str':value[0]==='/'?'comment':/^[-\d]/.test(value)?'num':'kw'
+    yield {start:match.index,length:key?value.lastIndexOf('"')+1:value.length,style}
+  }
+}
 function highlighted(text,tokens){
   let html='',cursor=0
+  if(isJson(file.path))tokens=jsonTokens(text)
   while(text.slice(cursor,cursor+4)==='    '){
     html+='<span class="guide">    </span>'
     cursor+=4
@@ -308,6 +331,7 @@ function renderCode(){
   code.classList.toggle('lexical',!!file.pending&&!file.scanned)
   code.innerHTML=html||'<div class="pad muted">Empty file</div>'
   highlight()
+  fileFind.refresh()
 }
 function preserveScroll(render){
   const left=code.scrollLeft, top=code.scrollTop
@@ -388,6 +412,7 @@ async function openFile(hit,record=true,first=false){
   if(seq===request&&data.pending&&status.ready)data=await documentFor(hit.file)
   if(seq!==request)return
   if(file&&record)remember()
+  fileFind.close()
   if(record){visits.splice(++pos);visits.push(hit)}
   resetPreview()
   file=data
@@ -630,33 +655,32 @@ function renderSearchScopes(){
   if(status.preview)scope='files'
   $('#searchScopes').innerHTML=groups.map(s=>`<button class="scope ${s===scope?'active':''}" data-scope="${s}">${s[0].toUpperCase()+s.slice(1)}</button>`).join('')+
     spacer+btn('dismiss','Close','x')
-  const label=status.preview?'Search files while indexing':'Search Everywhere'
+  const label=status.preview?'Search files while indexing':scope==='text'?'Find in Files':'Search Everywhere'
   const input=$('.query input')
   input.placeholder=label
   input.setAttribute('aria-label',label)
 }
 function search(mode='all'){
+  const query=mode==='text'?fileFind.query():''
+  fileFind.close()
   scope=mode
   dialog.innerHTML='<div class="bar" id="searchScopes"></div>'+
     '<div class="query">'+icon('search')+'<input type="text" autocomplete="off"><kbd>Esc</kbd></div><div id="suggest"></div>'
   renderSearchScopes()
   dialog.showModal()
-  $('input').focus()
+  const input=$('#overlay .query input')
+  input.value=query
+  input.focus()
+  input.select()
   let debounce
-  $('input').oninput=()=>{searchSerial++;suggestions=[];clearTimeout(debounce);debounce=setTimeout(()=>{if($('#suggest'))updateSearch()},110)}
+  input.oninput=()=>{searchSerial++;suggestions=[];clearTimeout(debounce);debounce=setTimeout(()=>{if($('#suggest'))updateSearch()},110)}
   updateSearch()
 }
 async function updateSearch(){
-  const serial=++searchSerial, q=$('input').value
+  const serial=++searchSerial, q=$('#overlay .query input').value
   suggestions=[]
   const data=await api('search',{q,scope:status.preview?'files':scope})
   if(serial!==searchSerial||!$('#suggest'))return
-  if(q.trim()&&(scope==='all'||scope==='files'||status.preview)){
-    const query=q.toLowerCase().trim()
-    const docs=mdPaths.filter(p=>p.toLowerCase().includes(query)).slice(0,30).map(path=>({kind:'File',file:path,label:base(path)}))
-    data.splice(query.endsWith('.md')||query.includes('readme')||query.includes('/')?0:Math.min(6,data.length),0,...docs)
-    data.splice(100)
-  }
   suggestions=data
   choice=0
   $('#suggest').innerHTML=data.map((h,i)=>`<button class="item ${i===0?'sel':''}" data-choice="${i}">${h.kind==='Text'?cs:h.kind==='File'?fileIcon(h.file):badge(h.kind)}<span class="clip">${h.kind==='Text'?snippet(h):esc(h.label)}</span><small>${esc(h.file)}${h.kind==='File'?'':':'+h.line}</small></button>`).join('')+
@@ -699,15 +723,17 @@ async function showAssemblies(name){
   if(!status?.ready)return toast('Assembly dependencies are available after indexing')
   assemblyData??=await api('assemblies')
   const {assemblies,warnings}=assemblyData
-  const unit=assemblies.find(a=>a.name===name)||assemblies[0]
+  const unit=assemblies.find(a=>a.name===name)||assemblies.find(a=>a.path&&a.path===file?.path)||assemblies[0]
   if(!unit)return toast('No assemblies in this snapshot')
   const incoming=assemblies.filter(a=>a.references.includes(unit.name)).map(a=>a.name)
   const group=(label,names)=>'<div><span class="muted">'+label+' · '+names.length+'</span>'+
     names.map(n=>'<button data-assembly="'+esc(n)+'" title="'+esc(n)+'"><span class="clip">'+esc(n)+'</span></button>').join('')+'</div>'
   const select='<select aria-label="Selected assembly" class="primary">'+assemblies.map(a=>
     '<option '+(a===unit?'selected':'')+'>'+esc(a.name)+'</option>').join('')+'</select>'
+  const definition=unit.path&&status.files.includes(unit.path)?
+    '<button data-asmdef="'+esc(unit.path)+'" title="Open '+esc(unit.path)+'">'+icon('braces')+'<span class="clip">Open '+esc(base(unit.path))+'</span></button>':''
   const center='<div><span class="muted">Assembly · '+number(unit.files)+' files</span>'+select+
-    '<div class="muted">'+esc(unit.path||'Predefined assembly')+'</div></div>'
+    '<div class="muted">'+esc(unit.path||'Predefined assembly')+'</div>'+definition+'</div>'
   const graph='<div class="graph assemblyGraph">'+group('Referenced by',incoming)+icon('arrow-right')+center+
     icon('arrow-right')+group('References',unit.references)+'</div>'
   const external=unit.external.length?'<div class="pad">External references · '+unit.external.length+
@@ -948,7 +974,7 @@ Object.assign(actions,{
   mdPreview:()=>!previewing()&&previewMarkdown(),mdSource:showSource,
   blame:()=>{if(previewing()){showSource();if(blame)return}setBlame(!blame)},
   share:async()=>{await navigator.clipboard.writeText(location.href);toast(previewing()?'Document link copied':'Link to line '+line+' copied')},
-  search:()=>search(),text:()=>search('text'),
+  search:()=>search(),text:()=>search('text'),fileFind:fileFind.open,
   dismiss:()=>dialog.close(),
   assemblies:()=>status?.stats.unityMode?showAssemblies(file?.assembly):toast('Assembly graph requires Unity mode'),
   saveReport,
@@ -976,6 +1002,7 @@ Object.assign(actions,{
 Object.assign(handlers,{
   action:a=>actions[a](),
   assembly:name=>showAssemblies(name),
+  asmdef:path=>{dialog.close();return openFile({file:path})},
   node:i=>{dialog.close();return openFile(nodes[i])},
   example:pair=>{
     const [i,j]=pair.split('-')
@@ -999,8 +1026,8 @@ Object.assign(handlers,{
   number:n=>{setPosition(+n);highlight();reveal()},
   scope:s=>{
     scope=s
-    $$('.scope').forEach(b=>b.classList.toggle('active',b.dataset.scope===s))
-    $('input').focus()
+    renderSearchScopes()
+    $('#overlay .query input').focus()
     return updateSearch()
   },
   choice:i=>{if(!suggestions[i])return;dialog.close();return openFile(suggestions[i])}
@@ -1046,7 +1073,7 @@ document.addEventListener('keydown',e=>{
   if(reviews.active())return
   if(e.key==='Escape')popup.hidden=true
   if(dialog.open){
-    if(!$('#suggest'))return
+    if(!$('#suggest')||e.target!==$('#overlay .query input')||e.isComposing)return
     if(['ArrowDown','ArrowUp'].includes(e.key)&&suggestions.length){
       e.preventDefault()
       choice=(choice+(e.key==='ArrowDown'?1:-1)+suggestions.length)%suggestions.length
@@ -1057,8 +1084,13 @@ document.addEventListener('keydown',e=>{
     return
   }
   if(!status?.files)return
+  if(e.key==='Escape'&&fileFind.visible()&&!e.isComposing){
+    e.preventDefault()
+    fileFind.close(true)
+    return
+  }
   const key=(e.ctrlKey||e.metaKey?'Ctrl':'')+(e.altKey?'Alt':'')+(e.shiftKey?'Shift':'')+e.code.replace(/^(Key|Digit)/,'')
-  const action={Alt9:'reviews',Alt8:'commits',CtrlK:'search',CtrlShiftF:'text',CtrlF:'text',CtrlB:'definition',F12:'definition',AltF7:'usages',ShiftF12:'usages',
+  const action={Alt9:'reviews',Alt8:'commits',CtrlK:'search',CtrlShiftF:'text',CtrlF:file?'fileFind':'text',CtrlB:'definition',F12:'definition',AltF7:'usages',ShiftF12:'usages',
     CtrlAltB:'implementations',Alt1:'solution',Alt6:'assemblies',Alt7:'structure',Alt3:'find',AltB:'blame',CtrlShiftL:'share',AltArrowLeft:'back',AltArrowRight:'next'}[key]
   if(action&&(file||['search','text','solution','structure','assemblies'].includes(action))){
     e.preventDefault();popup.hidden=true;actions[action]()
@@ -1321,6 +1353,7 @@ async function finishPreview(update){
   }else{
     const missing=file?.path
     if(missing){
+      fileFind.close()
       file=undefined
       selected=null
       $('#tabs').replaceChildren()

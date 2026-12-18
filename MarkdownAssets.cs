@@ -105,7 +105,7 @@ static class MarkdownAssets
         }
     }
 
-    private static (uint Width,uint Height) Dimensions(ReadOnlySpan<byte> data,string mime) => mime switch {
+    internal static (uint Width,uint Height) Dimensions(ReadOnlySpan<byte> data,string mime) => mime switch {
         "image/png" when data.Length>=45 && data.StartsWith(PngSignature) &&
             ReadUInt32BigEndian(data[8..])==13 && data[12..16].SequenceEqual("IHDR"u8) && data[^8..^4].SequenceEqual("IEND"u8) =>
             (ReadUInt32BigEndian(data[16..]),ReadUInt32BigEndian(data[20..])),

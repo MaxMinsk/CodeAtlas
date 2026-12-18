@@ -81,6 +81,8 @@ function fixture(){
   git(temp,'clone','-q','--no-local',author,repo)
   git(repo,'remote','set-url','origin',remote)
   writeFileSync(join(repo,file),draft)
+  writeFileSync(join(author,'Review.asmdef'),'{"name":"Review"}')
+  git(author,'add','Review.asmdef')
   const head=commit('public class After {}')
   git(author,'update-ref','refs/pull/7/head',head)
   env.FIXTURE_HEAD=head
@@ -129,7 +131,8 @@ async function run({primary,head},first){
     const address=await wait(()=>/^CODEATLAS_READY (http:\/\/127\.0\.0\.1:\d+)\r?$/m.exec(out)?.[1])
     async function get(path,params={},init={}){
       const response=await fetch(address+'/api/'+path+'?'+new URLSearchParams(params),{...init,signal:AbortSignal.timeout(15000)})
-      return {status:response.status,data:await response.json()}
+      const body=await response.text()
+      return {status:response.status,data:body?JSON.parse(body):null}
     }
     const ready=revision=>wait(async()=>{
       const {data}=await get('status',revision?{revision}:{})
@@ -160,6 +163,11 @@ async function run({primary,head},first){
     assert.equal(pr.sha,head)
     assert.equal(pr.stats.review,true)
     if(!first)assert.equal(pr.stats.cache.state,'hit')
+    assert.deepEqual((await get('documents',{sha:head})).data,['Review.asmdef'])
+    assert.deepEqual((await get('documents',{sha:primary})).data,[])
+    assert.equal((await get('search',{sha:head,scope:'files',q:'review.asmdef'})).data[0].file,'Review.asmdef')
+    assert.deepEqual((await get('file',{sha:head,path:'Review.asmdef'})).data.lines,['{"name":"Review"}'])
+    assert.equal((await get('file',{sha:primary,path:'Review.asmdef'})).status,404)
     assert.match((await get('file',{sha:head,path:file})).data.lines[0],/class After/)
     assert.match((await get('file',{sha:primary,path:file})).data.lines[0],/class Before/)
     assert.deepEqual(calls(),['gh-fetch','gh-fetch'])

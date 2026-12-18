@@ -1,3 +1,5 @@
+import {avatar} from './avatars.js'
+
 const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 const keywords = new Set((
   'abstract as async await base bool break byte case catch char checked class const continue decimal ' +
@@ -83,7 +85,9 @@ function githubLink(value) {
 function displayComment(comment) {
   const card = element('article', 'rd-comment')
   const heading = element('div', 'rd-comment-heading')
-  heading.append(element('strong', '', comment.author || 'GitHub user'))
+  const author = element('strong', '', comment.author || 'GitHub user')
+  author.insertAdjacentHTML('afterbegin', avatar(comment.author, comment.avatarId))
+  heading.append(author)
   const date = new Date(comment.date || '')
   if (!Number.isNaN(date.valueOf())) {
     const time = element('time', '', date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))
@@ -349,6 +353,8 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   function select(row, side = row.right == null ? 'LEFT' : 'RIGHT') {
     if (selected) displayRow(selected.row, selected.side).classList.remove('rd-selected')
     selected = { row, side }
+    if (addHeaderComment)
+      addHeaderComment.title = side === 'LEFT' ? 'Comment on old line ' + row.left : 'Comment on new line ' + row.right
     displayRow(row, side).classList.add('rd-selected')
     onSelect?.(side === 'LEFT' ? row.left : row.right, side)
     openLine = row.right
@@ -373,15 +379,15 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     target.focus({ preventScroll: true })
   }
 
-  function startComposer(row, trigger, reply, restored) {
+  function startComposer(row, trigger, reply, restored, selectedSide) {
+    const side = reply?.side || restored?.target.side || selectedSide || (row.right == null ? 'LEFT' : 'RIGHT')
     if (composer && (composer.pending || root.dataset.dirty === 'true' ||
-      composer.row === row && composer.target.commentId === reply?.id)) {
+      composer.row === row && composer.target.side === side && composer.target.commentId === reply?.id)) {
       revealComposer(composer)
       return
     }
     closeComposer()
-    const side = reply?.side || restored?.target.side || (row.right == null ? 'LEFT' : 'RIGHT')
-    const line = reply?.line ?? restored?.target.line ?? row.right ?? row.left
+    const line = reply?.line ?? restored?.target.line ?? (side === 'LEFT' ? row.left : row.right)
     const target = { line, side, commentId: reply?.id, text: row?.text }
     if (row) select(row, side)
     const form = element('form', 'rd-composer')
@@ -406,7 +412,11 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     publish.disabled = true
     const login = typeof reviewer === 'string' ? reviewer : reviewer?.login
     actions.append(hint)
-    if (typeof login === 'string' && login && !demo) actions.append(element('span', 'rd-posting-as', 'Posting as @' + login.replace(/^@/, '')))
+    if (typeof login === 'string' && login && !demo) {
+      const posting = element('span', 'rd-posting-as', 'Posting as @' + login.replace(/^@/, ''))
+      posting.insertAdjacentHTML('afterbegin', avatar(login, reviewer?.avatarId))
+      actions.append(posting)
+    }
     actions.append(cancel, publish)
     form.append(label, error, actions)
     const draft = { row, side, node: form, input, trigger, hint, error, publish, target, pending: false, saved: Boolean(restored) }
@@ -506,13 +516,14 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     if (!oldCopy) row.code = code
     if (isCSharp) highlight(code, row.text)
     else code.textContent = row.text
-    if (!oldCopy && commentable && (row.right > 0 || row.left > 0)) {
+    if (commentable && (row.right > 0 || row.left > 0)) {
+      const side = oldCopy || row.right == null ? 'LEFT' : 'RIGHT'
       const add = button('+', 'rd-add-comment')
       add.title = 'Add inline comment'
-      add.setAttribute('aria-label', 'Add comment on ' + (row.right == null ? 'old line ' + row.left : 'new line ' + row.right))
+      add.setAttribute('aria-label', 'Add comment on ' + (side === 'LEFT' ? 'old line ' + row.left : 'new line ' + row.right))
       add.addEventListener('click', event => {
         event.stopPropagation()
-        startComposer(row, add)
+        startComposer(row, add, null, null, side)
       })
       gutter.append(add)
     }
@@ -749,7 +760,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   }
   addHeaderComment?.addEventListener('click', () => {
     const row = selected?.row || byLine.get('RIGHT:' + firstNewLine) || rows.find(row => row.left > 0)
-    if (row) startComposer(row, addHeaderComment)
+    if (row) startComposer(row, addHeaderComment, null, null, selected?.side)
   })
   const restored = draftStore?.load()
   if (restored?.target.commentId && typeof onReply === 'function') {

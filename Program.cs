@@ -220,7 +220,8 @@ app.MapGet("/api/search", (string q, string scope, string sha) =>
     return Results.Ok(data.Search(q,scope).Take(100).ToArray());
 });
 
-reviews.Map(app,git,sha=>ForSha(sha)?.Sha==sha,serverId,revisions);
+reviews.Map(app,git,sha=>ForSha(sha)?.Sha==sha,serverId,revisions,
+    ()=>diagnostics.Record(DiagnosticReport.EventKind.AccountsChecked));
 
 async Task Watch(CancellationToken token)
 {

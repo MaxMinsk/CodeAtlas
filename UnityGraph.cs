@@ -56,7 +56,7 @@ sealed class UnityGraph
                     assets.Add(path[..^VersionFile.Length]+"Assets/");
                     var folder=path[..^VersionFile.Length];
                     if (!Path.IsPathRooted(folder) && !folder.Contains('\\') && !folder.Split('/').Contains(".."))
-                        projects[folder.Length==0?git.Root:Path.Combine(git.Root,folder)]=UnityHealth.Version(code);
+                        projects[folder.Length==0?git.Root:Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder,git.Root))]=UnityHealth.Version(code);
                 }
                 else if (path.EndsWith(".meta",StringComparison.OrdinalIgnoreCase))
                 {
@@ -118,14 +118,18 @@ sealed class UnityGraph
         units.Add(Editor,editor);
         if (projects.Count==0) projects[git.Root]=null;
         UnityReferences? selected=null;
-        Health=UnityHealth.Probe(projects,options.UnityRefs);
+        Health=UnityHealth.Probe(projects,options.UnityRefs,out var candidate);
         report?.Invoke(Health);
         // Only use an exact Hub version automatically. Do not infer an arbitrary
         // DLL path from the checkout or pick the newest installed Editor.
         var folderPath=options.UnityRefs;
-        if (options.Desktop && folderPath==null && projects.Count==1 && Health.EditorDags>0)
+        if (options.Desktop && folderPath==null && Health.ProjectsWithEditorData>1)
         {
-            var candidate=projects.Keys.Single();
+            Health=Health with { Failure="multipleProjects" };
+            report?.Invoke(Health);
+        }
+        if (options.Desktop && folderPath==null && candidate!=null)
+        {
             // Ignore tracked build artifacts when rechecking a saved project.
             var relative=Path.GetRelativePath(git.Root,candidate).Replace('\\','/');
             var prefix=relative=="." ? "" : relative+"/";

@@ -88,6 +88,8 @@ static class Desktop
                 folder=folder[..Math.Max(0,folder.LastIndexOf('/'))];
             }
         }
+        var imported=projects.Where(project=>Directory.Exists(Path.Combine(project,"Library","Bee","artifacts"))).ToArray();
+        if (imported.Length>1 && imported.Count(p=>Within(requested,p))!=1) return null;
         foreach (string project in projects.OrderByDescending(p=>Within(requested,p)).ThenByDescending(p=>p.Length).ThenBy(p=>p,StringComparer.Ordinal))
         {
             foreach (string candidate in new[] { project,Path.Combine(project,"unity-refs"),Path.Combine(project,".atlas","unity-refs") })

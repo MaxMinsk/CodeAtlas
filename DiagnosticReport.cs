@@ -9,7 +9,7 @@ using Microsoft.CodeAnalysis.CSharp;
 // Copy only typed counters and timestamps, and translate text to closed vocabularies.
 sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revisions,Stopwatch uptime,ReviewHub reviews)
 {
-    public enum EventKind { Started, StatusChanged, IndexStarted, IndexReady, IndexFailed, FetchReady, FetchFailed, ServerFailed }
+    public enum EventKind { Started, StatusChanged, IndexStarted, IndexReady, IndexFailed, FetchReady, FetchFailed, ServerFailed, AccountsChecked }
 
     private const int EventLimit=32;
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web) {

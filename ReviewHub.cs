@@ -88,7 +88,7 @@ sealed class ReviewHub
         return new { repository, source=demo?"demo":"git",auth="read-only",list=local,limited=refs?.Limited==true };
     }
 
-    public void Map(WebApplication app,GitSource git,Func<string,bool> available,string serverId,ReviewIndex revisions)
+    public void Map(WebApplication app,GitSource git,Func<string,bool> available,string serverId,ReviewIndex revisions,Action accountReport)
     {
         Branches.Map(app,git,available);
         string Snapshot(string sha)
@@ -140,13 +140,16 @@ sealed class ReviewHub
         }
         app.MapGet("/api/tools",(string sha,CancellationToken token)=>Execute(async ()=>{
             Snapshot(sha);
-            return await accounts.Status(token);
+            try { return await accounts.Status(token); }
+            finally { accountReport(); }
         },token));
         app.MapPost("/api/tools/account",(HttpContext context,string sha,GithubAccount account,CancellationToken token)=>
             Execute(async ()=>{
                 RequireSession(context.Request);
                 Snapshot(sha);
-                var result=await accounts.Select(account,token);
+                object result;
+                try { result=await accounts.Select(account,token); }
+                finally { accountReport(); }
                 Interlocked.Exchange(ref gitUntil,0);
                 return result;
             },token));

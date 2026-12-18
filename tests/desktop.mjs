@@ -113,6 +113,7 @@ try{
   git('init','-q','-b','main')
   git('config','core.autocrlf','false')
   write(join(project,'ProjectSettings','ProjectVersion.txt'),'m_EditorVersion: 6000.0.0f1\n')
+  write(join(repo,'Sibling','ProjectSettings','ProjectVersion.txt'),'m_EditorVersion: 6000.0.2f1\n')
   write(join(project,'Assets','Fixture.asmdef'),'{"name":"Fixture"}\n')
   const game='Unity Project/Assets/Game.cs'
   write(join(repo,game),'using System.Collections.Generic; public class Game { public List<int> Items => new(); }\n')
@@ -139,6 +140,9 @@ try{
   const detectedStats=(await ready(await detected.address(),primary)).stats
   assert.equal(detectedStats.unityHealth.source,'bee')
   assert.equal(detectedStats.unityHealth.editorDags,2)
+  assert.equal(detectedStats.unityHealth.projects,2)
+  assert.equal(detectedStats.unityHealth.projectsWithEditorData,1)
+  assert.equal(detectedStats.unityHealth.editorVersion,'6000.0.0f1')
   assert.equal(detectedStats.unityHealth.matchedProfiles,1)
   assert.equal(detectedStats.unityHealth.withEditorDefine,1)
   assert.equal(detectedStats.unityHealth.referenceRows,2)

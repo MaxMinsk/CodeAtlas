@@ -6,7 +6,7 @@ sealed record UnityHealth(string Source, string? EditorVersion, int Projects, in
     int EditorDags, int ResponseFiles, int MatchedProfiles, int MissingDlls, int MissingEngineDlls,
     int PackageDlls, int MetadataDlls, bool CoreModule, bool EditorModule, int ProfilesWithCore,
     bool MatchingEditorInstalled, string? Failure = null,int MatchingResponseFiles=0,int WithEditorDefine=0,
-    int ReferenceRows=0,int AttemptedDags=0)
+    int ReferenceRows=0,int AttemptedDags=0,int ProjectsWithEditorData=0)
 {
     public string? Advice => Failure switch {
         "noEditorDag" => "No Editor Bee data. Import the project in Unity, wait for compilation, then select the project root.",
@@ -15,6 +15,7 @@ sealed record UnityHealth(string Source, string? EditorVersion, int Projects, in
         "noMatchingProfiles" => "No readable DLLs for the matched Editor profiles. Recompile in Unity or select a reference pack.",
         "invalidPack" => "Check the reference pack manifest and DLLs, or select the original imported Unity project.",
         "unreadable" => "Check that CodeAtlas can read the selected Unity folder and referenced DLLs.",
+        "multipleProjects" => "Multiple projects have Editor data. Choose one imported Unity project in Edit project → Unity references folder.",
         _ when Source=="git" && EditorDags>0 => "Bee data exists but is not in use. In Edit project, check Unity references folder and select the imported Unity project.",
         _ when Source=="git" && BeeProjects>0 => "Library/Bee exists but no Editor DAG was found. Check the Unity version and wait for script compilation.",
         _ when Source=="git" => "Unity DLLs are not loaded. Select the imported Unity project with Library/Bee, a reference pack or the Unity Editor version folder.",
@@ -56,16 +57,19 @@ sealed record UnityHealth(string Source, string? EditorVersion, int Projects, in
         return root.Exists ? root.EnumerateDirectories("*E.dag").OrderByDescending(d=>d.LastWriteTimeUtc).ToArray() : [];
     }
 
-    public static UnityHealth Probe(Dictionary<string,string?> projects,string? selected)
+    public static UnityHealth Probe(Dictionary<string,string?> projects,string? selected,out string? singleProject)
     {
         string? version=projects.Values.Distinct().Count()==1 ? projects.Values.First() : null;
         int bee=0, dags=0, files=0;
+        var imported=new List<string>();
         foreach (var path in selected==null ? projects.Keys.AsEnumerable() : [selected])
         {
             try
             {
                 if (Directory.Exists(Path.Combine(path,"Library","Bee"))) bee++;
-                foreach (var dag in Dags(path))
+                var candidates=Dags(path);
+                if (candidates.Length>0) imported.Add(path);
+                foreach (var dag in candidates)
                 {
                     dags++;
                     files+=dag.EnumerateFiles("*.rsp").Count();
@@ -73,6 +77,10 @@ sealed record UnityHealth(string Source, string? EditorVersion, int Projects, in
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
-        return new("git",version,projects.Count,bee,dags,files,0,0,0,0,0,false,false,0,Installed(version)!=null);
+        singleProject=imported.Count==1 ? imported[0] : null;
+        var chosen=selected??singleProject;
+        if (chosen!=null && projects.TryGetValue(Path.TrimEndingDirectorySeparator(chosen),out var specific)) version=specific;
+        return new("git",version,projects.Count,bee,dags,files,0,0,0,0,0,false,false,0,Installed(version)!=null,
+            ProjectsWithEditorData:imported.Count);
     }
 }

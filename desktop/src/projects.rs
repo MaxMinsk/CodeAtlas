@@ -130,10 +130,27 @@ impl Projects {
         if let Some(project) = project {
             projects.insert(if recent { 0 } else { index.unwrap_or(0) }, project.clone());
         }
+        self.write(&projects)
+    }
+
+    pub fn touch(&self, path: &str) -> Result<(), String> {
+        let _guard = self.lock.lock().map_err(|_| "Settings unavailable")?;
+        let mut projects = self.read()?;
+        if let Some(index) = projects.iter().position(|project| project.path == path) {
+            if index > 0 {
+                let project = projects.remove(index);
+                projects.insert(0, project);
+                return self.write(&projects);
+            }
+        }
+        Ok(())
+    }
+
+    fn write(&self, projects: &[Project]) -> Result<(), String> {
         let dir = self.file.parent().unwrap();
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-        serde_json::to_writer_pretty(&mut temp, &projects).map_err(|e| e.to_string())?;
+        serde_json::to_writer_pretty(&mut temp, projects).map_err(|e| e.to_string())?;
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
         temp.persist(&self.file)
             .map_err(|e| format!("Could not save your projects: {e}"))?;
@@ -162,6 +179,14 @@ mod tests {
         let store = Projects::new(root.path().to_owned());
         store.update(&project.path, Some(&project), true).unwrap();
         store.update(&project.path, Some(&project), false).unwrap();
+        assert_eq!(store.read().unwrap(), vec![project.clone()]);
+        let mut other = project.clone();
+        other.path = root.path().join("Other").to_string_lossy().into_owned();
+        store.update(&other.path, Some(&other), true).unwrap();
+        store.touch(&project.path).unwrap();
+        assert_eq!(store.read().unwrap(), vec![project.clone(), other.clone()]);
+        store.update(&other.path, None, false).unwrap();
+        store.touch(&other.path).unwrap();
         assert_eq!(store.read().unwrap(), vec![project.clone()]);
         store.update(&project.path, None, false).unwrap();
         assert!(store.read().unwrap().is_empty());

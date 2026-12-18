@@ -56,6 +56,7 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
           npm ci
+          node tests/markdown.mjs
           npm run desktop:prepare
           host=desktop/backend/CodeAtlas
           if [[ "$RUNNER_OS" == Windows ]]; then host="$host.exe"; fi

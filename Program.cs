@@ -83,7 +83,9 @@ app.Use(async (context,next) =>
         return;
     }
     context.Response.Headers.CacheControl = "no-store";
-    context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'"+
+    if(context.Request.Path=="/vendor/mermaid-frame.html")
+        context.Response.Headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+    else context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'"+
         (options.Desktop?"; connect-src 'self' ipc: http://ipc.localhost":"");
     await next();
 });
@@ -112,6 +114,18 @@ app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? previ
 
 using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit=80_000 });
 using var slots = new SemaphoreSlim(2);
+app.MapGet("/api/markdown",async (string sha,CancellationToken token)=>
+{
+    if(ForSha(sha)?.Sha!=sha)return Results.Conflict();
+    await slots.WaitAsync(token);
+    try
+    {
+        var paths=await Task.Run(()=>git.MarkdownFiles(sha).Where(options.InScope).ToArray(),token);
+        return Results.Ok(paths);
+    }
+    finally { slots.Release(); }
+});
+MarkdownAssets.Map(app,git,options,sha=>ForSha(sha)?.Sha==sha,slots);
 async Task<List<Annotation>> Blame(string sha, string path, CancellationToken token)
 {
     var key = (sha,path);

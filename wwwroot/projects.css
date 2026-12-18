@@ -1,0 +1,33 @@
+.mdMode{display:flex;align-items:center;border-radius:6px;padding:2px;background:#1c1e21;gap:1px}
+.mdMode .on{background:var(--select);color:#d8e8ff}
+.mdMode .on svg{color:#91bafc}
+@media(max-width:650px){.mdMode svg{display:none}#path:has(.mdMode){gap:3px;padding-left:7px}#path:has(.mdMode) .spacer{display:none}}
+.projectPicker{max-width:min(19vw,240px);gap:7px;padding:4px 7px;min-width:72px;flex-shrink:1}
+.projectPicker img{width:25px}
+.projectPicker strong{font-size:14px;letter-spacing:-.1px;font-weight:600}
+.projectPicker[aria-expanded=true]{background:var(--hover)}
+#switchProjects{position:fixed;inset:auto;margin:0;padding:5px;width:min(360px,calc(100vw - 12px));max-width:calc(100vw - 12px);max-height:calc(100dvh - 68px);overflow:auto;background:#2b2d30;color:var(--text);border:1px solid #4c4e53;border-radius:8px;box-shadow:0 7px 28px #0007;font-size:13px}
+#switchProjects::backdrop{background:#10111533}
+#switchProjects label{display:flex;align-items:center;gap:10px;padding:7px 9px 12px;border-bottom:1px solid #45474c;margin-bottom:5px}
+#switchProjects input{flex:1;min-width:0}
+#switchProjects button{width:100%;padding:8px 10px;gap:11px;text-align:left}
+#switchProjects button.chosen,#switchProjects button:focus-visible{background:var(--select)}
+#switchProjects h3{font-size:12px;font-weight:500;color:#afb2ba;margin:6px 0 0;border-top:1px solid #42454a;padding:10px 10px 4px}
+#switchProjects p{white-space:normal;padding:6px 10px;margin:0;color:var(--muted)}
+#switchProjects [role=status]{color:#e5bb8c}
+.recentProjects{max-height:min(45vh,350px);overflow:auto;padding-bottom:5px;margin-bottom:5px;border-bottom:1px solid #42454a}
+.recentProjects .repoMark{display:grid;place-items:center;width:27px;height:27px;border-radius:6px;background:#3a495f;color:#b5d2ff;font-weight:600}
+.recentProjects button:nth-child(3n+2) .repoMark{background:#504261;color:#dec4ff}
+.recentProjects button:nth-child(3n+3) .repoMark{background:#2c544f;color:#afeae0}
+.recentProjects .repoInfo{display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
+.repoInfo strong{font-weight:500}
+.repoInfo small{display:flex;align-items:center;gap:5px;color:#acb0b9;font-size:12px}
+#switchProjects .recentProjects button:disabled{opacity:.74}
+.recentProjects button>span:last-child:not(.repoInfo){font-size:11px;color:#aaaeb7}
+.recentProjects button>span.repoLive:last-child{color:#81cba6}
+@media(max-width:1100px){header .mdMode{display:flex;align-items:center;border-radius:6px;padding:2px;background:#1c1e21;gap:1px}
+.mdMode .on{background:var(--select);color:#d8e8ff}
+.mdMode .on svg{color:#91bafc}
+@media(max-width:650px){.mdMode svg{display:none}#path:has(.mdMode){gap:3px;padding-left:7px}#path:has(.mdMode) .spacer{display:none}}
+.projectPicker{max-width:15vw}}
+@media(max-width:840px){header .projectPicker strong{display:none}header .projectPicker{min-width:49px;gap:3px;padding:3px}}

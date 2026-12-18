@@ -7,6 +7,7 @@ mod projects;
 use backend::{command, executable, Server};
 use projects::{Project, Projects};
 use semver::Version;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -19,8 +20,8 @@ use std::{
     time::Duration,
 };
 use tauri::{
-    webview::NewWindowResponse, AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder,
-    WindowEvent,
+    ipc::CapabilityBuilder, webview::NewWindowResponse, AppHandle, Emitter, Manager, Url,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 const RELEASES: &str = "https://github.com/MaxMinsk/CodeAtlas/releases";
@@ -54,8 +55,9 @@ async fn environment(app: AppHandle) -> Reply<Value> {
 }
 
 #[tauri::command]
-async fn pick_folder() -> Option<String> {
+async fn pick_folder(window: WebviewWindow) -> Option<String> {
     rfd::AsyncFileDialog::new()
+        .set_parent(&window)
         .set_title("Choose a folder")
         .pick_folder()
         .await
@@ -146,9 +148,145 @@ async fn check_update() -> Reply<String> {
 }
 
 // Each repository gets its own .NET process. The launcher never receives Git credentials.
+struct Editor {
+    project: Project,
+    running: bool,
+}
+
 #[derive(Default)]
-struct Editors(Mutex<HashMap<String, Project>>);
+struct Editors(Mutex<HashMap<String, Editor>>);
+
+#[derive(Default)]
+struct ProjectIds(Mutex<HashMap<String, String>>);
+
 static NEXT: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Serialize)]
+struct ProjectSummary {
+    id: String,
+    name: String,
+    branch: String,
+    active: bool,
+    running: bool,
+}
+
+#[derive(Serialize)]
+struct ProjectSwitcher {
+    projects: Vec<ProjectSummary>,
+}
+
+fn known_projects(app: &AppHandle) -> Reply<Vec<(Project, Option<(String, bool)>)>> {
+    let recent = app
+        .state::<Projects>()
+        .read()
+        .map_err(|_| "Saved projects unavailable. Open the project launcher for details.")?;
+    let state = app.state::<Editors>();
+    let editors = state.0.lock().map_err(|_| "Project windows unavailable.")?;
+    let mut open: Vec<_> = editors.iter().collect();
+    open.sort_unstable_by_key(|(label, _)| {
+        std::cmp::Reverse(
+            label
+                .trim_start_matches("editor-")
+                .parse::<u64>()
+                .unwrap_or(0),
+        )
+    });
+    let mut result = Vec::with_capacity(recent.len() + open.len());
+    for project in recent {
+        if let Some(index) = open
+            .iter()
+            .position(|(_, editor)| editor.project.path == project.path)
+        {
+            let (label, editor) = open.remove(index);
+            result.push((
+                editor.project.clone(),
+                Some((label.clone(), editor.running)),
+            ));
+        } else {
+            result.push((project, None));
+        }
+    }
+    for (label, editor) in open {
+        result.push((
+            editor.project.clone(),
+            Some((label.clone(), editor.running)),
+        ));
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+async fn project_switcher(window: WebviewWindow) -> Reply<ProjectSwitcher> {
+    blocking(move || {
+        let app = window.app_handle();
+        let known = known_projects(app)?;
+        let state = app.state::<ProjectIds>();
+        let mut ids = state.0.lock().map_err(|_| "Project list unavailable.")?;
+        let projects = known
+            .into_iter()
+            .map(|(project, editor)| {
+                let id = ids
+                    .entry(project.path)
+                    .or_insert_with(|| format!("project-{}", NEXT.fetch_add(1, Ordering::Relaxed)))
+                    .clone();
+                ProjectSummary {
+                    id,
+                    name: project.name,
+                    branch: project.branch,
+                    active: editor
+                        .as_ref()
+                        .is_some_and(|(label, _)| label == window.label()),
+                    running: editor.is_some_and(|(_, running)| running),
+                }
+            })
+            .collect();
+        Ok(ProjectSwitcher { projects })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn switch_project(app: AppHandle, id: String) -> Reply<()> {
+    blocking(move || {
+        let path = app
+            .state::<ProjectIds>()
+            .0
+            .lock()
+            .map_err(|_| "Project list unavailable.")?
+            .iter()
+            .find_map(|(path, project_id)| (project_id == &id).then(|| path.clone()))
+            .ok_or("Project not found. Open the project list again.")?;
+        let project = known_projects(&app)?
+            .into_iter()
+            .find_map(|(project, _)| (project.path == path).then_some(project))
+            .ok_or("Project not found. Open the project list again.")?;
+        open_editor(app.clone(), project).map_err(|error| {
+            let _ = app.emit_to("main", "backend-error", error);
+            "Could not open the project. Check its settings in the project launcher.".into()
+        })
+    })
+    .await
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum LauncherAction {
+    Folder,
+    Clone,
+    Projects,
+}
+
+#[tauri::command]
+fn show_projects(app: AppHandle, action: LauncherAction) -> Reply<()> {
+    let launcher = app
+        .get_webview_window("main")
+        .ok_or("Project launcher unavailable.")?;
+    launcher.show().map_err(|e| e.to_string())?;
+    launcher.unminimize().map_err(|e| e.to_string())?;
+    launcher.set_focus().map_err(|e| e.to_string())?;
+    app.emit_to("main", "project-launcher-action", action)
+        .map_err(|e| e.to_string())
+}
 
 fn show_launcher(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -156,6 +294,21 @@ fn show_launcher(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+fn notify_recent_projects(app: &AppHandle) {
+    if let Ok(projects) = app.state::<Projects>().read() {
+        let _ = app.emit_to("main", "recent-projects-changed", projects);
+    }
+}
+
+fn editor_capability(label: &str, url: &Url) -> CapabilityBuilder {
+    CapabilityBuilder::new(format!("{label}-ipc"))
+        .local(false)
+        .webview(label)
+        .remote(format!("{}/*", url.origin().ascii_serialization()))
+        .permission("editor-projects")
+        .permission("export-diagnostics")
 }
 
 fn external_link(url: &Url) {
@@ -173,8 +326,11 @@ fn open_editor(app: AppHandle, project: Project) -> Reply<()> {
     let label = format!("editor-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     {
         let mut running = editors.0.lock().unwrap();
-        if let Some((id, current)) = running.iter().find(|(_, p)| p.path == project.path) {
-            if *current != project {
+        if let Some((id, current)) = running
+            .iter()
+            .find(|(_, editor)| editor.project.path == project.path)
+        {
+            if current.project != project {
                 return Err("Close the project window first to apply different settings.".into());
             }
             let id = id.clone();
@@ -184,9 +340,17 @@ fn open_editor(app: AppHandle, project: Project) -> Reply<()> {
                 .ok_or("This project is starting. Try again shortly.")?;
             let _ = window.unminimize();
             window.set_focus().map_err(|e| e.to_string())?;
+            app.state::<Projects>().touch(&project.path)?;
+            notify_recent_projects(&app);
             return Ok(());
         }
-        running.insert(label.clone(), project.clone());
+        running.insert(
+            label.clone(),
+            Editor {
+                project: project.clone(),
+                running: false,
+            },
+        );
     }
     diagnostics::event(&label, "opening", None);
     let opened = (|| {
@@ -195,6 +359,8 @@ fn open_editor(app: AppHandle, project: Project) -> Reply<()> {
         app.state::<Projects>()
             .update(&project.path, Some(&project), true)?;
         let origin = url.origin();
+        app.add_capability(editor_capability(&label, &url))
+            .map_err(|e| format!("Cannot configure the editor: {e}"))?;
         let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
             .title(format!("{} — CodeAtlas", project.name))
             .inner_size(1380., 880.)
@@ -216,6 +382,9 @@ fn open_editor(app: AppHandle, project: Project) -> Reply<()> {
             })
             .build()
             .map_err(|e| format!("Cannot open the editor: {e}"))?;
+        if let Some(editor) = editors.0.lock().unwrap().get_mut(&label) {
+            editor.running = true;
+        }
         let handle = app.clone();
         let id = label.clone();
         window.on_window_event(move |event| {
@@ -228,6 +397,8 @@ fn open_editor(app: AppHandle, project: Project) -> Reply<()> {
         let handle = app.clone();
         let id = label.clone();
         thread::spawn(move || watch_server(handle, id, server));
+        let _ = window.set_focus();
+        notify_recent_projects(&app);
         Ok(())
     })();
     if opened.is_err() {
@@ -248,6 +419,9 @@ fn watch_server(app: AppHandle, label: String, mut server: Server) {
     {
         if let Some(exit) = server.exited() {
             diagnostics::event(&label, "backend-stopped", exit.code());
+            if let Some(editor) = app.state::<Editors>().0.lock().unwrap().get_mut(&label) {
+                editor.running = false;
+            }
             if let Some(window) = app.get_webview_window(&label) {
                 // Keep the document available for unsaved draft recovery.
                 let _=app.emit_to("main","backend-error","The local backend stopped. Copy any unsent comments, close the affected editor and reopen the project.");
@@ -276,6 +450,9 @@ fn main() {
         forget_project,
         check_update,
         open_releases,
+        project_switcher,
+        switch_project,
+        show_projects,
         diagnostics::export_diagnostics
     ];
     tauri::Builder::default()
@@ -285,6 +462,7 @@ fn main() {
         .setup(|app| {
             app.manage(Projects::new(app.path().app_config_dir()?));
             app.manage(Editors::default());
+            app.manage(ProjectIds::default());
             diagnostics::event("main", "started", None);
             Ok(())
         })
@@ -299,8 +477,16 @@ fn main() {
             }
         })
         .invoke_handler(move |invoke| {
-            if invoke.message.webview().label() != "main"
-                && invoke.message.command() != "export_diagnostics"
+            let command = invoke.message.command();
+            let editor_command = matches!(
+                command,
+                "project_switcher" | "switch_project" | "show_projects"
+            );
+            let label = invoke.message.webview_ref().label();
+            if (label == "main" && editor_command)
+                || (label != "main"
+                    && !(label.starts_with("editor-")
+                        && (editor_command || command == "export_diagnostics")))
             {
                 return false;
             }
@@ -313,6 +499,46 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri::ipc::RuntimeCapability;
+
+    #[test]
+    fn editor_capability_binds_only_the_editor_and_its_backend() {
+        let url = Url::parse("http://127.0.0.1:48111/").unwrap();
+        let tauri::utils::acl::capability::CapabilityFile::Capability(capability) =
+            editor_capability("editor-7", &url).build()
+        else {
+            panic!("missing editor capability")
+        };
+        let acl = serde_json::to_value(capability).unwrap();
+        assert_eq!(acl["webviews"], json!(["editor-7"]));
+        assert_eq!(acl["remote"]["urls"], json!(["http://127.0.0.1:48111/*"]));
+        assert_eq!(acl["local"], false);
+        assert_eq!(
+            acl["permissions"],
+            json!(["editor-projects", "export-diagnostics"])
+        );
+    }
+
+    #[test]
+    fn switcher_response_exposes_only_project_metadata() {
+        let entry = ProjectSummary {
+            id: "project-4".into(),
+            name: "Test".into(),
+            branch: "develop".into(),
+            active: true,
+            running: true,
+        };
+        assert_eq!(
+            serde_json::to_value(ProjectSwitcher {
+                projects: vec![entry]
+            })
+            .unwrap(),
+            json!({"projects":[{"id":"project-4","name":"Test","branch":"develop","active":true,"running":true}]})
+        );
+        assert!(serde_json::from_value::<LauncherAction>(json!("folder")).is_ok());
+        assert!(serde_json::from_value::<LauncherAction>(json!({"folder":"C:/repo"})).is_err());
+    }
+
     #[test]
     fn clone_only_uses_a_github_owner_and_a_single_directory() {
         assert_eq!(repository_name("org/Game.Tests").unwrap(), "Game.Tests");

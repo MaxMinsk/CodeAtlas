@@ -185,7 +185,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   function shell(){
     root.classList.remove('rv-chosen')
     root.innerHTML='<div class="rv-top">'+control('close','<span>Code</span>','arrow-left')+
-      '<strong class="rv-brand">'+esc(getStatus().stats.name)+'</strong><i></i>'+
+      (window.__TAURI__?.core?.invoke?'<button class="projectPicker" aria-haspopup="dialog" title="Switch project"><strong class="clip">'+esc(getStatus().stats.name)+'</strong>'+icon('chevron-down','small')+'</button>':'<strong class="rv-brand">'+esc(getStatus().stats.name)+'</strong>')+'<i></i>'+
       '<div class="rv-tabs">'+control('pulls','Pull requests')+control('commits','Commits')+'</div>'+
       '<div class="spacer"></div><span class="rv-live"></span>'+control('refresh','<span>Refresh</span>','refresh-cw')+
       '<button data-rv="close" title="Close (Esc)" aria-label="Close review">'+icon('x')+'</button></div>'+

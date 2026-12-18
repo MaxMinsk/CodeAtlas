@@ -1,6 +1,7 @@
 {
   "type": "module",
   "scripts": {
+    "assets:markdown": "node frontend/build-vendor.mjs",
     "desktop:prepare": "node desktop/build.mjs prepare",
     "desktop:bundle": "node desktop/build.mjs bundle",
     "desktop:build": "node desktop/build.mjs build",
@@ -9,6 +10,11 @@
   "devDependencies": {
     "@fontsource/jetbrains-mono": "^5.3.1",
     "@tauri-apps/cli": "^2.13.1",
-    "lucide-static": "^1.94.0"
+    "dompurify": "^3.5.1",
+    "esbuild": "^0.28.2",
+    "highlight.js": "^11.13.0",
+    "lucide-static": "^1.94.0",
+    "markdown-it": "^15.1.0",
+    "mermaid": "^11.17.2"
   }
 }

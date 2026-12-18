@@ -79,15 +79,33 @@ sealed class GitSource(string directory)
         }
     }
 
+    // Reuse a tree walk the indexer already performs. A warm snapshot may have
+    // skipped it, so populate this small path-only catalog lazily in that case.
+    private readonly Dictionary<string,string[]> markdownFiles = new(StringComparer.Ordinal);
+    public string[] MarkdownFiles(string sha)
+    {
+        lock(markdownFiles) if(markdownFiles.TryGetValue(sha,out var known))return known;
+        return Blobs(sha,IsMarkdown).Keys.ToArray();
+    }
+    private static bool IsMarkdown(string path) => path.EndsWith(".md",StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".markdown",StringComparison.OrdinalIgnoreCase);
+
     public Dictionary<string,string> Blobs(string sha, Func<string,bool> select)
     {
+        var docs=new List<string>();
         var entries = new Dictionary<string,string>(StringComparer.Ordinal);
         foreach (var row in Run("ls-tree","-rz","--full-tree",sha).Split('\0',StringSplitOptions.RemoveEmptyEntries))
         {
             if (!row.StartsWith("100",StringComparison.Ordinal)) continue;
             int tab = row.IndexOf('\t');
             string path = row[(tab+1)..];
+            if (IsMarkdown(path)) docs.Add(path);
             if (select(path)) entries.Add(path,row[(row.LastIndexOf(' ',tab)+1)..tab]);
+        }
+        lock(markdownFiles)
+        {
+            if(markdownFiles.Count>=8) markdownFiles.Remove(markdownFiles.Keys.First());
+            markdownFiles[sha]=docs.ToArray();
         }
         return entries;
     }

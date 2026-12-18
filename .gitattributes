@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.woff2 binary
+wwwroot/vendor/*.js binary
+wwwroot/vendor/NOTICE.txt -diff

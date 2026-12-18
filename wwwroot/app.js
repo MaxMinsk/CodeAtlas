@@ -1,3 +1,4 @@
+import {projectMenu} from './projects.js'
 import {createReviews} from './reviews.js'
 const $ = s => document.querySelector(s)
 const $$ = s => [...document.querySelectorAll(s)]
@@ -6,7 +7,8 @@ const icon = (name,cls='') => `<svg class="${cls}" aria-hidden="true"><use href=
 const btn = (action, title, img, text='', cls='') => `<button data-action="${action}" class="${cls}" title="${esc(title)}">${img?icon(img):''}${text}</button>`
 const cs = '<b class="cs">C#</b>'
 const isCs = path => /\.cs$/i.test(path)
-const fileIcon = path => isCs(path)?cs:icon(/\.(json|asmdef|asmref)$/i.test(path)?'braces':'text')
+const isMarkdown=path=>/\.(md|markdown)$/i.test(path)
+const fileIcon = path => isCs(path)?cs:isMarkdown(path)?icon('book-open'):icon(/\.(json|asmdef|asmref)$/i.test(path)?'braces':'text')
 const badge = kind => kind==='File'?cs:`<b class="badge ${kind}">${kind[0]}</b>`
 const spacer = '<div class="spacer"></div>'
 const base = path => path.split('/').pop()
@@ -39,6 +41,64 @@ if(revision){
   if(revisionBranch)back.textContent='← Back'
   document.body.classList.add('revision')
 }
+const mdPreview=$('#mdPreview')
+let unmountMarkdown,mdAnchor='',mdPaths=[],viewGeneration=0
+const previewing=()=>!mdPreview.hidden
+async function loadDocumentPaths(sha){
+  try{
+    const paths=await api('markdown',{sha})
+    if(sha!==status?.sha)return
+    mdPaths=paths
+    const existing=new Set(status.files)
+    for(const path of paths)if(!existing.has(path))status.files.push(path)
+    if(!paths.length)return
+    buildTree()
+    renderSide()
+    if(dialog.open&&$('#suggest'))void updateSearch()
+  }catch{console.warn('[CodeAtlas] Could not load Markdown paths')}
+}
+function resetPreview(){
+  viewGeneration++
+  unmountMarkdown?.()
+  unmountMarkdown=null
+  mdPreview.replaceChildren()
+  mdPreview.hidden=true
+  mdAnchor=''
+  code.hidden=$('#marks').hidden=false
+}
+async function previewMarkdown(hit={}){
+  if(!isMarkdown(file?.path))return
+  resetPreview()
+  const generation=viewGeneration,doc=file
+  mdAnchor=hit.anchor||''
+  code.hidden=$('#marks').hidden=true
+  mdPreview.hidden=false
+  mdPreview.textContent='Rendering Markdown…'
+  renderPath()
+  updateLocation()
+  try{
+    const {mountMarkdown}=await import('./markdown.js')
+    if(generation!==viewGeneration||file!==doc)return
+    unmountMarkdown=mountMarkdown(mdPreview,{
+      path:doc.path,sha:status.sha,text:doc.lines.join('\n'),anchor:mdAnchor,toast,
+      openLink:({path,line,anchor})=>openFile({file:path,line,anchor,source:!!line})
+    })
+    mdPreview.scrollTop=hit.scroll??0
+  }catch(error){
+    if(generation!==viewGeneration)return
+    console.warn('[CodeAtlas] Markdown rendering unavailable',error)
+    showSource()
+    toast('Preview unavailable. Showing Markdown source.')
+  }
+}
+function showSource(){
+  if(!previewing())return
+  resetPreview()
+  updateLocation()
+  renderCode()
+  reveal(true)
+  loadBlame()
+}
 const closed = new Set()
 let treeRoot
 function buildTree(resetFolds=false){
@@ -69,6 +129,8 @@ const handlers = {}
 const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet})
 const keys = {'Pull requests':'Alt 9','Git history':'Alt 8','Search Everywhere':'Ctrl K','Find in Files':'Ctrl Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
+const setProjectName=projectMenu({icon,esc})
+if(setProjectName)keys['Open or switch projects']='Ctrl / ⌘ O'
 code.classList.toggle('wrapLines',!!options.wrap)
 function toast(msg){
   clearTimeout(timer)
@@ -119,7 +181,7 @@ const noLinks = () => toast(file?.plainText?'Symbol navigation is available in C
 const fileState = () => status.stats.error?'Index failed':file.scanned?'Scanned · links pending':'Scan pending'
 async function loadBlame(){
   const doc=file
-  if(!doc||!blame||doc.blameReady||doc.loading)return
+  if(previewing()||!doc||!blame||doc.blameReady||doc.loading)return
   doc.loading=true
   renderPath()
   try{
@@ -129,7 +191,7 @@ async function loadBlame(){
     toast('Git blame unavailable for '+base(doc.path))
   }finally{
     doc.loading=false
-    if(file===doc&&blame)preserveScroll(renderCode)
+    if(file===doc&&blame&&!previewing())preserveScroll(renderCode)
   }
 }
 
@@ -187,13 +249,16 @@ function renderPath(){
   const crumb=file.path.split('/').slice(0,-1).map(esc).join(icon('chevron-right','small'))
   const end=(file.members.length?badge(file.members[0].declaration.kind):fileIcon(file.path))+esc(shortName(file.path))
   const method=d && ['Method','Constructor'].includes(d.kind) ? icon('chevron-right','small')+badge(d.kind)+esc(d.text.slice(d.column-1,d.column-1+d.length)):''
-  $('#path').innerHTML='<div id="crumbs">'+crumb+icon('chevron-right','small')+end+method+'</div>'+spacer+
+  $('#path').innerHTML='<div id="crumbs">'+(crumb?crumb+icon('chevron-right','small'):'')+end+method+'</div>'+spacer+
     (file.pending?'<span class="fileProgress" role="status" title="'+(file.scanned?'This file has been scanned. Symbol navigation and usage counts become available when indexing finishes.':'Syntax highlighting is shown while this file waits to be scanned.')+'">'+fileState()+'</span>':'')+
     (file.assembly&&semanticReady()?btn('assemblies','Explore assembly dependencies · '+file.assembly,'layers','<span class="clip">'+esc(file.assembly)+'</span>','assemblyBtn')+'<i></i>':'')+
-    btn('blame','Toggle Git Blame (Alt+B)','git-commit-horizontal',blame&&file.loading?'Blame…':'Blame',blame?'on':'')+'<i></i>'+btn('share','Copy link to line (Ctrl+Shift+L)','link')
-  $('#location').innerHTML=icon('boxes')+esc(status.stats.name)+icon('chevron-right','small')+crumb+icon('chevron-right','small')+fileIcon(file.path)+esc(base(file.path))
-  $('#language').textContent=file.plainText?'Plain text':'C#'
-  $('#cursor').textContent=line+':'+col
+    (isMarkdown(file.path)?'<div class="mdMode" role="group" aria-label="Markdown display">'+
+      btn('mdPreview','Preview Markdown','book-open','Preview',previewing()?'on':'')+
+      btn('mdSource','View source','code-xml','Source',previewing()?'':'on')+'</div>':'')+
+    btn('blame','Toggle Git Blame (Alt+B)','git-commit-horizontal',blame&&file.loading?'Blame…':'Blame',blame&&!previewing()?'on':'')+'<i></i>'+btn('share',previewing()?'Copy link to document':'Copy link to line (Ctrl+Shift+L)','link')
+  $('#location').innerHTML=icon('boxes')+esc(status.stats.name)+icon('chevron-right','small')+(crumb?crumb+icon('chevron-right','small'):'')+fileIcon(file.path)+esc(base(file.path))
+  $('#language').textContent=isMarkdown(file.path)?'Markdown':file.plainText?'Plain text':'C#'
+  $('#cursor').textContent=previewing()?'':line+':'+col
   $('[data-action=back]').disabled=pos<=0
   $('[data-action=next]').disabled=pos>=visits.length-1
 }
@@ -284,7 +349,7 @@ function reveal(center=false){
   if(focus)focus.scrollIntoView({block:'nearest',inline:'nearest'})
 }
 function remember(){
-  if(pos>=0)visits[pos]={file:file.path,line,column:col,scroll:code.scrollTop}
+  if(pos>=0)visits[pos]={file:file.path,line,column:col,scroll:(previewing()?mdPreview:code).scrollTop,source:!previewing()}
 }
 function setPosition(n,c=1,autoSelect=true){
   line=Math.max(1,Math.min(n,file.lines.length))
@@ -295,7 +360,18 @@ function setPosition(n,c=1,autoSelect=true){
     const first=tokens.find(t=>t.id!=null)
     if(first){selected=first.id;col=first.start+1}
   }
-  history.replaceState(null,'','#'+new URLSearchParams({file:file.path,line,col}))
+  updateLocation()
+}
+function updateLocation(){
+  const params=new URLSearchParams({file:file.path})
+  if(previewing()){
+    if(mdAnchor)params.set('anchor',mdAnchor)
+  }else{
+    params.set('line',line)
+    params.set('col',col)
+    if(isMarkdown(file.path))params.set('source','1')
+  }
+  history.replaceState(null,'','#'+params)
 }
 function expandPath(){
   closed.delete('/')
@@ -313,6 +389,7 @@ async function openFile(hit,record=true,first=false){
   if(seq!==request)return
   if(file&&record)remember()
   if(record){visits.splice(++pos);visits.push(hit)}
+  resetPreview()
   file=data
   if(data.plainText&&!status.files.includes(data.path)){
     status.files.push(data.path)
@@ -325,9 +402,10 @@ async function openFile(hit,record=true,first=false){
   if(compact())visible=false
   renderSide()
   renderTabs()
+  $('#tree .sel')?.scrollIntoView({block:'nearest'})
+  if(isMarkdown(file.path)&&!hit.source&&!(hit.line>1&&hit.source==null))return previewMarkdown(hit)
   renderCode()
   loadBlame()
-  $('#tree .sel')?.scrollIntoView({block:'nearest'})
   code.scrollLeft=0
   if(hit.scroll!=null)code.scrollTop=hit.scroll
   else if(first&&code.scrollHeight-code.clientHeight<160)code.scrollTop=0
@@ -573,9 +651,15 @@ async function updateSearch(){
   suggestions=[]
   const data=await api('search',{q,scope:status.preview?'files':scope})
   if(serial!==searchSerial||!$('#suggest'))return
+  if(q.trim()&&(scope==='all'||scope==='files'||status.preview)){
+    const query=q.toLowerCase().trim()
+    const docs=mdPaths.filter(p=>p.toLowerCase().includes(query)).slice(0,30).map(path=>({kind:'File',file:path,label:base(path)}))
+    data.splice(query.endsWith('.md')||query.includes('readme')||query.includes('/')?0:Math.min(6,data.length),0,...docs)
+    data.splice(100)
+  }
   suggestions=data
   choice=0
-  $('#suggest').innerHTML=data.map((h,i)=>`<button class="item ${i===0?'sel':''}" data-choice="${i}">${h.kind==='Text'?cs:badge(h.kind)}<span class="clip">${h.kind==='Text'?snippet(h):esc(h.label)}</span><small>${esc(h.file)}${h.kind==='File'?'':':'+h.line}</small></button>`).join('')+
+  $('#suggest').innerHTML=data.map((h,i)=>`<button class="item ${i===0?'sel':''}" data-choice="${i}">${h.kind==='Text'?cs:h.kind==='File'?fileIcon(h.file):badge(h.kind)}<span class="clip">${h.kind==='Text'?snippet(h):esc(h.label)}</span><small>${esc(h.file)}${h.kind==='File'?'':':'+h.line}</small></button>`).join('')+
     (!data.length?'<div class="pad muted">'+(!q.trim()?'Start typing to search the codebase':'No matches')+'</div>':'')
 }
 async function menu(id,x,y){
@@ -658,6 +742,7 @@ function setBlame(enabled){
   if(control)control.checked=blame
   saveOptions()
   if(!file)return
+  if(previewing()){if(blame)showSource();return}
   if(innerWidth<970){visible=!blame&&!compact();renderSide()}
   preserveScroll(renderCode)
   loadBlame()
@@ -836,8 +921,9 @@ Object.assign(actions,{
     renderSide()
   },
   back:()=>jump(-1),next:()=>jump(1),
-  blame:()=>setBlame(!blame),
-  share:async()=>{await navigator.clipboard.writeText(location.href);toast('Link to line '+line+' copied')},
+  mdPreview:()=>!previewing()&&previewMarkdown(),mdSource:showSource,
+  blame:()=>{if(previewing()){showSource();if(blame)return}setBlame(!blame)},
+  share:async()=>{await navigator.clipboard.writeText(location.href);toast(previewing()?'Document link copied':'Link to line '+line+' copied')},
   search:()=>search(),text:()=>search('text'),
   dismiss:()=>dialog.close(),
   assemblies:()=>status?.stats.unityMode?showAssemblies(file?.assembly):toast('Assembly graph requires Unity mode'),
@@ -897,7 +983,7 @@ Object.assign(handlers,{
 })
 
 async function handle(e){
-  if(reviews.active())return
+  if(reviews.active()||e.target.closest('#mdPreview'))return
   if(!status?.files&&!e.target.closest('[data-action="status"],[data-action="settings"],[data-action="saveReport"],[data-action="dismiss"],dialog'))return
   const el=e.target.closest('[data-id]')
   popup.hidden=true
@@ -1055,6 +1141,7 @@ function monitorView(m){
 }
 function showStats(){
   const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped||s.cache.warning||s.autoFetchError
+  setProjectName?.(s.name)
   $('#branch').textContent=revisionBranch||s.branch
   if(s.monitor){
     reviews.monitor(s.monitor)
@@ -1162,17 +1249,19 @@ async function start(){
   tabs=status.stats.demo?['DamageService.cs','Character.cs','CombatSystem.cs'].map(pathOf).filter(Boolean):[]
   renderSide()
   const hash=new URLSearchParams(location.hash.slice(1))
+  const catalog=loadDocumentPaths(status.sha)
+  if(!status.files.length)await catalog
   const initial=tabs[0]||status.files[0]
   const requested=hash.get('file')
   const direct=requested&&(!isCs(requested)||status.files.includes(requested))
-  if(!initial)return editorMessage(status.preview?'Waiting for indexable files…':'No files in this snapshot')
+  if(!initial&&!direct)return editorMessage(status.preview?'Waiting for indexable files…':'No files in this snapshot')
   editorMessage('Opening file…')
   const seq=request
   try{
     const method=!direct&&status.ready&&status.stats.demo?
       (await documentFor(initial)).members.find(m=>m.declaration.kind==='Method'):null
     if(request!==seq)return
-    const hit=direct?{file:hash.get('file'),line:+hash.get('line'),column:+hash.get('col')}:method?.declaration||{file:initial}
+    const hit=direct?{file:hash.get('file'),line:+hash.get('line'),column:+hash.get('col'),anchor:hash.get('anchor'),source:hash.get('source')==='1'||+hash.get('line')>1}:method?.declaration||{file:initial}
     await openFile(hit,true,true)
     if(revision&&hash.has('file')&&!direct)toast('Requested path is outside this index. Opened the first available file.')
     if(hash.has('pr')||hash.has('commit'))void reviews.fromLink(hash)

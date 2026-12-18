@@ -7,3 +7,8 @@ commands.allow = ["environment", "pick_folder", "inspect", "clone_repo", "open_p
 identifier = "export-diagnostics"
 description = "Show the native save dialog for a local support archive."
 commands.allow = ["export_diagnostics"]
+
+[[permission]]
+identifier = "editor-projects"
+description = "List saved project names, focus or open a saved project, and show the launcher."
+commands.allow = ["project_switcher", "switch_project", "show_projects"]

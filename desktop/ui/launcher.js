@@ -367,6 +367,20 @@ async function start(){
   window.__TAURI__?.event?.listen?.('backend-error',event=>{
     if(typeof event.payload==='string' && event.payload.trim())message(backendMessage,event.payload,'error')
   })?.catch(()=>{})
+  window.__TAURI__?.event?.listen?.('recent-projects-changed',event=>{
+    if(!state || !Array.isArray(event.payload))return
+    state.projects=event.payload
+    renderProjects()
+  })?.catch(()=>{})
+  window.__TAURI__?.event?.listen?.('project-launcher-action',event=>{
+    const action=event.payload
+    if(!['folder','clone','projects'].includes(action))return
+    $('[data-view="projects"]').click()
+    if(working || dialog.open)return
+    if(action==='folder')$('#open-folder').click()
+    else if(action==='clone')$('#clone').click()
+    else (state?.projects.length?filter:$('#open-folder')).focus()
+  })?.catch(()=>{})
   try{
     state=await invoke('environment')
     state.projects??=[]

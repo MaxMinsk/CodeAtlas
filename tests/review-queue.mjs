@@ -26,7 +26,7 @@ async function report(){
   const bytes=zip.subarray(data,data+zip.readUInt32LE(entry+20))
   return JSON.parse((zip.readUInt16LE(entry+10)===8?inflateRawSync(bytes):bytes).toString())
 }
-try{
+function fixture(){
   git(['init','-qb','main'])
   const history=[]
   function file(path,value){
@@ -47,6 +47,13 @@ try{
   const [sha,latest,second,first,slow,pullB,pullC,pullD]=git(['rev-list','HEAD']).split(/\r?\n/)
   git(['remote','add','origin','https://github.com/Fixture/Queue.git'])
   for(const [i,id] of [slow,pullB,pullC,pullD].entries())git(['update-ref','refs/pull/'+(i+1)+'/head',id])
+  return {sha,latest,second,first,slow,pullB,pullC,pullD}
+}
+
+async function run({sha,latest,second,first,slow,pullB,pullC,pullD},single){
+  log=''
+  git(['remote','set-url','origin','https://github.com/Fixture/Queue.git'])
+  env.CODEATLAS_REVIEW_CAPACITY=single?'1':'3'
   const managed=dll.endsWith('.dll')
   child=spawn(managed?'dotnet':dll,[...(managed?[dll]:[]),'--desktop','--repo',repo,
     '--ref','main','--no-cache','--watch','0'],{cwd:repo,env,windowsHide:true})
@@ -84,6 +91,35 @@ try{
     request('revision',{id,sha,client,order,keepSource},expected,post)
   const release=(id,client,order)=>request('revision/release',{id,client,order},200,post)
   const [a,b,c,d,e]=Array.from({length:5},()=>randomUUID().replaceAll('-',''))
+  const pull=(number,id,order,expected=200)=>request('revision',{
+    sha,id,client:a,number,order,keepSource:true,repo:'Fixture/Queue',source:'git'
+  },expected,post)
+  const monitor=async()=>(await request('status',{sha})).stats.monitor
+  const item=async id=>(await monitor()).items.find(x=>x.sha===id)
+  if(single){
+    // Queue B, then C behind a busy worker. C wins the foreground slot.
+    // B must retain its preview until C releases the only available slot.
+    await pull(1,slow,1)
+    await until(async()=>(await item(slow))?.state==='indexing','first build')
+    await pull(2,pullB,2)
+    await pull(3,pullC,3)
+    assert.equal((await item(pullC)).position,1)
+    await until(async()=>(await item(pullC))?.state==='ready','selected pull',90000)
+    await pause(200)
+    const current=await monitor()
+    assert.equal(current.capacity,1)
+    assert.equal(current.retained,1)
+    assert.equal(current.running,null)
+    assert.equal(current.queued,1)
+    assert.equal((await status(pullC)).ready,true)
+    assert.equal((await status(pullB)).preview,true)
+    await release(pullC,a,3)
+    await until(async()=>(await item(pullB))?.state==='ready','released queue resumes')
+    assert.equal((await monitor()).retained,1)
+    assert.equal((await report()).background.pr.enqueued,3)
+    console.log('PASS: one-slot review protects selection, retains queued preview and resumes on release')
+    return
+  }
   await request('revision/release',{id:slow,client:a,order:1},403,{method:'POST'})
   await open(slow,a,1)
   await until(async()=>(await status(slow)).stats.monitor.running===slow,'long build')
@@ -151,11 +187,8 @@ try{
   assert.equal(git(['rev-parse','HEAD']),sha)
   console.log('PASS: queue above pool capacity, latest-first preview, per-page supersession, cancellation and shared owners')
 
-  const pull=(number,id,order,expected=200)=>request('revision',{
-    sha,id,client:a,number,order,keepSource:true,repo:'Fixture/Queue',source:'git'
-  },expected,post)
-  const monitor=async()=>(await request('status',{sha})).stats.monitor
-  const item=async id=>(await monitor()).items.find(x=>x.sha===id)
+  // Close the extra page. The explicit Latest tab still owns a reader slot.
+  await release(second,d,1)
   await pull(1,slow,2)
   const started=await until(async()=>{
     const row=await item(slow)
@@ -199,16 +232,31 @@ try{
   // Small memory limits can evict the finished index. The job must still
   // have completed just once, and must never be reused for another SHA.
   if(completed)assert.equal(completed.state,'ready')
-  if((await monitor()).capacity>=2)assert.equal((await item(pullB)).state,'ready')
+  const drained=await monitor()
+  assert(drained.retained<=drained.capacity)
+  if(drained.capacity>=3){
+    assert.equal((await item(pullB)).state,'ready')
+    assert.equal((await item(latest)).state,'ready')
+  }
   console.log('PASS: PR selection changes retain progress, prioritise the selected preview and finish once per SHA')
+}
+
+async function stop(){
+  if(!child)return
+  child.stdin.end()
+  if(!await Promise.race([closed.then(()=>true),pause(2500,false,{ref:false})]))child.kill()
+  await closed
+  child=null
+}
+try{
+  const tips=fixture()
+  await run(tips,true)
+  await stop()
+  await run(tips,false)
 }catch(error){
   console.error(log.slice(-1500))
   throw error
 }finally{
-  if(child){
-    child.stdin.end()
-    if(!await Promise.race([closed.then(()=>true),pause(2500,false,{ref:false})]))child.kill()
-    await closed
-  }
+  await stop()
   rmSync(repo,{recursive:true,force:true,maxRetries:4})
 }

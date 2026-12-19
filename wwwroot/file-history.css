@@ -9,13 +9,15 @@
 .fh-pr{margin-left:auto;color:#a8caff;font-weight:600}
 .fh-side,.fh-main{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
 .fh-side{background:var(--side);border-right:1px solid var(--line)}
-.fh-tabs{margin:12px 13px 1px;padding:3px;background:var(--bg);border-radius:6px;gap:2px}
+.fh-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 13px 1px;padding:3px;background:var(--bg);border-radius:6px;gap:2px}
+.fh-tabs [data-scope=full]{grid-column:1/-1}
 .fh-tabs button{flex:1 1 0;display:block;text-align:center;font-size:12px;color:#aab1be}
 .fh-tabs button[aria-pressed=true]{background:#3a465d;color:#d9e8ff}
 .fh-filter{padding:12px 13px 0;display:grid;gap:7px}
 .fh-filter label,.fh-author,.fh-compare select{background:var(--bg);border:1px solid #464950;border-radius:5px;height:30px;min-width:0;width:100%;padding:0 8px;font:12px 'Segoe UI',system-ui,sans-serif;color:var(--text)}
 .fh-filter input{padding:0;min-width:0;width:100%}
 .fh-filter label:focus-within,.fh-author:focus-visible,.fh-compare select:focus-visible{outline:1px solid var(--accent)}
+.fh-total[title]{white-space:normal;line-height:1.45;overflow-wrap:anywhere;color:#e7bb83}
 .fh-total{font-size:12px;color:#a7adb8;padding:10px 15px;border-bottom:1px solid var(--border)}
 .fh-loading{display:flex;align-items:center;justify-content:space-between;gap:6px;background:#292c36;color:#b9c6e2;padding:5px 12px;font-size:12px}
 .fh-loading button{color:#b5d2ff;border:1px solid #4a546c;padding:3px 8px}
@@ -40,6 +42,7 @@
 .fh-tag:not(:empty){margin-left:auto;font-size:11px;color:#d0e1ff;background:#405a82;border-radius:4px;padding:1px 6px}
 .fh-more,.fh-message button,.fh-detail button{color:#a4c6fc;font-size:12px}
 .fh-more{margin:8px auto}
+.fh-boundary{margin:12px 15px;color:#e7bb83;font-size:12px;line-height:1.5}
 .fh-compare{padding:8px 16px 4px;gap:12px;align-items:end}
 .fh-compare label{flex:1;color:#b9c0cd;font-size:12px;font-weight:600;display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
 .fh-compare label>span{display:flex;align-items:baseline;gap:8px;min-width:0}
@@ -73,6 +76,7 @@
  .fh-filter{padding:6px}
  .fh-total{padding:5px 8px;border:0}
  .fh-tabs{margin:5px;display:block}
+ .fh-side{overflow-y:auto}
  .fh-tabs button{width:100%}
  .fh-bar{gap:5px;padding:0 6px}
  .fh-bar>svg,.fh-bar strong,.fh-detail strong,.fh-tip,.fh-detail:not(:has(button)){display:none}

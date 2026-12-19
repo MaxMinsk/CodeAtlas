@@ -172,6 +172,7 @@ footer svg{width:13px;height:13px}
 #suggest .item{height:34px}
 #suggest .item.sel{box-shadow:inset 3px 0 #9bc2ff}
 #suggest .item.sel:after{content:"↵";color:#d0e2ff;font-size:16px}
+#searchSnapshot{padding:9px 15px 0;color:#accbff;font:12px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #searchCount{font-size:12px;color:#b8bec9;padding:8px 15px;border-top:1px solid var(--border)}
 #searchCount:empty{padding:0;border:none}
 #suggest .item small{margin-left:auto;max-width:38%;overflow:hidden;text-overflow:ellipsis}

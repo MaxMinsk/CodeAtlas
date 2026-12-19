@@ -4,7 +4,19 @@ using System.Diagnostics;
 // code path, while their progress, preview and error state remain independent.
 sealed class IndexSession(GitSource git, Options options, string initial, string branch, string address, bool review=false)
 {
-    public CodeIndex? Current => Volatile.Read(ref current);
+    // A requested default can change before its build starts. Keep the label
+    // and the published index together even if that build fails.
+    private sealed record Publication(string Branch, CodeIndex? Index);
+    private Publication publication=new(branch,null);
+    internal (string Branch,CodeIndex? Index) Published
+    {
+        get
+        {
+            var value=Volatile.Read(ref publication);
+            return (value.Branch,value.Index);
+        }
+    }
+    public CodeIndex? Current => Volatile.Read(ref publication).Index;
     public IndexPreview? Preview => Volatile.Read(ref browsing);
     public string? Sha => Current?.Sha ?? Preview?.Sha;
     public string Target => Volatile.Read(ref target);
@@ -60,24 +72,27 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         Volatile.Write(ref fetch,new(now,error,error==null?now:Volatile.Read(ref fetch).LastSuccess));
     }
     public DateTimeOffset? LastFetchSuccess => Volatile.Read(ref fetch).LastSuccess;
-    public string Branch => Volatile.Read(ref branch);
-    public void Rename(string name) => Volatile.Write(ref branch,name);
+    public string Branch => Volatile.Read(ref publication).Branch;
+    public void Rename(string name)
+    {
+        if (name!=Branch) Volatile.Write(ref publication,new(name,Current));
+    }
 
     // Share the immutable graph, never copy or re-index it. Keep the metadata
     // of the completed version while the watcher builds its replacement.
-    internal IndexSession ReadView(CodeIndex data) => new(git,options,data.Sha,Branch,address)
+    internal IndexSession ReadView(CodeIndex data,string name) => new(git,options,data.Sha,name,address)
     {
-        current=data,stage=ProgressStage,disk=DiskStatus,unityHealth=UnityStatus,peak=PeakMiB
+        publication=new(name,data),stage=ProgressStage,disk=DiskStatus,unityHealth=UnityStatus,peak=PeakMiB
     };
 
     public IResult Status(string? sha,bool? details,string? path,bool? preview,string serverId,int uptime,object? monitor,string? githubRepository,IndexSession main)
     {
         var pending=Volatile.Read(ref browsing);
-        var data = Volatile.Read(ref current);
+        var (name,data) = Published;
         var error = Volatile.Read(ref failed);
         var progress = Volatile.Read(ref stage);
         var fetchState=Volatile.Read(ref main.fetch);
-        var published=main.Current;
+        var (mainName,published)=main==this ? (name,data) : main.Published;
         bool documentsOnly=data?.DocumentsOnly??pending?.DocumentsOnly??false;
         bool textOnly=options.TextOnly||documentsOnly;
         var stats = new {
@@ -86,11 +101,11 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             elapsed=Math.Round(elapsed.Elapsed.TotalSeconds,1), uptime,
             memory=SampleMemory(), peak=Volatile.Read(ref peak), managed=GC.GetTotalMemory(false)/1048576,
             serverId, repositoryKey=git.RepositoryKey, githubRepository, monitor, review, incremental=data?.Incremental, unityMode=options.Unity, unityPack=data?.Unity?.UsesPack, unity=data?.Unity?.Summary,
-            mainBranch=main.Branch,mainSha=published?.Sha??main.Target,mainReady=published!=null,
+            mainBranch=mainName,mainSha=published?.Sha??main.Target,mainReady=published!=null,
             defaultBranch=options.Ref,mainError=main.Failure!=null,mainBusy=main.Busy,
             canFetch=!options.Offline&&!options.Demo,lastFetchSuccess=fetchState.LastSuccess,
             autoFetch=review?0:options.AutoFetch, autoFetchAt=fetchState.At, autoFetchError=fetchState.Error,
-            fileScanned=path!=null && pending?.Scanned(path)==true, name=git.Name, branch=Branch, watch=review?0:options.Watch, textOnly, documentsOnly, options.Demo,
+            fileScanned=path!=null && pending?.Scanned(path)==true, name=git.Name, branch=name, watch=review?0:options.Watch, textOnly, documentsOnly, options.Demo,
             lastIndexed=data?.Indexed, indexedFiles=data?.Files.Count, indexedSeconds=data?.Seconds,
             references=data?.References, error, cache=Volatile.Read(ref disk),
             unityHealth=UnityStatus,diagnostics=details==true ? ErrorGroups : null
@@ -111,7 +126,6 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
     CacheStatus disk = new(options.NoCache?"disabled":"checking");
     ErrorSummary diagnostics = new();
     string? failed = null;
-    CodeIndex? current = null;
     IndexPreview? browsing = null;
     readonly Stopwatch elapsed = new Stopwatch();
     string target = initial;
@@ -182,7 +196,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             review?baseline?.Unity:null,paths);
         var unity = options.Unity ? LoadGraph() : null;
         clock=clock with {Graph=elapsed.ElapsedMilliseconds};
-        if (!review && !options.Benchmark && !options.Demo && Volatile.Read(ref current)==null)
+        if (!review && !options.Benchmark && !options.Demo && Current==null)
         {
             preview=new IndexPreview(git,options,sha,unity);
             if (preview.Blobs.Count>0) Volatile.Write(ref browsing,preview);
@@ -221,7 +235,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
                     // A live PR and its base share the same options and compiler.
                     // A different set of matched Bee responses can change the aggregate
                     // key. Only compare per-unit inputs if shared hashes still match.
-                    var previous = Volatile.Read(ref current) ?? baseline;
+                    var previous = Current ?? baseline;
                     string? reason=previous==null?"noBaseline":
                         previous.Profile!=store?.Profile || previous.Unity?.ProfileKey!=unity.ProfileKey?"profileChanged":
                         store==null && options.Libraries.Count>0?"uncachedLibraries":null;
@@ -298,8 +312,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         foreach (var group in next.Diagnostics.Take(5))
             Console.WriteLine($"{group.Code}: {group.Count:N0} errors");
         Volatile.Write(ref failed,null);
-        if (branchName!=null) Rename(branchName);
-        Volatile.Write(ref current,next);
+        Volatile.Write(ref publication,new(branchName??Branch,next));
         Volatile.Write(ref browsing,null);
         if (!options.Benchmark) Console.WriteLine($"Ready: {address}");
     }

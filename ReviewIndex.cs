@@ -17,14 +17,21 @@ sealed class ReviewIndex
     private readonly CancellationToken stop;
     private readonly ReviewObjects? objects;
     public ReviewFetchStatus? ObjectStatus => objects?.Status;
-    internal string MainSha => main.Sha ?? main.Target;
+    internal (string Branch,string Sha) MainSnapshot
+    {
+        get
+        {
+            var (name,index)=main.Published;
+            return (name,index?.Sha??main.Preview?.Sha??main.Target);
+        }
+    }
     public event Action? ObjectsChecked;
     private readonly object sync=new();
     private readonly Dictionary<string,Slot> pool=new(StringComparer.Ordinal);
     private long useOrder;
     private int enqueued,joined,memoryHits,cancelled,evicted;
     private Slot? preparing,running;
-    private bool awaitingBuild;
+    private bool awaitingBuild,waitingForReader;
     private enum Phase { Waiting, Preparing, Prepared, Indexing, Done }
     private sealed class Slot(IndexSession session,CancellationToken stop)
     {
@@ -163,6 +170,8 @@ sealed class ReviewIndex
 
     private void Touch(Slot slot)
     {
+        // A ready review can be reopened directly via /status, without Open.
+        if (!slot.Pending) slot.Detached=false;
         slot.ActiveUntil=Environment.TickCount64+ActivityMs;
         slot.Used=++useOrder;
     }
@@ -184,7 +193,13 @@ sealed class ReviewIndex
         selections[client]=new(order,id,++useOrder);
         if (old?.Sha is not {} previous || previous==id || selections.Values.Any(x=>x.Sha==previous)) return;
         if (fetching is {Explicit:false} download && download.Sha==previous) download.Cancel.Cancel();
-        if (!pool.TryGetValue(previous,out var stale) || !stale.Pending || stale.Explicit) return;
+        if (!pool.TryGetValue(previous,out var stale) || stale.Explicit) return;
+        stale.ActiveUntil=0;
+        if (!stale.Pending)
+        {
+            Schedule();
+            return;
+        }
         // Leaving a PR releases the viewer, not the work already admitted for
         // its SHA. Keep the same session through preview, Roslyn and disk save.
         // Background polling is separate: it may still yield to any user open.
@@ -325,7 +340,13 @@ sealed class ReviewIndex
         finally { ObjectsChecked?.Invoke(); }
     }
 
-    private int Capacity()
+    // A memory-constrained host can lower, never raise, the automatic limit.
+    private readonly int capacityLimit=Environment.GetEnvironmentVariable("CODEATLAS_REVIEW_CAPACITY") switch
+    {
+        "1"=>1, "2"=>2, _=>3
+    };
+    private int Capacity() => Math.Min(capacityLimit,AutomaticCapacity());
+    private int AutomaticCapacity()
     {
         long managed=GC.GetTotalMemory(false);
         long available=GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
@@ -348,7 +369,7 @@ sealed class ReviewIndex
         // previous revision. Evicting it would invalidate the review itself.
         var source=pool.Values.MaxBy(s=>s.Priority)?.Preserve;
         var drop=ready.OrderBy(s=>s.Sha==source).ThenBy(s=>s.Session.Failure==null)
-            .ThenBy(s=>s.ActiveUntil>now).ThenBy(s=>s.Used);
+            .ThenBy(s=>!s.Detached && s.ActiveUntil>now).ThenBy(s=>s.Used);
         if (source!=null && ready.Any(s=>s.Sha==source)) capacity=Math.Max(2,capacity);
         foreach (var slot in drop.Take(Math.Max(0,ready.Length+reserve-capacity)))
         {
@@ -386,6 +407,35 @@ sealed class ReviewIndex
         Schedule();
     }
 
+    // A detached job keeps its preview and queue entry without reserving
+    // the build lock or evicting the last active review. Release wakes the
+    // queue immediately. The timer covers tabs closed without a release.
+    private bool WaitForReader(Slot next)
+    {
+        if (!next.Detached && !next.Background) return false;
+        long now=Environment.TickCount64;
+        var readers=pool.Values.Where(s=>!s.Pending && !s.Detached && s.Session.Current!=null &&
+            s.ActiveUntil>now).ToArray();
+        if (readers.Length<Capacity()) return false;
+        if (!waitingForReader)
+        {
+            waitingForReader=true;
+            _=ResumeAfterLease(readers.Min(s=>s.ActiveUntil)-now);
+        }
+        return true;
+    }
+
+    private async Task ResumeAfterLease(long delay)
+    {
+        try { await Task.Delay(TimeSpan.FromMilliseconds(delay),stop); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+        lock (sync)
+        {
+            waitingForReader=false;
+            Schedule();
+        }
+    }
+
     // Only one preview reader and one builder per repository. Choose the
     // newest request again *after* waiting for the branch build to finish.
     private void Schedule()
@@ -398,7 +448,8 @@ sealed class ReviewIndex
             first.State=Phase.Preparing;
             _=Task.Run(()=>Prepare(first));
         }
-        if (running==null && !awaitingBuild && queue.FirstOrDefault()?.State==Phase.Prepared)
+        if (running==null && !awaitingBuild && queue.FirstOrDefault() is {State:Phase.Prepared} next &&
+            !WaitForReader(next))
         {
             awaitingBuild=true;
             _=Task.Run(Build);
@@ -437,7 +488,7 @@ sealed class ReviewIndex
             lock(sync)
             {
                 awaitingBuild=false;
-                if (Queue().FirstOrDefault() is not {State:Phase.Prepared} next) return;
+                if (Queue().FirstOrDefault() is not {State:Phase.Prepared} next || WaitForReader(next)) return;
                 slot=running=next;
                 slot.State=Phase.Indexing;
                 slot.StartedAt=Environment.TickCount64;

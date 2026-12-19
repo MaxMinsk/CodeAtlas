@@ -42,6 +42,9 @@ try{
   assert.equal(new URL(page.url()).hash.includes('diffLine=30'),true)
   await side.selectOption('LEFT')
   await page.waitForURL(url=>url.hash.includes('diffLine=27')&&url.hash.includes('diffSide=LEFT'))
+  assert.deepEqual(await side.locator('option').allTextContents(),['Head','Base'])
+  assert.equal(await loc('.rd-open').innerText(),'Open current · L30')
+  assert(await loc('.rd-open').isEnabled())
   await side.selectOption('RIGHT')
   await input.press('Escape')
   await input.waitFor({state:'hidden'})
@@ -49,6 +52,16 @@ try{
   await page.evaluate(()=>{navigator.clipboard.writeText=async value=>{window.copied=value}})
   for(const split of [false,true]){
     if(split)await loc('.rd-split-button').click()
+    if(split){
+      await loc('.rd-left .rd-code').filter({hasText:'TakeDamage'}).first().click()
+      assert.equal(await loc('.rd-open').innerText(),'Open current · L22')
+      const labels=loc('.rd-column-labels')
+      assert.match(await labels.locator('.rd-previous').innerText(),/^Base/)
+      assert.match(await labels.locator('.rd-current').innerText(),/^Head/)
+      const scroll=loc('.rd-scroll')
+      await scroll.evaluate(e=>e.scrollTop=e.scrollHeight)
+      assert(Math.abs((await labels.boundingBox()).y-(await scroll.boundingBox()).y)<1)
+    }
     const row=split?'.rd-right .sd-extra':'.sd-extra'
     await loc(row).filter({hasText:'weapon.Power'}).locator('.rd-number').nth(1).click()
     if(!await loc('[data-rv=copy]').isVisible())await loc('[data-rv=summary]').click()
@@ -59,6 +72,12 @@ try{
     verify.on('pageerror',e=>errors.push(e.message))
     await verify.goto(url)
     await verify.locator('#reviews .rd-selected .rd-code').filter({hasText:'weapon.Power'}).waitFor({timeout:5000})
+    if(split){
+      await verify.locator('#reviews .rd-split-button[aria-pressed=false]').click()
+      await verify.locator('#reviews .rd-left .rd-code').filter({hasText:'TakeDamage'}).first().click()
+      await verify.locator('#reviews .rd-open').filter({hasText:'Open current · L22'}).click()
+      await verify.locator('#code .current[data-line="22"]').filter({hasText:'TakeDamage'}).waitFor()
+    }
     await verify.close()
   }
   await loc('.rd-add .rd-number').nth(1).click()
@@ -84,7 +103,7 @@ try{
     const file={path:'Assets/SomeLongPathToASpecificFeature/Runtime/Long.txt',patch:'@@ -2001 +2001 @@\n-previous\n+updated'}
     const after=Array.from({length:5000},(_,i)=>'Line '+(i+1))
     after[2000]='updated'
-    window.testDiff=renderDiff(host,{file,comparison:{path:file.path,sha:'a',current:()=>true,
+    window.testDiff=renderDiff(host,{file,onOpen:()=>{},comparison:{path:file.path,sha:'a',current:()=>true,
       load:async()=>({path:file.path,afterSha:'a',oldLength:5000,after,removed:['previous'],
         blocks:[{oldStart:2001,newStart:2001,oldCount:1,newCount:1}]})}})
   })
@@ -99,6 +118,8 @@ try{
   assert.equal(await loc('.rd-find [role=status]').textContent(),'No results')
   await side.selectOption('LEFT')
   await selected.filter({hasText:'previous'}).waitFor()
+  assert(await loc('.rd-open').isDisabled())
+  assert.match(await loc('.rd-open').getAttribute('title'),/removed/)
   await page.evaluate(async()=>{
     const {renderDiff}=await import('/diff.js')
     const host=document.querySelector('.rd-host')

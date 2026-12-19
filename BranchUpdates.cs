@@ -99,7 +99,7 @@ sealed class BranchReaders : IDisposable
     {
         lock(sync)
         {
-            var data=main.Current;
+            var (branch,data)=main.Published;
             if(latest!=null&&latest.Sha!=data?.Sha)
             {
                 pinned=latest;
@@ -113,7 +113,7 @@ sealed class BranchReaders : IDisposable
             }
             if(data!=null)
             {
-                if(latest?.Sha!=data.Sha||latest.Branch!=main.Branch)latest=main.ReadView(data);
+                if(latest?.Sha!=data.Sha||latest.Branch!=branch)latest=main.ReadView(data,branch);
                 latestRead=Environment.TickCount64;
             }
             return main;

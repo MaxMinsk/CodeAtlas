@@ -137,12 +137,15 @@ app.MapPost("/api/index/retry",(HttpRequest request)=>
     return Results.NoContent();
 });
 IndexSession? ForSha(string sha) => main.Sha==sha ? main : readers.Find(sha)??revisions.Get(sha);
-app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? preview, string? revision,bool? stay) =>
+app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? preview, string? revision,bool? stay,string? review) =>
 {
     var snapshot=!string.IsNullOrEmpty(revision)
         ? revision==main.Sha&&stay==true ? readers.Read(main,revision) : ForSha(revision)
         : stay==true?readers.Read(main,sha):main;
     if (snapshot==null) return Results.StatusCode(410);
+    // The visible diff may be on a different SHA than the Code tab.
+    // Extend its lease during normal polling without admitting a new job.
+    if (review!=null && review!=snapshot.Sha) revisions.Get(review);
     diagnostics.Observe();
     return snapshot.Status(sha,details,path,preview,serverId,(int)uptime.Elapsed.TotalSeconds,revisions.Monitor,
         options.Demo ? null : reviews.Origin,main);
@@ -173,18 +176,21 @@ app.MapGet("/api/markdown",async (string sha,CancellationToken token)=>
     return Results.Ok((await DocumentPaths(sha,token)).Where(GitSource.IsMarkdown));
 });
 MarkdownAssets.Map(app,git,options,sha=>ForSha(sha)?.Sha==sha,slots);
+using var blameSlots = new SemaphoreSlim(2);
 async Task<List<Annotation>> Blame(string sha, string path, CancellationToken token)
 {
     var key = (sha,path);
     if (cache.TryGetValue(key,out List<Annotation>? cached)) return cached!;
-    await slots.WaitAsync(token);
+    using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+    timeout.CancelAfter(TimeSpan.FromSeconds(45));
+    await blameSlots.WaitAsync(timeout.Token);
     try
     {
         if (cache.TryGetValue(key,out cached)) return cached!;
-        var rows = await Task.Run(() => git.Blame(sha,path),token);
+        var rows = await Task.Run(() => git.Blame(sha,path,timeout.Token),timeout.Token);
         return cache.Set(key,rows,new MemoryCacheEntryOptions().SetSize(rows.Count+1));
     }
-    finally { slots.Release(); }
+    finally { blameSlots.Release(); }
 }
 
 async Task<IResult> ReviewText(string sha,string path,bool withBlame,bool blameOnly,CancellationToken token)

@@ -56,6 +56,8 @@ header .nav{margin-left:auto}
 #rv-shortcuts div{display:flex;align-items:center;margin-top:8px}
 #rv-shortcuts kbd{border:1px solid #555a64;border-radius:4px;color:#b9d5ff;padding:1px 6px}
 #rv-shortcuts p{line-height:1.5;font-size:12px;color:#afb5c1;margin:10px 0 0;padding-top:8px;border-top:1px solid #44474e}
+.rv-outside{display:flex;align-items:center;gap:12px;padding:5px 14px;color:#c7d9fa;background:#28354a;font-size:12px}
+.rv-outside button{color:#a9d2ff;text-decoration:underline;padding:4px}
 .rv-notice{padding:8px 15px;color:#efc18c;border-bottom:1px solid #674829;background:#3e3327}
 .rv-layout{flex:1;display:grid;min-height:0;grid-template-columns:clamp(284px,24vw,380px) minmax(0,1fr)}
 .rv-side,.rv-work{display:flex;flex-direction:column;min-height:0;min-width:0}

@@ -151,7 +151,7 @@ const fileFind=createFileFind({code,getFile:()=>file,cursor:()=>({line,col}),sho
     }else highlight()
   }
 })
-const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet,chooseReviewAccount,branches})
+const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet,chooseReviewAccount,branches,search})
 const keys = {'Pull requests':'Alt 9','Next / previous file in review':'J / K','Mark file viewed locally in PR':'V','Git history':'Alt 8','Search Everywhere':'Ctrl / ⌘ K','Find in File':'Ctrl / ⌘ F','Find in Files':'Ctrl / ⌘ Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
 const setProjectName=projectMenu({icon,esc})
@@ -168,11 +168,11 @@ function toast(msg){
   $('#toast').hidden=false
   timer=setTimeout(()=>$('#toast').hidden=true,2400)
 }
-async function api(route, params={}) {
+async function api(route, params={},signal) {
   if(status?.sha && !Object.hasOwn(params,'sha')) params.sha=status.sha
   if(revision&&route==='status')params.revision=revision
   const response=await fetch('/api/'+route+'?'+new URLSearchParams(params),{
-    cache:'no-store',signal:route==='status'?AbortSignal.timeout?.(15000):undefined
+    cache:'no-store',signal:signal??(route==='status'?AbortSignal.timeout?.(15000):undefined)
   })
   if(response.status===410&&revision){
     expired=true
@@ -212,19 +212,31 @@ async function documentFor(path){
 const semanticReady = () => !!file && status?.ready && !file.pending && !file.plainText
 const noLinks = () => toast(file?.plainText?'Symbol navigation is available in C# files':'Symbol links are available after indexing')
 const fileState = () => status.stats.error?'Index failed':file.scanned?'Scanned · links pending':'Scan pending'
+let pendingBlame
+function cancelBlame(){
+  if(!pendingBlame)return
+  pendingBlame.doc.loading=false
+  pendingBlame.controller.abort()
+  pendingBlame=null
+}
 async function loadBlame(){
   const doc=file
+  if(pendingBlame?.doc!==doc||!blame||previewing())cancelBlame()
   if(previewing()||!doc||!blame||doc.blameReady||doc.loading)return
+  const task=pendingBlame={doc,controller:new AbortController()}
   doc.loading=true
   renderPath()
   try{
-    doc.blame=await api('blame',{path:doc.path})
-    doc.blameReady=true
+    const rows=await api('blame',{path:doc.path},task.controller.signal)
+    if(pendingBlame===task){doc.blame=rows;doc.blameReady=true}
   }catch{
-    toast('Git blame unavailable for '+base(doc.path))
+    if(!task.controller.signal.aborted)toast('Git blame unavailable for '+base(doc.path))
   }finally{
-    doc.loading=false
-    if(file===doc&&blame&&!previewing())preserveScroll(renderCode)
+    if(pendingBlame===task){
+      pendingBlame=null
+      doc.loading=false
+      if(file===doc&&blame&&!previewing())preserveScroll(renderCode)
+    }
   }
 }
 
@@ -472,6 +484,7 @@ async function openFile(hit,record=true,first=false){
   fileFind.close()
   if(record){visits.splice(++pos);visits.push(hit)}
   resetPreview()
+  if(data!==file)cancelBlame()
   file=data
   if(data.plainText&&!status.files.includes(data.path)){
     status.files.push(data.path)
@@ -931,26 +944,46 @@ function branches(){
   }
   void load().then(()=>{if(active())input.focus()})
 }
+let reviewSearch,searchRead
 function renderSearchScopes(){
-  const groups=status.preview?['files']:status.stats.documentsOnly?['all','files','text']:['all','symbols','files','text']
-  if(status.preview)scope='files'
+  const target=reviewSearch?.snapshot||status
+  const labelText=reviewSearch?.label||(reviewLabel?'PR #'+reviewNumber:revisionBranch||target.stats.branch)
+  const summary=$('#searchSnapshot')
+  summary.textContent=labelText+' · '+(reviewSearch?.sha||target.sha).slice(0,8)
+  const groups=target.preview?['files']:target.stats.documentsOnly?['all','files','text']:['all','symbols','files','text']
+  if(target.preview)scope='files'
+  if(!groups.includes(scope))scope='all'
   $('#searchScopes').innerHTML=groups.map(s=>`<button class="scope ${s===scope?'active':''}" data-scope="${s}" aria-pressed="${s===scope}">${s[0].toUpperCase()+s.slice(1)}</button>`).join('')+
     spacer+btn('dismiss','Close','x')
-  const label=status.preview?'Search files while indexing':scope==='text'?'Find in Files':'Search Everywhere'
+  const label=target.preview?'Search files while indexing':scope==='text'?'Find in Files':'Search Everywhere'
   const input=$('.query input')
   input.placeholder=label
   input.setAttribute('aria-label',label+' · '+scope)
 }
-function search(mode='all'){
-  const query=mode==='text'?fileFind.query():''
+function search(mode='all',context=null){
+  if(dialog.open)return
+  reviewSearch=context
+  const query=!context&&mode==='text'?fileFind.query():''
   fileFind.close()
   scope=mode
-  dialog.innerHTML='<div class="bar" role="group" aria-label="Search scope" id="searchScopes"></div>'+
+  dialog.innerHTML='<div id="searchSnapshot"></div><div class="bar" role="group" aria-label="Search scope" id="searchScopes"></div>'+
     '<div class="query">'+icon('search')+'<input type="text" role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false" autocomplete="off"><kbd>Esc</kbd></div>'+
     '<div id="suggest" role="listbox" aria-label="Search results" hidden></div><div id="searchCount" role="status" aria-atomic="true"></div>'
+  if(context)context.snapshot={preview:true,stats:{},pending:true}
   renderSearchScopes()
   dialog.showModal()
+  const lifetime=new AbortController()
+  let poll
   const input=$('#overlay .query input')
+  function releaseSearch(){
+    // A queued close event can arrive after Ctrl+K has reopened the dialog.
+    if(dialog.open&&input.isConnected)return
+    dialog.removeEventListener('close',releaseSearch)
+    clearTimeout(poll)
+    lifetime.abort()
+    if(!dialog.open){reviewSearch=null;searchRead?.abort()}
+  }
+  dialog.addEventListener('close',releaseSearch)
   input.value=query
   input.focus()
   input.select()
@@ -959,10 +992,41 @@ function search(mode='all'){
     const serial=searchSerial
     searchDebounce=setTimeout(()=>{if(dialog.open&&input.isConnected&&serial===searchSerial)updateSearch()},110)
   }
-  updateSearch()
+  if(!context)return updateSearch()
+  const live=()=>dialog.open&&input.isConnected&&!lifetime.signal.aborted
+  async function check(){
+    try{
+      const next=await context.status(lifetime.signal)
+      if(!live())return
+      if(next.stats.error)throw Error('Revision indexing failed. Refresh the review to retry.')
+      const waiting=!next.ready&&!next.preview
+      if((next.ready||next.preview)&&next.sha!==context.sha)throw Error('Revision changed. Reopen search.')
+      const changed=waiting!==!!context.snapshot.pending||!!next.ready!==!!context.snapshot.ready
+      context.snapshot={...next,preview:!next.ready,pending:waiting}
+      if(changed){
+        if(next.ready)scope=mode
+        renderSearchScopes()
+        void updateSearch()
+      }
+      if(!next.ready){
+        const entry=next.stats.monitor?.items?.find(item=>item.sha===context.sha)
+        const progress=entry?.position?'Queue · '+entry.position:'Indexing · '+Math.floor(next.stats.overall||0)+'%'
+        $('#searchSnapshot').textContent=context.label+' · '+context.sha.slice(0,8)+' · '+progress
+        poll=setTimeout(check,950)
+      }
+    }catch(error){
+      if(!live())return
+      context.error=error.message
+      context.snapshot.pending=true
+      void updateSearch()
+    }
+  }
+  void updateSearch()
+  void check()
 }
 let searchDebounce
 function resetSearch(){
+  searchRead?.abort()
   searchSerial++
   clearTimeout(searchDebounce)
   suggestions=[]
@@ -989,7 +1053,15 @@ async function updateSearch(){
   const serial=searchSerial, input=$('#overlay .query input'), q=input.value
   const current=()=>dialog.open&&input.isConnected&&serial===searchSerial
   let data
-  try{data=await api('search',{q,scope:status.preview?'files':scope})}
+  if(reviewSearch?.snapshot.pending){
+    $('#searchCount').textContent=reviewSearch.error||'Preparing this revision… File search will be available first.'
+    return
+  }
+  searchRead=new AbortController()
+  try{
+    data=reviewSearch?await reviewSearch.results(q,scope,searchRead.signal)
+      :await api('search',{q,scope:status.preview?'files':scope})
+  }
   catch(error){if(current())$('#searchCount').textContent=error.message;return}
   if(!current())return
   suggestions=data
@@ -1141,6 +1213,7 @@ function resizeFont(delta){
   if($('#fontReset'))$('#fontReset').disabled=!options.size
 }
 function setBlame(enabled){
+  if(!enabled)cancelBlame()
   blame=options.blame=enabled
   const control=$('#settingsBlame')
   if(control)control.checked=blame
@@ -1353,7 +1426,14 @@ Object.assign(actions,{
   reviews:()=>reviewLabel?location.assign($('#reviewBack').href):reviews.open('pulls'),
   branches,
   commits:()=>reviews.open('commits'),
-  fileHistory:()=>file?reviews.history(file.path):reviews.open('commits'),
+  fileHistory:()=>{
+    if(!file)return reviews.open('commits')
+    const repo=returnRoute.get('repo'),source=returnRoute.get('source')
+    if(!reviewLabel||!repo||!source)return reviews.history(file.path)
+    const head=routeParams.get('pullHead')||revision
+    const previous=file.path===routeParams.get('renamedTo')?routeParams.get('renamedFrom'):null
+    return reviews.history(file.path,{repo,source,number:reviewNumber,head},previous,revision===head?null:revision,true)
+  },
   solution:()=>side('solution'),history:()=>side('history'),structure:()=>side('structure'),
   hideSide:()=>{visible=false;renderSide()},
   locate:()=>{expandPath();renderSide();$('#tree .sel')?.scrollIntoView({block:'nearest'})},
@@ -1447,7 +1527,9 @@ Object.assign(handlers,{
   choice:async i=>{
     const hit=suggestions[i]
     if(!hit)return
+    const context=reviewSearch
     dialog.close()
+    if(context)return context.open(hit)
     await openFile(hit.kind==='Text'&&isMarkdown(hit.file)?{...hit,source:true}:hit)
     if(file?.path===hit.file&&!dialog.open&&!reviews.active())(previewing()?mdPreview:code).focus({preventScroll:true})
   }
@@ -1508,7 +1590,7 @@ code.addEventListener('scroll',()=>{
   if(menuScroll&&(code.scrollTop!==menuScroll.top||code.scrollLeft!==menuScroll.left))popup.hidden=true
 })
 document.addEventListener('keydown',e=>{
-  if(reviews.active())return
+  if(reviews.active()&&!(dialog.open&&reviewSearch))return
   if(e.defaultPrevented)return
   if(e.key==='Escape'){menuId++;popup.hidden=true}
   if(dialog.open){
@@ -1774,8 +1856,9 @@ async function refresh(){
   refreshTimer=undefined
   try {
     const path=status?.preview?file?.path:undefined
+    const review=reviews.activeRevision()
     const update=await api('status',{
-      stay:true,
+      stay:true,...(review?{review}:{}),
       details:dialog.open&&!!$('#liveStats'),
       ...(status?.preview?{preview:true,...(path?{path}:{})}:{})
     })
@@ -1882,6 +1965,7 @@ async function finishPreview(update){
     const missing=file?.path
     if(missing){
       fileFind.close()
+      cancelBlame()
       file=undefined
       selected=null
       $('#tabs').replaceChildren()
@@ -1898,7 +1982,7 @@ async function finishPreview(update){
     }else editorMessage('No files in this snapshot')
     if(missing)toast(base(missing)+' is unavailable in the completed index')
   }
-  if(dialog.open&&$('#searchScopes')){
+  if(dialog.open&&!reviewSearch&&$('#searchScopes')){
     renderSearchScopes()
     void updateSearch()
   }

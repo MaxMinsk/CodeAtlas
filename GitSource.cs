@@ -25,6 +25,14 @@ sealed class GitSource(string directory)
     public string RepositoryKey { get; } = Convert.ToHexStringLower(
         System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(directory))))[..24];
     public string Root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+    public bool IsHistoryBoundary(string sha)
+    {
+        // Git log hides shallow parents. They still appear after the tree header.
+        var (header, _) = RunLimited(96, "cat-file", "commit", sha);
+        int end = header.IndexOf('\n');
+        return end >= 0 && header.AsSpan(end + 1).StartsWith("parent ", StringComparison.Ordinal);
+    }
+
     public string Resolve(string reference) => Run("rev-parse","--verify","--end-of-options", reference+"^{commit}").Trim();
 
     public static GitSource Open(Options options, string root)
@@ -384,8 +392,12 @@ sealed class GitSource(string directory)
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
     },process);
 
-    private (string Output, int ExitCode) Execute(string? author, string? date, bool allowFalse, params string[] args)
+    private (string Output, int ExitCode) Execute(string? author, string? date, bool allowFalse, params string[] args) =>
+        Execute(CancellationToken.None, author, date, allowFalse, args);
+
+    private (string Output, int ExitCode) Execute(CancellationToken token, string? author, string? date, bool allowFalse, params string[] args)
     {
+        token.ThrowIfCancellationRequested();
         var info = StartInfo(args);
         if (author != null)
         {
@@ -398,10 +410,12 @@ sealed class GitSource(string directory)
         }
         using var proc = Process.Start(info)!;
         using var closing = StopWithDesktop(proc);
+        using var cancelling = StopProcess(proc, token);
         proc.StandardInput.Close();
         var error = proc.StandardError.ReadToEndAsync();
         string result = proc.StandardOutput.ReadToEnd();
         proc.WaitForExit();
+        token.ThrowIfCancellationRequested();
         if (proc.ExitCode != 0 && !(allowFalse && proc.ExitCode == 1)) throw new InvalidOperationException(error.Result);
         return (args[0] is "ls-tree" or "diff" ? result : result.ReplaceLineEndings("\n"), proc.ExitCode);
     }
@@ -450,12 +464,12 @@ sealed class GitSource(string directory)
         Run("log", "-30", "--format=%h%x09%an%x09%as%x09%s", sha, "--").Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(line => line.Split('\t', 4)).Select(p => new Revision(p[0],p[1],p[2],p[3])).ToArray();
 
-    public List<Annotation> Blame(string sha, string file)
+    public List<Annotation> Blame(string sha, string file, CancellationToken token = default)
     {
         List<Annotation> rows = [];
         string id = "", author = "", date = "", message = "";
         long authorTime = 0;
-        foreach (var line in Run("--literal-pathspecs","blame", "--line-porcelain", sha, "--", file).Split('\n'))
+        foreach (var line in Execute(token, null, null, false, "--literal-pathspecs","blame", "--line-porcelain", sha, "--", file).Output.Split('\n'))
         {
             if (line.StartsWith('\t')) rows.Add(new(id[..Math.Min(7,id.Length)], author, date, message,id,authorTime));
             else if (line.StartsWith("author ")) author = line[7..];

@@ -90,7 +90,13 @@ async function start(desktop,caching=false){
   child.stdout.on('data',chunk=>stdout+=chunk)
   child.stderr.on('data',chunk=>stderr+=chunk)
   const session={
-    child,closed,get log(){return stdout+'\n'+stderr},
+    child,closed,
+    async readHistory(){
+      const data=await fetch(address+'/api/file-history?'+new URLSearchParams({sha,path:'Assets/'+file,stream:true}))
+      assert.equal(data.status,200)
+      return data.text()
+    },
+    get log(){return stdout+'\n'+stderr},
     reports(){return [...stdout.matchAll(/^CODEATLAS_DIAGNOSTICS (\{[^\r\n]+\})\r?$/gm)].map(match=>check(JSON.parse(match[1])))},
     async report(){
       const response=await fetch(address+'/api/diagnostics.zip',{signal:AbortSignal.timeout(5000)})
@@ -141,7 +147,15 @@ try{
   })
 
   const browser=await start(false)
+  await browser.readHistory()
+  await browser.readHistory()
   const local=await browser.report()
+  const history=local.background.fileHistory
+  assert.equal(history.requests,2)
+  assert.equal(history.hits,1)
+  assert.equal(history.last.outcome,'cached')
+  assert.equal(history.last.records,1)
+  assert(Number.isInteger(history.last.firstMs)&&history.last.firstMs>=0)
   assert.equal(local.settings.desktop,false)
   assert.equal(local.index.files,1)
   assert(local.index.errors>0)

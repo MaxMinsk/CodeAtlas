@@ -8,6 +8,7 @@ sealed class ReviewHub
     private readonly bool demo;
     private readonly bool offline;
     private readonly Options options;
+    internal HistoryMetrics History { get; }=new();
     private long gitUntil;
     private const string DemoRepo="Demo/Starfall";
 
@@ -191,7 +192,7 @@ sealed class ReviewHub
             return null;
         }
         var comparisons=new ReviewAnalysis(options);
-        var timeline=new FileTimeline(git,options,comparisons);
+        var timeline=new FileTimeline(git,options,comparisons,History);
         app.MapGet("/api/file-history",(string sha,string path,int? offset,bool? branch,string? previousPath,bool? stream,CancellationToken token)=>{
             if(stream==true&&branch!=true)
             {
@@ -201,28 +202,39 @@ sealed class ReviewHub
             }
             return Read(()=>{
                 Snapshot(sha);
-                var tip=branch==true ? revisions.MainSha : sha;
+                var published=revisions.MainSnapshot;
+                var tip=branch==true ? published.Sha : sha;
                 CommitReview.ValidatePath(path);
                 // Before merge the branch usually still has the old name.
                 if (branch==true && previousPath!=null && !FileHistory.HasBlob(git,tip,path)) path=previousPath;
-                return timeline.Page(sha,tip,null,path,offset??0,token);
+                return timeline.Page(sha,tip,null,path,offset??0,token,branch:published.Branch);
             },token);
         });
         app.MapPost("/api/pull/history",(HttpRequest request,string sha,string repo,string source,int number,
-            string head,string path,int? offset,string? accountId,CancellationToken token)=>Execute(async ()=>{
+            string head,string path,int? offset,string? accountId,bool? full,string? through,CancellationToken token)=>Execute(async ()=>{
                 RequireSession(request);
                 CommitReview.ValidatePath(path);
                 if (!Local(repo)) throw new ReviewException(400,"Open this repository locally to read its file history.");
-                var github=CommitSource(sha,repo,source,number,head);
+                var github=CommitSource(sha,repo,source,number,head,through);
+                var published=revisions.MainSnapshot;
                 if (github==null)
                 {
-                    var (from,to)=await LocalProvider(repo).CommitRange(sha,number,head,token);
-                    return timeline.Page(sha,to,from,path,offset??0,token);
+                    var provider=LocalProvider(repo);
+                    var (from,to)=await provider.CommitRange(published.Sha,number,head,token);
+                    if (full==true && through!=null)
+                    {
+                        await provider.VerifyCommit(published.Sha,number,head,through,token);
+                        to=through;
+                    }
+                    return timeline.Page(sha,to,full==true?null:from,path,offset??0,token,branch:published.Branch);
                 }
                 if (accountId!=null && github.AccountId!=accountId)
                     throw new ReviewException(409,"The review account changed. Refresh the review.");
                 var range=await github.FileRange(number,head,git,revisions,token);
-                var page=timeline.Page(sha,head,range.Exclude,path,offset??0,token,github.ComparisonScope,range.Members);
+                if (full==true && through!=null) await github.VerifyCommit(number,head,through,token);
+                var page=full==true
+                    ? timeline.Page(sha,through??head,null,path,offset??0,token,github.ComparisonScope,branch:published.Branch)
+                    : timeline.Page(sha,head,range.Exclude,path,offset??0,token,github.ComparisonScope,range.Members,published.Branch);
                 if (github!=accounts.Github(repo))
                     throw new ReviewException(409,"The review account changed. Refresh the review.");
                 return page;

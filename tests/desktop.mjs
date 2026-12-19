@@ -90,10 +90,24 @@ function slowGit(){
   write(join(shim,'Git.csproj'),'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><AssemblyName>git</AssemblyName></PropertyGroup></Project>')
   write(join(shim,'NuGet.Config'),'<configuration><packageSources><clear /></packageSources></configuration>')
   write(join(shim,'Program.cs'),String.raw`using System.Diagnostics;
-if(Environment.GetEnvironmentVariable("SLOW_HISTORY")=="1" ? args.Contains("--follow") : args.Contains("ls-tree"))
+bool history=args.Contains("log") && args.Contains("--name-status");
+bool blame=args.Contains("blame");
+if(history && Environment.GetEnvironmentVariable("SLOW_HISTORY")=="resume")
 {
-    File.WriteAllText(Environment.GetEnvironmentVariable("SLOW_GIT_STARTED")!, Environment.ProcessId.ToString());
-    if(args.Contains("--follow")){
+    string seen=Environment.GetEnvironmentVariable("SLOW_GIT_STARTED")!+"-walks";
+    File.AppendAllText(seen,args[^1]+"\n");
+    if(args[^1].EndsWith("Earlier.cs"))
+    {
+        var end=DateTime.UtcNow.AddSeconds(80);
+        while(!File.Exists(seen+".go") && DateTime.UtcNow<end) Thread.Sleep(30);
+    }
+}
+if(Environment.GetEnvironmentVariable("SLOW_HISTORY") is string mode ? mode=="1" && (history || blame) : args.Contains("ls-tree"))
+{
+    string marker=Environment.GetEnvironmentVariable("SLOW_GIT_STARTED")!;
+    if(blame) marker=Path.Combine(Path.GetDirectoryName(marker)!, "blame-"+Environment.ProcessId);
+    File.WriteAllText(marker, Environment.ProcessId.ToString());
+    if(history){
         using var output=Console.OpenStandardOutput();
         output.Write(System.Text.Encoding.UTF8.GetBytes("@"+args[^3]+"\0\0Mía\02026-12-17T00:00:00Z\0First version\0\nA\0"+args[^1]+"\0"));
         output.Flush();
@@ -304,8 +318,71 @@ try{
   await until(()=>{
     try{process.kill(historyPid,0);return false}catch(e){return e.code==='ESRCH'}
   },'Stopped history must terminate Git')
-  await history.close()
   console.log('PASS file history arrives before slow Git finishes and abort releases Git')
+
+  // Both blame slots are busy. The document catalog must remain usable,
+  // and navigating away should terminate the blocked Git processes.
+  const leave=new AbortController()
+  const pending=Promise.allSettled(Array.from({length:2},()=>fetch(
+    historyUrl+'/api/blame?'+new URLSearchParams({sha:primary,path:game}),{signal:leave.signal})))
+  try{
+    const pids=await until(()=>{
+      const markers=readdirSync(dirname(historyMarker)).filter(name=>name.startsWith('blame-'))
+      return markers.length===2&&markers.map(name=>Number(name.slice(6)))
+    },'Two blame processes did not start')
+    const docs=await fetch(historyUrl+'/api/documents?sha='+primary,{signal:AbortSignal.timeout(5000)})
+    assert.equal(docs.status,200)
+    assert((await docs.json()).includes('Unity Project/Assets/Fixture.asmdef'))
+    for(const pid of pids)process.kill(pid,0)
+    leave.abort()
+    for(const result of await pending){
+      assert.equal(result.status,'rejected')
+      assert.equal(result.reason.name,'AbortError')
+    }
+    await until(()=>pids.every(pid=>{
+      try{process.kill(pid,0);return false}catch(error){return error.code==='ESRCH'}
+    }),'Aborting both blame requests must terminate both Git processes')
+  }catch(error){
+    leave.abort()
+    writeFileSync(slow.release,'')
+    throw error
+  }
+  await history.close()
+  console.log('PASS documents load during blocked blame and abort terminates both Git processes')
+  // Opt in to the real 60-second timeout. Stall the second git log,
+  // after the first rename has already been delivered to the browser.
+  if(process.argv.includes('--history-resume')){
+    const old='Unity Project/Assets/Earlier.cs'
+    git('restore','--',game)
+    git('switch','-qc','resume-fixture','main')
+    git('mv',game,old)
+    git('commit','-qm','Older rename')
+    git('mv',old,game)
+    git('commit','-qm','Current rename')
+    const tip=git('rev-parse','HEAD')
+    const resumed=desktop(['--offline','--ref','resume-fixture'],{...slow.env,SLOW_HISTORY:'resume'})
+    const address=await resumed.address()
+    await ready(address,tip)
+    const walk=async offset=>{
+      const result=await fetch(address+'/api/file-history?'+new URLSearchParams({sha:tip,path:game,stream:true,offset}),
+        {signal:AbortSignal.timeout(75000)})
+      return (await result.text()).trim().split('\n').map(line=>JSON.parse(line))
+    }
+    const first=await walk(0)
+    assert.equal(first[0].item.message,'Current rename')
+    assert.match(first[1].error,/Retry/i)
+    const start=performance.now()
+    writeFileSync(slow.marker+'-walks.go','')
+    const tail=await walk(1)
+    const walks=readFileSync(slow.marker+'-walks','utf8').trim().split(/\r?\n/)
+    console.log('History retry after timeout',walks.length,'Git walks,',Math.round(performance.now()-start),'ms')
+    assert.deepEqual(tail.pop(),{more:false})
+    assert.deepEqual(tail.map(x=>x.item.message),['Older rename','Unity fixture'])
+    assert.deepEqual(walks,[game,old,game])
+    await resumed.close()
+    git('switch','-q','main')
+    console.log('PASS continued the same history traversal across timeout and two renames')
+  }
   const closing=desktop(['--offline','--ref','main'],slow.env)
   let slowPid
   try{

@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
+using Microsoft.Extensions.Caching.Memory;
 
 record CommitDetails(string Sha, string Author, string Date, string Message, string? Parent,
-    ReviewFile[] Files, bool Truncated, long? AvatarId=null);
+    ReviewFile[] Files, bool Truncated, long? AvatarId=null, bool Boundary=false);
 record PullCommit(string Sha,string Author,string Date,string Message,long? AvatarId=null);
 record PullCommitPage(PullCommit[] Items,bool More,bool Truncated=false)
 {
@@ -27,19 +29,29 @@ static class CommitReview
         var filters=new List<string>();
         if (!string.IsNullOrWhiteSpace(author)) filters.Add("--author="+author.Trim());
         if (!string.IsNullOrWhiteSpace(query)) filters.Add("--grep="+query.Trim());
-        string[] args = ["--literal-pathspecs", "log","--fixed-strings","--regexp-ignore-case",..filters, "--no-patch", "--no-notes", "--no-show-signature",
-            "--encoding=UTF-8", "-z", $"-{PageSize}", $"--skip={offset.ToString(CultureInfo.InvariantCulture)}",
-            "--format=%h%x00%an%x00%as%x00%s", sha, "--"];
+        // This file shows a single literal path. A shallow edge in one side
+        // of a merge must not count towards pagination or hide older changes.
+        if (path == null) filters.AddRange([$"-{PageSize}", $"--skip={offset.ToString(CultureInfo.InvariantCulture)}"]);
+        string[] args = ["--literal-pathspecs", "log", "--no-follow", "--fixed-strings", "--regexp-ignore-case",
+            ..filters, "--no-patch", "--no-notes", "--no-show-signature", "--encoding=UTF-8", "-z",
+            "--format=%h%x00%H%x00%P%x00%an%x00%as%x00%s", sha, "--"];
         if (path != null) args = [..args, path];
         using var records = git.ReadNulFields(args).GetEnumerator();
         var revisions = new List<Revision>(PageSize);
-        while (records.MoveNext())
+        while (revisions.Count < PageSize && records.MoveNext())
         {
             string hash = records.Current.Value;
-            string name = Clean(Next(records).Value);
+            string fullHash = Next(records).Value;
+            string parents = Next(records).Value;
+            string name = Next(records).Value;
             string date = Next(records).Value;
-            string subject = Clean(Next(records).Value);
-            revisions.Add(new(hash, name, date, subject));
+            string subject = Next(records).Value;
+            if (path != null)
+            {
+                if (parents.Length == 0 && git.IsHistoryBoundary(fullHash)) continue;
+                if (offset > 0) { offset--; continue; }
+            }
+            revisions.Add(new(hash, Clean(name), date, Clean(subject)));
         }
         return revisions.ToArray();
     }
@@ -48,7 +60,8 @@ static class CommitReview
     {
         string hash = Resolve(git, sha, id);
         var commit = ReadCommit(git, hash);
-        var (files, truncated) = ChangedFiles(git, hash, commit.Parent, null);
+        if (commit.Boundary) return commit;
+        var (files, truncated) = Changes(git, hash, commit.Parent).Summary();
         return commit with { Files = files, Truncated = truncated || commit.Truncated };
     }
 
@@ -81,6 +94,8 @@ static class CommitReview
         ValidatePath(path);
         string hash = Resolve(git, sha, id);
         var commit = ReadCommit(git, hash);
+        if (commit.Boundary)
+            throw new ReviewException(409,"Local history ends here. Fetch earlier commits to compare this change.");
         return (commit.Parent, hash, ReadPatch(git, hash, commit.Parent, path));
     }
 
@@ -88,7 +103,7 @@ static class CommitReview
     {
         ValidateSnapshot(from);
         ValidateSnapshot(to);
-        var (files, limited) = ChangedFiles(git, to, from, null);
+        var (files, limited) = Changes(git, to, from).Summary();
         truncated = limited;
         return files;
     }
@@ -103,10 +118,14 @@ static class CommitReview
 
     private static ReviewFile ReadPatch(GitSource git, string hash, string? parent, string path)
     {
-        var (files, _) = ChangedFiles(git, hash, parent, path);
-        if (files.Length == 0) throw new KeyNotFoundException("The commit does not change this file.");
-
-        ReviewFile file = files[0];
+        var changes = Changes(git, hash, parent);
+        // A pathological range can exhaust the metadata budget. Retain
+        // direct access to any file beyond that point, including renames.
+        if (changes.Truncated && !changes.Positions.ContainsKey(path))
+            changes = ReadChanges(git, hash, parent, path);
+        if (!changes.Positions.TryGetValue(path, out int index))
+            throw new KeyNotFoundException("The commit does not change this file.");
+        ReviewFile file = changes.Files[index];
         if (file.Binary) return file;
         string[] args = [..DiffArgs(hash, parent, file.PreviousPath != null), "--patch", "--unified=3",
             "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short", "--", ExactPathspec(path)];
@@ -133,13 +152,42 @@ static class CommitReview
         var message = Next(records);
         string? parent = parents.Length > 0 ? parents.Split(' ', 2)[0] : null;
         if (records.MoveNext()) throw new IOException("Unexpected Git commit metadata.");
-        return new(hash, Clean(author.Value), date, Clean(message.Value), parent, [], author.Truncated || message.Truncated);
+        return new(hash, Clean(author.Value), date, Clean(message.Value), parent, [], author.Truncated || message.Truncated,
+            Boundary: parent == null && git.IsHistoryBoundary(hash));
     }
 
-    private static (ReviewFile[] Files, bool Truncated) ChangedFiles(GitSource git, string hash, string? parent, string? requestedPath)
+    private const int MapBudget = 8 * 1024 * 1024;
+    private readonly record struct RangeKey(string Repository, string? From, string To);
+    private sealed record ChangeMap(ReviewFile[] Files, Dictionary<string,int> Positions, bool Truncated, int Size)
+    {
+        public (ReviewFile[], bool) Summary() =>
+            (Files.Take(FileLimit).ToArray(), Truncated || Files.Length > FileLimit);
+    }
+    private static readonly MemoryCache maps = new(new MemoryCacheOptions { SizeLimit = 2 * MapBudget });
+    private static readonly ConcurrentDictionary<RangeKey, Lazy<ChangeMap>> loading = new();
+
+    // Validate commit/PR membership before this lookup. Cache only the
+    // metadata for the exact pair, never patch text or access decisions.
+    private static ChangeMap Changes(GitSource git, string hash, string? parent)
+    {
+        var key = new RangeKey(git.RepositoryKey, parent, hash);
+        if (maps.TryGetValue(key, out ChangeMap? cached)) return cached!;
+        var pending = loading.GetOrAdd(key, _ => new Lazy<ChangeMap>(() =>
+        {
+            if (maps.TryGetValue(key, out ChangeMap? available)) return available!;
+            var map = ReadChanges(git, hash, parent, null);
+            return maps.Set(key, map, new MemoryCacheEntryOptions().SetSize(map.Size)
+                .SetAbsoluteExpiration(TimeSpan.FromMinutes(5)));
+        }));
+        try { return pending.Value; }
+        finally { loading.TryRemove(new KeyValuePair<RangeKey, Lazy<ChangeMap>>(key, pending)); }
+    }
+
+    private static ChangeMap ReadChanges(GitSource git, string hash, string? parent, string? requestedPath)
     {
         var files = new List<ReviewFile>();
         var positions = new Dictionary<string, int>(StringComparer.Ordinal);
+        int size = 1024;
         bool truncated = false;
         using var records = git.ReadNulFields([..DiffArgs(hash, parent, true), "--raw", "--numstat", "-z", "--"])
             .GetEnumerator();
@@ -152,12 +200,14 @@ static class CommitReview
                 var oldPath = Next(records);
                 var path = kind == 'R' ? Next(records) : oldPath;
                 if (requestedPath != null && path.Value != requestedPath) continue;
-                if (files.Count == FileLimit || path.Truncated || oldPath.Truncated)
+                int weight = 256 + 2 * (path.Value.Length + (kind == 'R' ? oldPath.Value.Length : 0));
+                if (truncated || size + weight > MapBudget || path.Truncated || oldPath.Truncated)
                 {
                     truncated = true;
                     continue;
                 }
                 string status = kind switch { 'A' => "added", 'D' => "removed", 'R' => "renamed", _ => "modified" };
+                size += weight;
                 positions.Add(path.Value, files.Count);
                 files.Add(new(path.Value, kind == 'R' ? oldPath.Value : null, status, 0, 0));
             }
@@ -182,7 +232,7 @@ static class CommitReview
                 files[index] = files[index] with { Additions = added, Deletions = removed, Binary = binary };
             }
         }
-        return (files.ToArray(), truncated);
+        return new(files.ToArray(), positions, truncated, size);
     }
 
     private static int Count(ReadOnlySpan<char> value) =>

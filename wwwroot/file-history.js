@@ -25,7 +25,7 @@ async function readPage(body,tip,append){
           throw Error(record.error)
         }
         if(record.item)items.push(record.item)
-        if(typeof record.more==='boolean')return {tip,items:record.items||items,more:record.more}
+        if(typeof record.more==='boolean')return {tip,items:record.items||items,more:record.more,boundary:record.boundary}
       }
       if(items.length)append(items)
     }
@@ -34,24 +34,28 @@ async function readPage(body,tip,append){
 
 // Keep the live editor or review underneath, including its scroll anchors,
 // expanded context, active line and any unpublished comment composer.
-export function openFileHistory({path,pull,previousPath,preferred,status,request,viewMode,icon,esc,openCommit,openPull}){
+export function openFileHistory({path,pull,previousPath,preferred,fromCode,status,request,viewMode,icon,esc,openCommit,openPull}){
   if(document.querySelector('#file-history[open]'))return
   const dialog=document.createElement('dialog')
   dialog.id='file-history'
   dialog.setAttribute('aria-label','File history for '+path)
   const find=s=>dialog.querySelector(s)
-  const branch=status.stats.branch
+  const branch=pull?status.stats.mainBranch||status.stats.branch:status.stats.branch
+  const through=preferred||pull?.head
   dialog.innerHTML='<div class="fh-bar">'+
-    '<button class="fh-back" autofocus>'+icon('arrow-left')+'Back to '+(pull?'review':'code')+'<kbd>Esc</kbd></button>'+
+    '<button class="fh-back" autofocus>'+icon('arrow-left')+'Back to '+(pull&&!fromCode?'review':'code')+'<kbd>Esc</kbd></button>'+
     '<i></i>'+icon('history')+'<strong>File history</strong><span class="fh-path" title="'+esc(path)+'">'+esc(path)+'</span>'+
     (pull?'<span class="fh-pr">PR #'+pull.number+'</span>':'')+'</div>'+
     '<section class="fh-side" aria-label="Versions">'+
-    (pull?'<div class="fh-tabs"><button data-scope="pull">In this PR</button><button data-scope="branch">'+esc(branch)+'</button></div>':'')+
+    (pull?'<div class="fh-tabs" role="group" aria-label="History scope">'+
+      '<button data-scope="pull" title="Only commits in PR #'+pull.number+'">In this PR</button>'+
+      '<button data-scope="branch" title="'+esc(branch)+'">'+esc(branch)+'</button>'+
+      '<button data-scope="full" title="Complete file history through '+esc(through)+'">History through '+esc(short(through))+'</button></div>':'')+
     '<div class="fh-filter"><label>'+icon('search')+'<input type="search" aria-label="Filter loaded versions" placeholder="Filter by message or SHA"></label>'+
     '<select class="fh-author" aria-label="Filter loaded versions by author"></select></div>'+
     '<div class="fh-total"></div><div class="fh-loading" hidden><span></span><button>Stop</button></div>'+
     '<div class="fh-scroll"><div class="fh-list"></div>'+
-    '<button class="fh-more">Load earlier versions</button></div>'+
+    '<button class="fh-more">Load earlier versions</button><div class="fh-boundary" role="status" hidden></div></div>'+
     '<div class="fh-tip"><kbd>Shift</kbd> + click a version to set From</div></section>'+
     '<section class="fh-main" aria-label="Compare versions">'+
     '<div class="fh-compare"><label><span>From <small id="fh-left-source"></small></span><select id="fh-from"></select></label>'+
@@ -65,9 +69,10 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
   const query=find('input'),author=find('.fh-author'),count=find('.fh-total')
   const notice=find('.fh-hidden'),show=find('.fh-hidden button')
   const progress=find('.fh-loading'),elapsed=progress.querySelector('span')
-  const pages={pull:{items:[]},branch:{items:[]}}
+  const boundary=find('.fh-boundary')
+  const pages={pull:{items:[]},branch:{items:[],branch},full:{items:[]}}
   let scope=pull?'pull':'branch',reading,comparing,versions,view,selectedOnly=false
-  const origin=name=>name==='pull'?'PR #'+pull.number:pages[name].branch
+  const origin=name=>name==='pull'?'PR #'+pull.number:name==='full'?'Through '+short(through):pages.branch.branch
   const parent=document.createElement('button')
   parent.className='fh-parent'
   parent.textContent='Compare with parent'
@@ -146,6 +151,9 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
       (selectedOnly?esc(origin(v.scope)):v.status==='modified'?'':esc(v.status))+'</span>'+
       '<span class="fh-tag"></span></span></button>').join('')
     more.hidden=selectedOnly||!pages[scope].more
+    boundary.hidden=selectedOnly||!pages[scope].boundary
+    if(!boundary.hidden)boundary.textContent='Local history is incomplete at '+short(pages[scope].boundary)+
+      '. Fetch earlier commits and reopen History to see more.'
     more.disabled=false
     more.textContent='Load earlier versions'
     filter()
@@ -167,7 +175,7 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
     versions=new Map()
     from.replaceChildren(new Option('Parent commit',''))
     to.replaceChildren()
-    for(const name of [scope,scope==='pull'?'branch':'pull']){
+    for(const name of new Set([scope,'pull','branch','full'])){
       const page=pages[name]
       if(!page.items.length)continue
       const group=document.createElement('optgroup')
@@ -188,9 +196,7 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
     from.options[0].textContent=right.parent?'Parent · '+short(right.parent):'Empty file · initial commit'
     swap.disabled=!left||left===right
     for(const [select,version,source] of [[from,left,'#fh-left-source'],[to,right,'#fh-right-source']]){
-      const other=version?.scope==='pull'?'branch':'pull'
-      const shared=version&&pages[other].items.some(v=>v.sha===version.sha)
-      const name=shared?origin('pull')+' · '+origin('branch'):version?origin(version.scope):'Automatic'
+      const name=version?Object.keys(pages).filter(key=>pages[key].items.some(v=>v.sha===version.sha)).map(origin).join(' · '):'Automatic'
       find(source).textContent=name
       select.title=name+' · '+select.selectedOptions[0].text
     }
@@ -221,7 +227,10 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
     syncSelection()
     detail.innerHTML='<strong>'+esc(right.message)+'</strong><span>'+esc(right.author)+' · '+esc(date(right.date))+'</span>'
     if(left)detail.append(parent)
-    if(!pull){
+    // Code can open commits reachable from its current snapshot. The main
+    // branch or later commits in a PR may lie outside that snapshot.
+    const inSnapshot=right.scope==='full'||right.scope==='pull'&&(!preferred||right.sha===preferred)
+    if(!pull||fromCode&&inSnapshot){
       const link=(label,action)=>{
         const button=document.createElement('button')
         button.textContent=label
@@ -236,7 +245,9 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
       const data=await request('file-history/diff',{sha:status.sha,to:right.key,...(left?{from:left.key}:{})},null,signal)
       if(signal.aborted||!dialog.open)return
       const {file,before,after,comparison}=data
+      const endpoint=(sha,v)=>sha?short(sha)+(v?' · '+date(v.date):' · Parent'):'Empty file'
       view=renderDiff(host,{file,viewMode,
+        sides:{left:'From',right:'To',leftDetail:endpoint(before,left||versions.get(before)),rightDetail:endpoint(after,right)},
         githubLink:(line,old,end,endOld=old)=>old===endOld?githubFileLink(status.stats.githubRepository,
           old?before:after,old?file.previousPath||file.path:file.path,line,end):undefined,
         comparison:comparison&&{path:file.path,sha:after,signal,current:()=>dialog.open&&!signal.aborted,
@@ -285,6 +296,7 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
       }
       for(const tab of dialog.querySelectorAll('[data-scope]'))tab.setAttribute('aria-pressed',String(tab.dataset.scope===scope))
       list.replaceChildren()
+      boundary.hidden=true
       query.value=''
       author.replaceChildren(new Option('All authors',''))
       from.disabled=to.disabled=swap.disabled=more.hidden=true
@@ -307,7 +319,18 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
       }else to.value=''
       renderList()
       if(keep)return
-      if(!page.items.length)return message('No changes to this file in '+(scope==='pull'?'this PR.':page.branch+'.'))
+      if(!page.items.length){
+        if(page.boundary)return message('No verified changes in the available history.')
+        if(scope==='pull'){
+          message('This file was not changed in PR #'+pull.number+'.')
+          const all=document.createElement('button')
+          all.textContent='View history through '+short(through)
+          all.onclick=()=>load('full')
+          host.querySelector('.fh-message').append(all)
+          return
+        }
+        return message('No changes to this file '+(scope==='full'?'through '+short(through):'in '+page.branch)+'.')
+      }
       void compare()
       keep=true
     }
@@ -335,7 +358,11 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
     try{
       if(append||!page.tip){
         const params={sha:status.sha,path,offset:page.items.length}
-        const result=scope==='pull'
+        if(scope==='full'){
+          params.full=true
+          if(through!==pull.head)params.through=through
+        }
+        const result=scope==='pull'||scope==='full'
           ?await request('pull/history',{...params,...pull},{},signal)
           :pull?await request('file-history',{...params,branch:true,...(previousPath?{previousPath}:{})},null,signal)
           :await request('file-history',{...params,stream:true},null,signal,body=>readPage(body,status.sha,accept))
@@ -345,8 +372,13 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
         page.items.push(...result.items.map(v=>({...v,scope})))
         page.tip=result.tip
         page.more=result.more
+        page.boundary=result.boundary
         page.branch=pull?result.branch||branch:branch
-        if(pull&&result.branch)find('[data-scope="branch"]').textContent=result.branch
+        if(pull&&result.branch&&(scope==='branch'||!pages.branch.tip)){
+          pages.branch.branch=result.branch
+          const tab=find('[data-scope="branch"]')
+          tab.textContent=tab.title=result.branch
+        }
       }
       paint()
     }catch(error){

@@ -54,6 +54,8 @@ jobs:
           node tests/markdown.mjs
           node --test tests/file-find.mjs tests/drafts.mjs tests/review-navigation.mjs tests/diff-preferences.mjs
           dotnet build -c Release -o .atlas/test-backend
+          node tests/commits.mjs .atlas/test-backend/CodeAtlas.dll
+          node tests/branches.mjs .atlas/test-backend/CodeAtlas.dll
           node tests/deltas.mjs .atlas/test-backend/CodeAtlas.dll
           node tests/review-queue.mjs .atlas/test-backend/CodeAtlas.dll
           node tests/unity.mjs .atlas/test-backend/CodeAtlas.dll
@@ -61,7 +63,15 @@ jobs:
           npm run desktop:prepare
           host=desktop/backend/CodeAtlas
           if [[ "$RUNNER_OS" == Windows ]]; then host="$host.exe"; fi
-          node tests/desktop.mjs "$host"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            npm install --prefix .atlas/browser --no-save --ignore-scripts playwright-core@1.66.1
+            node tests/review-context.mjs .atlas/test-backend/CodeAtlas.dll
+            node tests/file-history.mjs .atlas/test-backend/CodeAtlas.dll
+            node tests/diff-workflow.mjs .atlas/test-backend/CodeAtlas.dll
+            node tests/desktop.mjs "$host" --history-resume
+          else
+            node tests/desktop.mjs "$host"
+          fi
           node tests/documents-only.mjs "$host"
           node tests/diagnostics.mjs "$host"
           cargo test --locked --release --manifest-path desktop/Cargo.toml --features custom-protocol

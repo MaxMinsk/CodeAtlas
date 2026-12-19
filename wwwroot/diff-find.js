@@ -3,13 +3,13 @@ import {findMatches,lineRanges} from './file-find.js'
 // Only one active find across the mounted files in a review stream. The
 // source comes from the verified comparison, never a scrape of visible DOM.
 let active
-export function diffFind({toolbar,scroller,vertical,search,file,rows,smart,goToLine,current,signal}) {
+export function diffFind({toolbar,scroller,vertical,search,file,rows,smart,goToLine,current,signal,sides}) {
   const bar=document.createElement('div')
   bar.className='rd-find'
   bar.setAttribute('role','search')
   bar.hidden=true
   bar.innerHTML='<input type="search" maxlength="500" autocomplete="off">'+
-    '<select aria-label="Search side"><option value="RIGHT">Current</option><option value="LEFT">Previous</option></select>'+
+    '<select aria-label="Search side"><option value="RIGHT"></option><option value="LEFT"></option></select>'+
     '<span class="rd-find-scope"></span><span role="status"></span>'+
     '<button type="button" aria-label="Match case" aria-pressed="false">Aa</button>'+
     '<button type="button" aria-label="Previous match (Shift+Enter)">↑</button>'+
@@ -21,7 +21,12 @@ export function diffFind({toolbar,scroller,vertical,search,file,rows,smart,goToL
   const path=file.path.split('/').pop()
   input.placeholder='Find in '+path
   input.setAttribute('aria-label',input.placeholder)
-  for (const option of side.options) option.disabled=!rows.some(row=>option.value==='LEFT'?row.left:row.right)
+  for (const option of side.options) {
+    const column=option.value.toLowerCase()
+    option.textContent=sides[column]
+    option.title=[sides[column],sides[column+'Detail']].filter(Boolean).join(' · ')
+    option.disabled=!rows.some(row=>row[column])
+  }
   for (const b of bar.querySelectorAll('button')) b.title=b.getAttribute('aria-label')
   toolbar.append(bar)
 
@@ -60,7 +65,8 @@ export function diffFind({toolbar,scroller,vertical,search,file,rows,smart,goToL
           if (hit.left<bounds.left||hit.right>bounds.right)
             scroller.scrollLeft+=hit.left-bounds.left-scroller.clientWidth*.2
           const view=vertical.getBoundingClientRect()
-          if (hit.top<Math.max(view.top,toolbar.getBoundingClientRect().bottom)||hit.bottom>view.bottom)
+          const header=scroller.querySelector('.rd-column-labels')?.getBoundingClientRect().bottom||0
+          if (hit.top<Math.max(view.top,toolbar.getBoundingClientRect().bottom,header)||hit.bottom>view.bottom)
             vertical.scrollTop+=hit.top-view.top-vertical.clientHeight*.5
         })
         registry?.set('diff-match',results)

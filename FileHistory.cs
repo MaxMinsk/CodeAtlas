@@ -8,7 +8,7 @@ static class FileHistory
     private const int PatchLimit = 128 * 1024;
 
     public static IEnumerable<FileVersion> List(GitSource git, string tip, string? exclude, string path,
-        int offset, CancellationToken token, IReadOnlySet<string>? members = null)
+        int offset, CancellationToken token, IReadOnlySet<string>? members = null, Action<string>? onBoundary = null)
     {
         ValidateSha(tip);
         if (exclude != null) ValidateSha(exclude);
@@ -16,18 +16,62 @@ static class FileHistory
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         token.ThrowIfCancellationRequested();
 
-        // Count emitted file changes, not revisions visited. Git's --skip can
-        // skip merges that --follow doesn't print and lose the earlier path.
+        // Let Git prune merge parents that didn't contribute to this file.
+        // A global --follow also walks unrelated side histories, where a
+        // shallow boundary can look like the creation of every file.
+        int emitted = 0;
+        while (true)
+        {
+            FileVersion? rename = null;
+            foreach (var version in PathChanges(git, tip, exclude, path, token))
+            {
+                if (version.Parent == null && git.IsHistoryBoundary(version.Sha))
+                {
+                    onBoundary?.Invoke(version.Sha);
+                    continue;
+                }
+                // Follow the path even across skipped pages or non-member commits.
+                if (version.PreviousPath != null) rename = version;
+                if (members == null || members.Contains(version.Sha))
+                {
+                    if (offset > 0) offset--;
+                    else
+                    {
+                        yield return version;
+                        if (++emitted > CommitReview.PageSize) yield break;
+                    }
+                }
+                if (rename != null) break;
+            }
+            if (rename?.Parent == null) yield break;
+            tip = rename.Parent;
+            path = rename.PreviousPath!;
+        }
+    }
+
+    private static string? RenameSource(GitSource git, string sha, string path, CancellationToken token)
+    {
+        // Only inspect the single commit that introduced this path.
+        var fields = git.ReadNulFields(token, "--literal-pathspecs", "diff-tree", "--follow", "--find-renames",
+            "--no-commit-id", "-r", "--name-status", "-z", "--no-ext-diff", "--no-textconv", "--no-color",
+            "--no-relative", sha, "--", path).Select(f => f.Value).ToArray();
+        if (fields.Length != 3 || fields[0] is not ['R' or 'C', ..] || fields[2] != path) return null;
+        CommitReview.ValidatePath(fields[1]);
+        return fields[1];
+    }
+
+    private static IEnumerable<FileVersion> PathChanges(GitSource git, string tip, string? exclude,
+        string path, CancellationToken token)
+    {
         string range = exclude == null ? tip : exclude + ".." + tip;
         // Combined diffs include conflict resolutions while omitting merges
         // that simply took one parent's file unchanged.
-        using var fields = git.ReadNulFields(token, "--literal-pathspecs", "log", "--follow", "--find-renames",
+        using var fields = git.ReadNulFields(token, "--literal-pathspecs", "log", "--no-follow", "--no-renames",
             "--root", "--cc", "--combined-all-paths",
             "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--name-status",
             "--no-notes", "--no-show-signature", "--encoding=UTF-8", "-z",
             "--format=@%H%x00%P%x00%an%x00%aI%x00%s", range, "--", path).GetEnumerator();
         string Next() => fields.MoveNext() ? fields.Current.Value : throw new IOException("Incomplete Git file history.");
-        int emitted = 0;
         FileVersion? commit = null;
         int parentCount = 0;
         while (fields.MoveNext())
@@ -47,23 +91,15 @@ static class FileHistory
             char kind = field[0];
             // A combined diff gives one path per parent, followed by the
             // final path. The default comparison uses the first parent.
-            string? previous = parentCount > 1 || kind is 'R' or 'C' ? Next() : null;
-            for (int i = 1; i < parentCount; i++) Next();
+            if (parentCount > 1)
+                for (int i = 0; i < parentCount; i++) Next();
             string current = Next();
-            if (previous == current) previous = null;
             // A literal Git path can also match descendants if a directory
             // occupied the file's path in a different revision.
             if (current != path) continue;
-            if (previous != null)
-            {
-                CommitReview.ValidatePath(previous);
-                path = previous;
-            }
-            if (members != null && !members.Contains(commit.Sha)) continue;
-            if (offset > 0) { offset--; continue; }
-            string status = kind switch { 'A' => "added", 'D' => "removed", 'R' or 'C' => "renamed", _ => "modified" };
-            yield return commit with { Path = current, PreviousPath = previous, Status = status };
-            if (++emitted > CommitReview.PageSize) yield break;
+            string? previous = kind == 'A' && parentCount == 1 ? RenameSource(git, commit.Sha, path, token) : null;
+            string status = previous != null ? "renamed" : kind switch { 'A' => "added", 'D' => "removed", _ => "modified" };
+            yield return commit with { PreviousPath = previous, Status = status };
         }
     }
 

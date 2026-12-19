@@ -185,6 +185,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
             },
             cache=new { state=state.Cache,bytes=cache.Bytes,warning=cache.Warning!=null },
             background=new {
+                fileHistory=reviews.History.Snapshot(),
                 git=new { attemptedAt=main.FetchTime,failed=fetchError },
                 pr=new { objects,source=state.PrSource,checkedAt=Read<DateTimeOffset?>(monitor,"Checked"),open=Read<int?>(monitor,"Open"),
                     building=state.PrBusy,pollFailed=prError,buildFailed=prBuildError,

@@ -315,7 +315,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
 
 let nextHintId = 0
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, onHistory, focusLine, focusSide, onSelect, onMissingLine, onSplit, autoReveal, demo = false, navigation, locations, githubLink, comparison, commentHint, viewMode, folds, viewport }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, onHistory, focusLine, focusSide, onSelect, onMissingLine, onSplit, autoReveal, demo = false, navigation, locations, githubLink, comparison, commentHint, viewMode, folds, viewport, sides = {left:'Previous', right:'Current'} }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -359,7 +359,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   const wrap = button('Wrap', 'rd-view')
   const split = button('Split', 'rd-view rd-split-button')
   wrap.title = 'Wrap long lines'
-  split.title = 'Compare versions side by side · previous on the left, current on the right'
+  split.title = 'Compare versions side by side · '+sides.left+' on the left, '+sides.right+' on the right'
   if(onSplit)split.title+=' · A panel may temporarily collapse to make room'
   wrap.setAttribute('aria-pressed', 'false')
   split.setAttribute('aria-pressed', 'false')
@@ -526,8 +526,18 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     displayRow(row, side).classList.add('rd-selected')
     smart?.jump(row)
     onSelect?.(side === 'LEFT' ? row.left : row.right, side, !!row.extra)
-    openLine = row.right
-    if (open) open.disabled = side === 'LEFT' || openLine == null
+    openLine = side === 'LEFT' && row.kind !== 'context' ? null : row.right
+    updateOpen(side === 'LEFT' && row.kind === 'context')
+  }
+
+  function updateOpen(mapped = false) {
+    if (!open) return
+    // Only context rows have a verified line on both sides. A visual pair
+    // of removed/added rows does not establish that correspondence.
+    open.disabled = openLine == null
+    open.textContent = mapped && !open.disabled ? 'Open current · L'+openLine : 'Open in code'
+    open.title = open.disabled ? 'This line was removed and has no current version' :
+      mapped ? 'Open the unchanged line in the current version' : ''
   }
 
   function closeComposer(returnFocus = false) {
@@ -827,7 +837,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     if (node.isConnected) return node.classList.add('rd-selected')
     selected=undefined
     openLine=firstNewLine || 1
-    if (open) open.disabled=false
+    updateOpen()
     if (addHeaderComment) {
       addHeaderComment.disabled=false
       addHeaderComment.title='Comment on the selected line'
@@ -1001,17 +1011,34 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     return true
   }
 
+  const labels = element('div', 'rd-pair rd-column-labels')
+  for (const side of singleVersion ? [isDeleted ? 'left' : 'right'] : ['left','right']) {
+    const text = (singleVersion ? isDeleted ? 'Removed · ' : 'Added · ' : '') +
+      [sides[side], sides[side+'Detail']].filter(Boolean).join(' · ')
+    const label = element('span', side === 'left' ? 'rd-previous' : 'rd-current', text)
+    label.title = text
+    labels.append(label)
+  }
+  // In continuous review the vertical scroll container is outside the
+  // file. Pin labels to its sticky toolbar while tracking horizontal scroll.
+  if (viewport && hasLines) {
+    const strip = element('div', 'rd-label-window')
+    strip.append(labels)
+    toolbar.append(strip)
+    const align = () => {
+      labels.style.width = lines.offsetWidth + 'px'
+      strip.scrollLeft = scroller.scrollLeft
+    }
+    const size = new ResizeObserver(align)
+    size.observe(lines)
+    comparison?.signal?.addEventListener('abort',()=>size.disconnect(),{once:true})
+    scroller.addEventListener('scroll',()=>{ strip.scrollLeft = scroller.scrollLeft },{passive:true})
+  }
   function renderLayout() {
     const fragment = document.createDocumentFragment()
     let section = fragment
     if (summary) fragment.append(summary)
-    if (isSplit && hasLines) {
-      const labels = element('div', 'rd-pair rd-column-labels')
-      if (singleVersion) labels.append(element('span', isDeleted ? 'rd-previous' : 'rd-current',
-        isDeleted ? 'Removed · Previous' : 'Added · Current'))
-      else labels.append(element('span', 'rd-previous', 'Previous'), element('span', 'rd-current', 'Current'))
-      fragment.append(labels)
-    }
+    if (isSplit && hasLines && !viewport) fragment.append(labels)
 
     function pair(left, right) {
       const node = element('div', 'rd-pair')
@@ -1139,7 +1166,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   function find() {
     if (!hasLines) return false
     if (scroller.inert) setFileFolded(false)
-    finder??=diffFind({toolbar,scroller,vertical,search,file,rows,smart,goToLine,
+    finder??=diffFind({toolbar,scroller,vertical,search,file,rows,smart,goToLine,sides,
       current:()=>selected,signal:comparison?.signal})
     finder.open()
     return true

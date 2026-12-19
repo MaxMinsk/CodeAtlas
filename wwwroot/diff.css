@@ -84,8 +84,16 @@
 .rd-left .rd-number:nth-child(2),.rd-right .rd-number:first-child{display:none}
 .rd-left{border-right:1px solid var(--border)}
 .rd-slot .rd-notes{position:static;width:100%;max-width:max(330px,50cqw);padding:8px 12px}
-.rd-column-labels{font:12px 'Segoe UI',sans-serif;color:#aeb4bf;background:#25272c;border-bottom:1px solid var(--border);user-select:none}
-.rd-column-labels span{padding:6px 12px}
+.rd-column-labels{font:12px/16px 'Segoe UI',sans-serif;color:#aeb4bf;background:#25272c;border-bottom:1px solid var(--border);user-select:none;height:27px}
+.rd-column-labels span{padding:5px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rd-lines>.rd-column-labels{position:sticky;top:0;z-index:3}
+.rv-diff:not(.rv-stream) .rd-split .rd-hunk[aria-expanded=true]{top:27px}
+.rd-split .rd-scroll{scroll-padding-top:55px}
+.rd-label-window{display:none;position:absolute;inset:auto 0 0;height:27px;overflow:hidden}
+.rd-split:has(.rd-scroll:not([inert])) .rd-header:has(.rd-label-window){padding-bottom:32px}
+.rd-split:has(.rd-scroll:not([inert])) .rd-label-window{display:block}
+.rd-label-window .rd-column-labels{grid-template-columns:repeat(2,minmax(0,1fr))}
+.rd-label-window span:only-child{grid-column:1/-1}
 .rd-column-labels .rd-previous{color:#edb4b1}
 .rd-column-labels .rd-current{color:#9bd8b1}
 .rd-column-labels span:not(:last-child){border-right:1px solid var(--border)}

@@ -90,9 +90,14 @@ function slowGit(){
   write(join(shim,'Git.csproj'),'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><AssemblyName>git</AssemblyName></PropertyGroup></Project>')
   write(join(shim,'NuGet.Config'),'<configuration><packageSources><clear /></packageSources></configuration>')
   write(join(shim,'Program.cs'),String.raw`using System.Diagnostics;
-if(args.Contains("ls-tree"))
+if(Environment.GetEnvironmentVariable("SLOW_HISTORY")=="1" ? args.Contains("--follow") : args.Contains("ls-tree"))
 {
     File.WriteAllText(Environment.GetEnvironmentVariable("SLOW_GIT_STARTED")!, Environment.ProcessId.ToString());
+    if(args.Contains("--follow")){
+        using var output=Console.OpenStandardOutput();
+        output.Write(System.Text.Encoding.UTF8.GetBytes("@"+args[^3]+"\0\0Mía\02026-12-17T00:00:00Z\0First version\0\nA\0"+args[^1]+"\0"));
+        output.Flush();
+    }
     var until=DateTime.UtcNow.AddSeconds(25);
     while(!File.Exists(Environment.GetEnvironmentVariable("SLOW_GIT_RELEASE")) && DateTime.UtcNow<until) Thread.Sleep(25);
     return 1;
@@ -275,6 +280,32 @@ try{
   await fetcher.close()
 
   const slow=slowGit()
+  const historyMarker=slow.marker+'-history'
+  const history=desktop(['--offline','--ref','main'],{...slow.env,SLOW_HISTORY:'1',SLOW_GIT_STARTED:historyMarker})
+  const historyUrl=await history.address()
+  await ready(historyUrl,primary)
+  const abort=new AbortController()
+  const response=await fetch(historyUrl+'/api/file-history?'+new URLSearchParams({sha:primary,path:game,stream:true}),
+    {signal:AbortSignal.any([abort.signal,AbortSignal.timeout(8000)])})
+  assert.equal(response.status,200)
+  const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let firstLine=''
+  while(!firstLine.includes('\n')){
+    const {done,value}=await reader.read()
+    assert(!done,'History must deliver a complete record before Git exits')
+    firstLine+=value
+  }
+  const firstVersion=JSON.parse(firstLine.split('\n')[0]).item
+  assert.equal(firstVersion.author,'Mía')
+  assert.equal(firstVersion.sha,primary)
+  const historyPid=Number(readFileSync(historyMarker,'utf8'))
+  process.kill(historyPid,0)
+  abort.abort()
+  await until(()=>{
+    try{process.kill(historyPid,0);return false}catch(e){return e.code==='ESRCH'}
+  },'Stopped history must terminate Git')
+  await history.close()
+  console.log('PASS file history arrives before slow Git finishes and abort releases Git')
   const closing=desktop(['--offline','--ref','main'],slow.env)
   let slowPid
   try{

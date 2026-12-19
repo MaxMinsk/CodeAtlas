@@ -5,6 +5,33 @@ const short=sha=>sha.slice(0,8)
 const dateFormat=new Intl.DateTimeFormat('en',{month:'short',day:'numeric',year:'numeric'})
 const date=value=>Number.isFinite(Date.parse(value))?dateFormat.format(new Date(value)):value
 
+// Chunks may split a UTF-8 character or combine many complete records.
+// Only the terminal record confirms the end of this page.
+async function readPage(body,tip,append){
+  const reader=body.getReader(),decoder=new TextDecoder()
+  let buffer=''
+  try{
+    for(;;){
+      const {value,done}=await reader.read()
+      if(done)throw Error('History was interrupted. Retry to continue.')
+      buffer+=decoder.decode(value,{stream:true})
+      const lines=buffer.split('\n')
+      buffer=lines.pop()
+      const items=[]
+      for(const line of lines){
+        const record=JSON.parse(line)
+        if(record.error){
+          if(items.length)append(items)
+          throw Error(record.error)
+        }
+        if(record.item)items.push(record.item)
+        if(typeof record.more==='boolean')return {tip,items:record.items||items,more:record.more}
+      }
+      if(items.length)append(items)
+    }
+  }finally{await reader.cancel().catch(()=>{})}
+}
+
 // Keep the live editor or review underneath, including its scroll anchors,
 // expanded context, active line and any unpublished comment composer.
 export function openFileHistory({path,pull,previousPath,preferred,status,request,viewMode,icon,esc,openCommit,openPull}){
@@ -22,7 +49,8 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
     (pull?'<div class="fh-tabs"><button data-scope="pull">In this PR</button><button data-scope="branch">'+esc(branch)+'</button></div>':'')+
     '<div class="fh-filter"><label>'+icon('search')+'<input type="search" aria-label="Filter loaded versions" placeholder="Filter by message or SHA"></label>'+
     '<select class="fh-author" aria-label="Filter loaded versions by author"></select></div>'+
-    '<div class="fh-total"></div><div class="fh-scroll"><div class="fh-list"></div>'+
+    '<div class="fh-total"></div><div class="fh-loading" hidden><span></span><button>Stop</button></div>'+
+    '<div class="fh-scroll"><div class="fh-list"></div>'+
     '<button class="fh-more">Load earlier versions</button></div>'+
     '<div class="fh-tip"><kbd>Shift</kbd> + click a version to set From</div></section>'+
     '<section class="fh-main" aria-label="Compare versions">'+
@@ -36,6 +64,7 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
   const from=find('#fh-from'),to=find('#fh-to'),swap=find('.fh-swap')
   const query=find('input'),author=find('.fh-author'),count=find('.fh-total')
   const notice=find('.fh-hidden'),show=find('.fh-hidden button')
+  const progress=find('.fh-loading'),elapsed=progress.querySelector('span')
   const pages={pull:{items:[]},branch:{items:[]}}
   let scope=pull?'pull':'branch',reading,comparing,versions,view,selectedOnly=false
   const origin=name=>name==='pull'?'PR #'+pull.number:pages[name].branch
@@ -232,10 +261,12 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
   async function load(next,append=false){
     reading?.abort()
     reading=new AbortController()
-    const {signal}=reading
+    const task=reading,{signal}=task
     scope=next
     const page=pages[scope]
-    const keep=append||!!from.value
+    count.removeAttribute('title')
+    more.removeAttribute('title')
+    let keep=append||!!from.value
     if(!append){
       selectedOnly=false
       find('.fh-filter').hidden=false
@@ -262,20 +293,7 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
       more.disabled=true
       more.textContent='Loading…'
     }
-    try{
-      if(append||!page.tip){
-        const params={sha:status.sha,path,offset:page.items.length}
-        const result=scope==='pull'
-          ?await request('pull/history',{...params,...pull},{},signal)
-          :await request('file-history',pull?{...params,branch:true,...(previousPath?{previousPath}:{})}:params,null,signal)
-        if(signal.aborted||!dialog.open)return
-        if(page.tip&&page.tip!==result.tip)throw Error('Branch updated. Reopen history to refresh.')
-        page.items.push(...result.items.map(v=>({...v,scope})))
-        page.tip=result.tip
-        page.more=result.more
-        page.branch=pull?result.branch||branch:branch
-        if(pull&&result.branch)find('[data-scope="branch"]').textContent=result.branch
-      }
+    function paint(){
       const a=from.value,b=to.value
       selectors(keep)
       query.disabled=author.disabled=parent.disabled=false
@@ -291,19 +309,67 @@ export function openFileHistory({path,pull,previousPath,preferred,status,request
       if(keep)return
       if(!page.items.length)return message('No changes to this file in '+(scope==='pull'?'this PR.':page.branch+'.'))
       void compare()
+      keep=true
+    }
+    const started=performance.now()
+    let stopped
+    const stop=text=>{stopped=text;task.abort()}
+    progress.hidden=true
+    progress.querySelector('button').onclick=()=>stop('History loading stopped.')
+    const tick=setInterval(()=>{
+      if(signal.aborted||!dialog.open)return
+      const seconds=Math.floor((performance.now()-started)/1000)
+      progress.hidden=false
+      elapsed.textContent=(page.items.length?'Reading earlier versions':'Looking for changes')+' · '+seconds+'s'
+      if(!keep&&seconds===2)message('Git is checking the file’s history, including renames. Versions appear as they are found.')
+    },1000)
+    const timeout=setTimeout(()=>stop('File history timed out. Check your connection to CodeAtlas and retry.'),70000)
+    function accept(items){
+      if(signal.aborted||!dialog.open)return
+      page.items.push(...items.map(v=>({...v,scope})))
+      page.tip=status.sha
+      page.branch=branch
+      page.more=false
+      paint()
+    }
+    try{
+      if(append||!page.tip){
+        const params={sha:status.sha,path,offset:page.items.length}
+        const result=scope==='pull'
+          ?await request('pull/history',{...params,...pull},{},signal)
+          :pull?await request('file-history',{...params,branch:true,...(previousPath?{previousPath}:{})},null,signal)
+          :await request('file-history',{...params,stream:true},null,signal,body=>readPage(body,status.sha,accept))
+        signal.throwIfAborted()
+        if(!dialog.open)return
+        if(page.tip&&page.tip!==result.tip)throw Error('Branch updated. Reopen history to refresh.')
+        page.items.push(...result.items.map(v=>({...v,scope})))
+        page.tip=result.tip
+        page.more=result.more
+        page.branch=pull?result.branch||branch:branch
+        if(pull&&result.branch)find('[data-scope="branch"]').textContent=result.branch
+      }
+      paint()
     }catch(error){
-      if(signal.aborted)return
-      if(!keep){count.textContent='History unavailable';message(error.message,()=>load(scope))}
+      if(task!==reading||!dialog.open||signal.aborted&&!stopped)return
+      const reason=stopped||error.message
+      if(!keep){count.textContent='History unavailable';message(reason,()=>load(scope))}
       else{
-        if(!append){
+        if(!append&&!page.items.length){
           count.textContent='History unavailable'
           from.disabled=to.disabled=parent.disabled=false
           syncSelection()
         }
-        more.textContent=append?'Retry earlier versions':'Retry history'
-        more.title=error.message
+        page.more=!!page.tip
+        more.textContent=page.tip?'Retry earlier versions':'Retry history'
+        more.title=reason
+        count.textContent=reason
+        count.title=reason
         more.hidden=more.disabled=false
       }
+    }finally{
+      clearTimeout(timeout)
+      clearInterval(tick)
+      if(task===reading)progress.hidden=true
     }
   }
   for(const tab of dialog.querySelectorAll('[data-scope]'))tab.onclick=()=>load(tab.dataset.scope)

@@ -59,7 +59,8 @@ async function withServer(task){
   async function request(route,params={},expected=200){
     const url=`http://127.0.0.1:${port}/api/${route}?${new URLSearchParams(params)}`
     const response=await fetch(url,{signal:AbortSignal.timeout(10000)})
-    const body=await response.json()
+    const body=response.headers.get('content-type')?.includes('application/x-ndjson')
+      ?(await response.text()).trim().split('\n').map(line=>JSON.parse(line)):await response.json()
     assert.equal(response.status,expected,route+' '+JSON.stringify(body))
     return body
   }
@@ -109,6 +110,24 @@ try{
     const distant=await diff(latest.items[0],earlier.items[2])
     assert.match(distant.file.patch,/-Version 0\n\+Version 52/)
     const names=await versions('after.txt')
+    // The live stream and a repeated, cached read must have identical
+    // ordering and paths. Each opening gets fresh comparison handles.
+    for(const [path,offset,expected,more] of [
+      ['revision.txt',0,latest.items,true],['revision.txt',50,earlier.items,false],
+      ['after.txt',0,names,false],['missing.cs',0,[],false]
+    ]){
+      const read=()=>request('file-history',{path,offset,stream:true})
+      const live=await read(),cached=await read()
+      assert.deepEqual(live.pop(),{more})
+      assert.equal(cached.length,1)
+      assert.equal(cached[0].more,more)
+      const withoutKeys=items=>items.map(({key,...item})=>item)
+      assert.deepEqual(withoutKeys(live.map(row=>row.item)),withoutKeys(expected))
+      assert.deepEqual(withoutKeys(cached[0].items),withoutKeys(expected))
+      if(expected.length)assert.notEqual(cached[0].items[0].key,live[0].item.key)
+      if(path==='after.txt')assert.equal((await diff(...cached[0].items)).file.previousPath,'before.txt')
+    }
+    console.log('PASS streamed and cached history, pagination, empty history and renames')
     assert.deepEqual(names.map(v=>[v.sha,v.path]),[[changed,'after.txt'],[root,'before.txt']])
     assert.equal((await diff(names[0],names[1])).file.previousPath,'before.txt')
     assert.equal((await diff(names[1],names[0])).file.previousPath,'after.txt')

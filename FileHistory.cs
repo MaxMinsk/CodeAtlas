@@ -7,7 +7,7 @@ static class FileHistory
 {
     private const int PatchLimit = 128 * 1024;
 
-    public static FileVersion[] List(GitSource git, string tip, string? exclude, string path,
+    public static IEnumerable<FileVersion> List(GitSource git, string tip, string? exclude, string path,
         int offset, CancellationToken token, IReadOnlySet<string>? members = null)
     {
         ValidateSha(tip);
@@ -27,7 +27,7 @@ static class FileHistory
             "--no-notes", "--no-show-signature", "--encoding=UTF-8", "-z",
             "--format=@%H%x00%P%x00%an%x00%aI%x00%s", range, "--", path).GetEnumerator();
         string Next() => fields.MoveNext() ? fields.Current.Value : throw new IOException("Incomplete Git file history.");
-        var page = new List<FileVersion>(CommitReview.PageSize + 1);
+        int emitted = 0;
         FileVersion? commit = null;
         int parentCount = 0;
         while (fields.MoveNext())
@@ -62,10 +62,9 @@ static class FileHistory
             if (members != null && !members.Contains(commit.Sha)) continue;
             if (offset > 0) { offset--; continue; }
             string status = kind switch { 'A' => "added", 'D' => "removed", 'R' or 'C' => "renamed", _ => "modified" };
-            page.Add(commit with { Path = current, PreviousPath = previous, Status = status });
-            if (page.Count > CommitReview.PageSize) break;
+            yield return commit with { Path = current, PreviousPath = previous, Status = status };
+            if (++emitted > CommitReview.PageSize) yield break;
         }
-        return page.ToArray();
     }
 
     public static ReviewFile Compare(GitSource git, string? from, string beforePath, string to, string path)

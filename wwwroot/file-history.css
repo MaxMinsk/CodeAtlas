@@ -17,6 +17,8 @@
 .fh-filter input{padding:0;min-width:0;width:100%}
 .fh-filter label:focus-within,.fh-author:focus-visible,.fh-compare select:focus-visible{outline:1px solid var(--accent)}
 .fh-total{font-size:12px;color:#a7adb8;padding:10px 15px;border-bottom:1px solid var(--border)}
+.fh-loading{display:flex;align-items:center;justify-content:space-between;gap:6px;background:#292c36;color:#b9c6e2;padding:5px 12px;font-size:12px}
+.fh-loading button{color:#b5d2ff;border:1px solid #4a546c;padding:3px 8px}
 .fh-scroll{overflow:auto;min-height:0;flex:1}
 .fh-tip,.fh-no-match:after{display:block;padding:11px 15px;font-size:12px;color:#aab2c1}
 .fh-tip{border-top:1px solid var(--border)}
@@ -66,7 +68,8 @@
  #file-history[open]{grid-template-columns:minmax(0,1fr);grid-template-rows:40px minmax(140px,30vh) minmax(0,1fr)}
  .fh-side{display:grid;grid-template-columns:minmax(125px,36%) minmax(0,1fr);grid-template-rows:auto auto 1fr;border-bottom:1px solid var(--border)}
  .fh-scroll{grid-column:2;grid-row:1/-1}
- .fh-filter,.fh-tabs,.fh-total{grid-column:1}
+ .fh-filter,.fh-tabs,.fh-total,.fh-loading{grid-column:1}
+ .fh-loading{padding:4px 6px;flex-wrap:wrap;align-self:start}
  .fh-filter{padding:6px}
  .fh-total{padding:5px 8px;border:0}
  .fh-tabs{margin:5px;display:block}

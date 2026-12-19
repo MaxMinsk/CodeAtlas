@@ -192,15 +192,22 @@ sealed class ReviewHub
         }
         var comparisons=new ReviewAnalysis(options);
         var timeline=new FileTimeline(git,options,comparisons);
-        app.MapGet("/api/file-history",(string sha,string path,int? offset,bool? branch,string? previousPath,CancellationToken token)=>
-            Read(()=>{
+        app.MapGet("/api/file-history",(string sha,string path,int? offset,bool? branch,string? previousPath,bool? stream,CancellationToken token)=>{
+            if(stream==true&&branch!=true)
+            {
+                try {return Task.FromResult(timeline.StreamPage(Snapshot(sha),path,offset??0,token));}
+                catch(ReviewException e){return Task.FromResult<IResult>(Results.Json(new {error=e.Message},statusCode:e.Status));}
+                catch(ArgumentException){return Task.FromResult<IResult>(Results.BadRequest(new {error="Invalid file or offset."}));}
+            }
+            return Read(()=>{
                 Snapshot(sha);
                 var tip=branch==true ? revisions.MainSha : sha;
                 CommitReview.ValidatePath(path);
                 // Before merge the branch usually still has the old name.
                 if (branch==true && previousPath!=null && !FileHistory.HasBlob(git,tip,path)) path=previousPath;
                 return timeline.Page(sha,tip,null,path,offset??0,token);
-            },token));
+            },token);
+        });
         app.MapPost("/api/pull/history",(HttpRequest request,string sha,string repo,string source,int number,
             string head,string path,int? offset,string? accountId,CancellationToken token)=>Execute(async ()=>{
                 RequireSession(request);

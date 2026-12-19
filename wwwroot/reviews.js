@@ -268,13 +268,15 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   })
   window.addEventListener('pagehide',()=>{if(active())savePosition();revisions.release()})
   root.addEventListener('cancel',e=>{e.preventDefault();close()})
-  async function request(route,params={},body,signal){
+  async function request(route,params={},body,signal,stream){
     const s=getStatus()
     const url='/api/'+route+'?'+new URLSearchParams({sha:s.sha,...params})
     const response=await fetch(url,{cache:'no-store',signal,keepalive:route==='revision/release',...(body?{
       method:'POST',headers:{'Content-Type':'application/json','X-CodeAtlas-Session':s.stats.serverId},
       body:JSON.stringify(body)
     }:{})})
+    if(stream&&response.ok&&response.headers.get('Content-Type')?.includes('application/x-ndjson'))
+      return stream(response.body)
     const data=await response.json().catch(()=>null)
     signal?.throwIfAborted()
     if(!response.ok)throw Object.assign(Error(data?.error||'Unable to load review ('+response.status+')'),

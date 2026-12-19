@@ -98,6 +98,44 @@ try{
   assert.deepEqual(await codePosition(),code)
   console.log('PASS Code file history, arbitrary versions and return to editor')
 
+  // Deliver one real, comparable version and then stall the stream. Stop
+  // must keep the diff usable and resume at the correct offset, without
+  // re-selecting a different version or duplicating the first one.
+  await page.evaluate(()=>{
+    const original=window.fetch
+    window.fetch=async(url,init)=>{
+      if(!String(url).startsWith('/api/file-history?'))return original(url,init)
+      window.fetch=original
+      const data=await (await original(String(url).replace('stream=true','stream=false'),init)).json()
+      return new Response(new ReadableStream({start(controller){
+        const line=new TextEncoder().encode(JSON.stringify({item:data.items[0]})+'\n')
+        controller.enqueue(line.slice(0,9))
+        controller.enqueue(line.slice(9))
+        init.signal.addEventListener('abort',()=>controller.error(init.signal.reason),{once:true})
+      }}),{headers:{'Content-Type':'application/x-ndjson'}})
+    }
+  })
+  await page.locator('#fileHistory').click()
+  await checkDiff([armor],[events,guard])
+  const firstSha=await to.inputValue()
+  assert.equal(await versions.count(),1)
+  await dialog.locator('.fh-loading button').click()
+  await dialog.getByText('Retry earlier versions').click()
+  await versions.nth(3).waitFor()
+  assert.equal(await versions.count(),4)
+  assert.equal(await to.inputValue(),firstSha)
+  await closeHistory()
+  // A stalled request before the first version must also be recoverable.
+  await page.route('**/api/file-history?*',()=>{},{times:1})
+  await page.locator('#fileHistory').click()
+  await dialog.locator('.fh-loading button').click()
+  await dialog.locator('.fh-message button').click()
+  await versions.nth(3).waitFor()
+  await checkDiff([armor],[events,guard])
+  await closeHistory()
+  assert.deepEqual(await codePosition(),code)
+  console.log('PASS delayed first result, interrupted stream, retry and resume in Code')
+
   // PR #102 predates the armor change on develop. Only the branch scope includes it.
   await page.locator('#pulls').click()
   await page.locator('[data-row="1"]').click()

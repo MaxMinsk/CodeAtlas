@@ -121,22 +121,31 @@ var revisions = new ReviewIndex(git,options,main,address,builds,reviews.Origin,a
 var diagnostics=new DiagnosticReport(options,main,revisions,uptime,reviews);
 revisions.ObjectsChecked+=()=>diagnostics.Record(DiagnosticReport.EventKind.ReviewObjectsChecked);
 app.MapGet("/api/diagnostics.zip",()=>Results.File(diagnostics.Zip(),"application/zip","codeatlas-diagnostics.zip"));
+void WakeWatcher()
+{
+    lock (retryIndex)
+        if (retryIndex.CurrentCount==0) retryIndex.Release();
+}
+using var readers=new BranchReaders();
+var updates=new BranchUpdates(git,options,main,diagnostics,WakeWatcher,app.Lifetime.ApplicationStopping);
+updates.Map(app,serverId);
 app.MapPost("/api/index/retry",(HttpRequest request)=>
 {
     if (!LocalSession.Valid(request,serverId)) return Results.StatusCode(403);
     // Wake the existing watcher. Repeated clicks must not start parallel builds.
-    lock (retryIndex)
-        if (main.Failure!=null && retryIndex.CurrentCount==0) retryIndex.Release();
+    if (main.Failure!=null) WakeWatcher();
     return Results.NoContent();
 });
-IndexSession? ForSha(string sha) => main.Sha==sha ? main : revisions.Get(sha);
-app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? preview, string? revision) =>
+IndexSession? ForSha(string sha) => main.Sha==sha ? main : readers.Find(sha)??revisions.Get(sha);
+app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? preview, string? revision,bool? stay) =>
 {
-    var snapshot=string.IsNullOrEmpty(revision) ? main : ForSha(revision);
+    var snapshot=!string.IsNullOrEmpty(revision)
+        ? revision==main.Sha&&stay==true ? readers.Read(main,revision) : ForSha(revision)
+        : stay==true?readers.Read(main,sha):main;
     if (snapshot==null) return Results.StatusCode(410);
     diagnostics.Observe();
     return snapshot.Status(sha,details,path,preview,serverId,(int)uptime.Elapsed.TotalSeconds,revisions.Monitor,
-        options.Demo ? null : reviews.Origin);
+        options.Demo ? null : reviews.Origin,main);
 });
 
 using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit=80_000 });
@@ -279,34 +288,28 @@ async Task Watch(CancellationToken token)
         {
             if (Environment.TickCount64>=nextFetch)
             {
-                try
-                {
-                    await git.FetchOrigin(token);
-                    main.ReportFetch(null);
-                    diagnostics.Record(DiagnosticReport.EventKind.FetchReady);
-                }
-                catch (Exception ex) when (!token.IsCancellationRequested && ex is not OutOfMemoryException)
-                {
-                    const string failure="Automatic fetch of origin did not complete.";
-                    main.ReportFetch(failure);
-                    diagnostics.Record(DiagnosticReport.EventKind.FetchFailed,ex);
-                    app.Logger.LogWarning("{FetchFailure}",failure);
-                }
+                await updates.Fetch(false,token);
                 nextFetch=Environment.TickCount64+interval;
             }
-            string next = git.Resolve(options.Ref!);
+            var selected=updates.Selection();
+            string next = git.Resolve(selected.Ref);
             if (main.Current?.Sha != next)
             {
                 await builds.WaitAsync(token);
                 try
                 {
                     diagnostics.Record(DiagnosticReport.EventKind.IndexStarted);
-                    main.Publish(next);
+                    if (selected!=updates.Selection()) continue;
+                    main.Publish(next,branchName:selected.Branch);
                     diagnostics.Record(DiagnosticReport.EventKind.IndexReady);
                 }
                 finally { builds.Release(); }
             }
-            else if (main.Failure!=null) main.Fail(null);
+            else
+            {
+                main.Rename(selected.Branch);
+                if (main.Failure!=null) main.Fail(null);
+            }
         }
         catch (Exception) when (token.IsCancellationRequested) { return; }
         catch (Exception ex)
@@ -315,7 +318,6 @@ async Task Watch(CancellationToken token)
             diagnostics.Record(DiagnosticReport.EventKind.IndexFailed,ex);
             app.Logger.LogError(ex,"Indexing failed");
         }
-        if (options.Watch==0 && interval==0 && main.Failure==null) break;
         long watch=options.Watch==0?long.MaxValue:options.Watch*1000L;
         long delay=Math.Max(1,Math.Min(watch,nextFetch-Environment.TickCount64));
         await retryIndex.WaitAsync(options.Watch==0 && interval==0 ? Timeout.Infinite : (int)delay,token);

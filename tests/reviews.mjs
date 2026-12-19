@@ -114,7 +114,7 @@ var lastCommit = new { sha=onDemandSha, author=user, parents=new[]{new { sha=fir
     commit=new { message="On-demand PR", author=new { name="Fixture",date=updated_at } } };
 var pull = new { number = 7, title = "Update Game", state = "open", draft = true, user, updated_at, html_url = url,
     requested_reviewers=new[]{new {login="OctoCat"}},
-    body = "Review Game", changed_files = 2, head = new { sha, @ref = "feature" }, @base = new { sha=new string(newBase?'d':'c',40), @ref = "develop" } };
+    body = "Review Game", changed_files = 2, review_comments = 4, head = new { sha, @ref = "feature" }, @base = new { sha=new string(newBase?'d':'c',40), @ref = "develop" } };
 var comment = new { id = 11, user, body = "Fixture comment", path = "Game.cs", line = 1, side = "RIGHT",
     created_at = updated_at, html_url = url + "#discussion-diff-11" };
 
@@ -201,6 +201,7 @@ else if (method == "GET" && endpoint == repo + "/pulls/7/files?per_page=100&page
 }
 else if (method == "GET" && endpoint == repo + "/pulls/7/files?per_page=100&page=2")
 {
+    for(int i=0;i<150 && File.Exists(update+".hold");i++) System.Threading.Thread.Sleep(25);
     result = new[] { new { filename = "Other.cs", status = "added", additions = 1, deletions = 0,
         patch = "@@ -0,0 +1 @@\n+\uFEFFpublic class Other { }" } };
 }
@@ -414,7 +415,25 @@ try{
     writeFileSync(env.REVIEW_FIXTURE_UPDATE+'.switch','')
     assert.match((await request('pulls',mine,409)).error,/user changed/)
     rmSync(env.REVIEW_FIXTURE_UPDATE+'.switch')
-    const pull=await request('pull',{number:7,source:'github'})
+    const progressId='df35377e-eec5-46d6-84d8-3a8561462fc8'
+    const progress=async()=> (await request('pull/progress',{progressId})).progress
+    writeFileSync(env.REVIEW_FIXTURE_UPDATE+'.hold','')
+    const pendingPull=request('pull',{number:7,source:'github',progressId})
+    let partial
+    try{
+      for(let i=0;i<140;i++){
+        partial=await progress()
+        if(partial?.files===1 && partial.comments>0)break
+        await pause(40)
+      }
+    }finally{rmSync(env.REVIEW_FIXTURE_UPDATE+'.hold')}
+    const pull=await pendingPull
+    assert.equal(partial.stage,'pages')
+    assert.equal(partial.files,1)
+    assert.equal(partial.totalFiles,2)
+    assert.equal(partial.totalComments,4)
+    assert(partial.comments>0)
+    assert.equal(await progress(),null)
     assert.equal(requested.accountId,pull.accountId)
     assert.equal(pull.headSha,head)
     assert.equal(pull.pull.avatarId,583231)
@@ -450,6 +469,11 @@ try{
     assert(pull.diffKey)
     const pages=()=>readCalls().split('\n').filter(l=>l.includes('pulls/7/files?')).length
     const oldPages=pages()
+    const preview=knownDiff=>request('pull/preview',{number:7,knownDiff})
+    const beforePreview=readCalls()
+    assert.deepEqual((await preview(pull.diffKey)).preview,pull)
+    assert.equal((await preview('other-account')).preview,null)
+    assert.equal(readCalls(),beforePreview,'Returning to a cached review should not contact GitHub')
     const compareParams={source:'github',number:7,head,path:'Game.cs',accountId:pull.accountId}
     const beforeCompare=readCalls()
     const compared=await request('review/compare',compareParams)
@@ -485,6 +509,8 @@ try{
     writeFileSync(env.REVIEW_FIXTURE_UPDATE+'.base','')
     const rebased=await reopen(pull.diffKey)
     assert.equal(rebased.filesReused,false)
+    assert.equal((await preview(pull.diffKey)).preview,null)
+    assert.deepEqual((await preview(rebased.diffKey)).preview,rebased)
     assert.equal((await request('review/compare',compareParams)).oldLength,2)
     rmSync(env.REVIEW_FIXTURE_UPDATE+'.base')
     await reopen(rebased.diffKey)

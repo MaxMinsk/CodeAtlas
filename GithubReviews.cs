@@ -143,7 +143,8 @@ internal sealed partial class GithubReviews
             .Where(h=>h.Number>0 && IsSha(h.Sha)).ToArray();
     }
 
-    public async Task<PullDetails> Details(int number, CancellationToken token,string? knownDiff=null)
+    public async Task<PullDetails> Details(int number, CancellationToken token,string? knownDiff=null,
+        PullReadProgress? progress=null)
     {
         string endpoint = PullPath(number);
         var pull = (await Request(endpoint, token)).Body;
@@ -153,10 +154,19 @@ internal sealed partial class GithubReviews
         string basis = Text(Child(pull, "base"), "sha");
         string? key=IsSha(head)&&IsSha(basis)?$"{AccountId}.{number}.{basis}.{head}":null;
         bool reuse=key!=null && key==knownDiff;
+        if (progress!=null)
+        {
+            progress.TotalFiles=Number(pull,"changed_files");
+            progress.TotalComments=Number(pull,"review_comments");
+            progress.Stage="pages";
+        }
         var filesTask = reuse ? Task.FromResult((Items:Array.Empty<ReviewFile>(),Truncated:false))
-            : ReadPages(endpoint + "/files", FilePageLimit, ParseFile, token);
-        var commentsTask = ReadPages(endpoint + "/comments", CommentPageLimit, ParseComment, token);
+            : ReadPages(endpoint + "/files", FilePageLimit, ParseFile, token,
+                progress==null?null:n=>progress.Files=n);
+        var commentsTask = ReadPages(endpoint + "/comments", CommentPageLimit, ParseComment, token,
+            progress==null?null:n=>progress.Comments=n);
         await Task.WhenAll(filesTask, commentsTask);
+        if (progress!=null) progress.Stage="verify";
         var files = await filesTask;
         var comments = await commentsTask;
         var latest=(await Request(endpoint,token)).Body;
@@ -177,11 +187,18 @@ internal sealed partial class GithubReviews
         }
         bool incomplete=files.Truncated || (!reuse && Number(pull,"changed_files")>files.Items.Length)
             || files.Items.Any(file=>file.Truncated);
-        if (!reuse) RememberSourceFiles(number,head,null,null,files.Items);
-        return new PullDetails(item, Text(pull, "body"), Text(Child(pull, "base"), "ref"),
+        var details = new PullDetails(item, Text(pull, "body"), Text(Child(pull, "base"), "ref"),
             Text(Child(pull, "head"), "ref"), head, files.Items, comments.Items,
             incomplete || comments.Truncated, author!=null,AccountId,author,author==null?null:reviewer?.AvatarId,
             readOnlyReason,incomplete?null:key,reuse);
+        if (!reuse) RememberSourceFiles(number,head,null,null,files.Items,details);
+        else if (details.DiffKey is { } diff && ReviewPreview(number,diff) is { } previous)
+        {
+            // Refresh the discussion too, keeping the same verified file array.
+            var refreshed=details with { Files=previous.Files, FilesReused=false };
+            RememberSourceFiles(number,head,null,null,previous.Files,refreshed);
+        }
+        return details;
     }
 
     public async Task<ReviewComment> Comment(int number, string head, string path, int line, string side, string body,
@@ -250,13 +267,14 @@ internal sealed partial class GithubReviews
         FormattableString.Invariant($"{endpoint}?per_page={DetailPageSize}&page={page}");
 
     private async Task<(T[] Items, bool Truncated)> ReadPages<T>(string endpoint, int limit,
-        Func<JsonElement, T> parse, CancellationToken token)
+        Func<JsonElement, T> parse, CancellationToken token,Action<int>? report=null)
     {
         var items = new List<T>();
         for (int page = 1; page <= limit; page++)
         {
             var result = await Request(PagePath(endpoint, page), token);
             items.AddRange(result.Body.EnumerateArray().Select(parse));
+            report?.Invoke(items.Count);
             if (!result.More) return (items.ToArray(), false);
         }
         return (items.ToArray(), true);

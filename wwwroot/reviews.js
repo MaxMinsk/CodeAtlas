@@ -2,6 +2,8 @@ import {renderDiff,hasReviewLine,blameAddition} from './diff.js'
 import {openFileHistory} from './file-history.js'
 import {reviewStream} from './review-stream.js'
 import {reviewFocus} from './review-focus.js'
+import {readingChanges} from './review-loading.js'
+import {workspaceNav} from './workspace-nav.js'
 import {shortcut} from './editor-keys.js'
 import {githubDiffLinks} from './line-menu.js'
 import {renderCommentBody,commentPreview} from './comment-markdown.js'
@@ -92,8 +94,9 @@ export function githubDrafts(scope, storage=()=>sessionStorage){
   }
 }
 
-export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,snippet,chooseReviewAccount}){
+export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,snippet,chooseReviewAccount,branches}){
   const root=document.getElementById('reviews')
+  const nav=workspaceNav(icon)
   const find=selector=>root.querySelector(selector)
   const many=selector=>Array.from(root.querySelectorAll(selector))
   const control=(name,label,glyph='')=>'<button type="button" data-rv="'+name+'">'+(glyph?icon(glyph):'')+label+'</button>'
@@ -254,6 +257,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     }
     generation++;listRead?.abort();leaveDetail()
     clearInterval(refreshTimer);clearTimeout(timer)
+    nav.show()
     root.close()
     root.replaceChildren()
     history.replaceState(null,'',location.pathname+location.search+lastHash)
@@ -277,10 +281,14 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       {status:response.status,retryable:data?.retryable===true})
     return data
   }
+  function editorParams(hash){
+    const params=new URLSearchParams(hash.slice(1))
+    for(const key of ['pr','repo','source','prCommit','commit','diff','diffLine','diffSide','diffHead'])params.delete(key)
+    return params
+  }
   function setLink(){
     if(!selected)return
-    const params=new URLSearchParams(lastHash.slice(1))
-    for(const key of ['pr','repo','source','prCommit','commit','diff','diffLine','diffSide','diffHead'])params.delete(key)
+    const params=editorParams(lastHash)
     if(view==='pulls'){
       params.set('pr',selected.number)
       params.set('repo',selected.repo)
@@ -381,10 +389,12 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(seq!==fileId||obsolete||details!==data||blockedAccount===data||stale===data||!proceed())return
       const url=new URL('/',location.origin)
       url.searchParams.set('revision',id)
+      if(data.pull&&data.headSha===id&&data.head)url.searchParams.set('prHead',data.head)
       savePosition()
       url.searchParams.set('back',location.hash.slice(1))
       if(path)url.hash=new URLSearchParams({file:path,line:hit?.line||line||1,col:hit?.column||1,
         ...(hit?.endLine?{endLine:hit.endLine,source:1}:{})})
+      cache.remember(selected,data,new URLSearchParams(location.hash.slice(1)).toString())
       location.assign(url)
     }catch(error){
       if(seq===fileId)notice.textContent=error.message
@@ -392,9 +402,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   function shell(){
     root.classList.remove('rv-chosen')
-    root.innerHTML='<div class="rv-top">'+control('close','<span>Code</span>','arrow-left')+
-      (window.__TAURI__?.core?.invoke?'<button class="projectPicker" aria-haspopup="dialog" title="Switch project"><strong class="clip">'+esc(getStatus().stats.name)+'</strong>'+icon('chevron-down','small')+'</button>':'<strong class="rv-brand">'+esc(getStatus().stats.name)+'</strong>')+'<i></i>'+
-      '<div class="rv-tabs">'+control('pulls','Pull requests')+control('commits','Commits')+'</div>'+
+    root.innerHTML='<div class="rv-top">'+
       '<div class="spacer"></div><span class="rv-live"></span>'+
       '<button type="button" popovertarget="rv-shortcuts" title="Review shortcuts" aria-label="Review shortcuts">'+icon('keyboard')+'</button>'+
       '<div id="rv-shortcuts" popover><strong>Review shortcuts</strong>'+
@@ -409,7 +417,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       '<div class="rv-side">'+(view==='pulls'?'<button type="button" data-rv="queue" class="rv-queue-toggle" aria-expanded="true" aria-controls="review-queue">'+icon('panel-left')+'<span>Pull requests</span>'+icon('chevron-right','small')+'</button>':'')+
       '<div class="rv-filters"></div><div class="rv-list" id="review-queue" aria-label="Review queue"></div>'+
       '<div class="rv-footer"></div></div><div class="rv-work"></div></div>'
-    find('[data-rv="'+view+'"]').classList.add('rv-active')
+    nav.show(find('.rv-top'),view)
     if(obsolete)outdated()
   }
   function filters(){
@@ -498,7 +506,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     find('.rv-work').innerHTML=note(message)
     root.classList.remove('rv-chosen')
   }
-  async function load({append=false,refresh=false,initial,quiet=false}={}){
+  async function load({append=false,refresh=false,initial,quiet=false,restoring=false}={}){
     const serial=++generation
     listRead?.abort()
     listRead=new AbortController()
@@ -565,7 +573,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         const known=new Set(rows.map(rowKey))
         rows.push(...pageRows.filter(r=>!known.has(rowKey(r))).sort((a,b)=>b.date.localeCompare(a.date)))
         // A merged PR opened from Blame can be much older than page one.
-        if(quiet&&selected?.fromBlame&&!rows.some(selectedRow))rows.unshift(selected)
+        if(quiet&&(selected?.fromBlame||restoring&&selected?.number)&&!rows.some(selectedRow))rows.unshift(selected)
         if(source==='git')warnings.unshift('Git refs · Read-only. Authors and titles come from commits. '+githubSetup)
         if(source==='demo')warnings.unshift('Demo reviews from local Starfall commits. No GitHub connection.')
       }
@@ -578,7 +586,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       footer.dataset.next=String(page+1)
       footer.innerHTML='<strong>'+rows.length+(total>rows.length?' of '+total:'')+(view==='pulls'?' pull request':' commit')+(Math.max(total,rows.length)===1?'':'s')+'</strong>'+
         [...new Set(warnings)].map(w=>'<div>'+esc(w)+'</div>').join('')
-      find('.rv-live').textContent=view==='pulls'?'Checked '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):getStatus().sha.slice(0,8)
+      if(!restoring)find('.rv-live').textContent=view==='pulls'?'Checked '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):getStatus().sha.slice(0,8)
       if(quiet||append)return
       let choice
       if(initial?.id)choice=rows.find(c=>c.sha?.startsWith(initial.id)||initial.id.startsWith(c.sha))||{sha:initial.id}
@@ -618,20 +626,24 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const work=find('.rv-work')
     if(!obsolete)find('.rv-notice').hidden=true
     const cached=loaded||commit?null:cache.get(row)
-    if(!cached)work.innerHTML=loading('Reading changes…')+control('back','Back to list')
+    const reading=!cached&&!loaded?readingChanges(work,{row,commit,icon,request,signal:detailRead.signal}):null
     listHighlight()
     try{
-      const pull=()=>request('pull',{repo:row.repo,number:row.number,source:row.source},null,detailRead.signal)
+      const pull=()=>request('pull',{repo:row.repo,number:row.number,source:row.source,
+        ...(reading?.progressId?{progressId:reading.progressId}:{})},null,detailRead.signal)
       let data
-      if(commit){
-        const head=knownHead||(await pull()).headSha
-        if(id!==detailId)return
-        data=await request('pull/commit',{...pullParams(row,head),id:commit},null,detailRead.signal)
-        if(data.sha!==commit)throw Error('The commit changed. Reload this pull request.')
-        data.pullHead=head
-      }else data=loaded||cached?.data||(row.number?await pull():await request('commit',{id:row.sha},null,detailRead.signal))
+      try{
+        if(commit){
+          const head=knownHead||(await pull()).headSha
+          if(id!==detailId)return
+          data=await request('pull/commit',{...pullParams(row,head),id:commit},null,detailRead.signal)
+          if(data.sha!==commit)throw Error('The commit changed. Reload this pull request.')
+          data.pullHead=head
+        }else data=loaded||cached?.data||(row.number?await pull():await request('commit',{id:row.sha},null,detailRead.signal))
+      }finally{reading?.stop()}
       if(id!==detailId)return
       details=data
+      if(cached)checking=data
       if(row.source==='demo'&&!commit)data.comments=demoNotes()
       draftScope=data.pull?{repo:row.repo,number:row.number,head:data.headSha,
         accountId:row.source==='demo'?'demo':draftAccount(data,getStatus().stats.serverId)}:null
@@ -737,10 +749,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         find('.rv-diff').innerHTML=note(data.truncated?description||'Files unavailable.':'No files changed.')
         setLink()
       }
-      if(id===detailId&&cached){
-        checking=data
-        void refreshPull(true,true)
-      }
+      if(id===detailId&&cached)void refreshPull(true,true)
     }catch(error){if(id===detailId)work.innerHTML=note(error.message)+(commit?control('all-changes','All changes'):'')+
       control('back','Back to list')+control('retry','Retry')}
   }
@@ -1448,7 +1457,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       resume=returnToRow=null
     }
     if(!active()){
-      lastHash=location.hash
+      const editor=editorParams(location.hash)
+      lastHash=editor.size?'#'+editor:''
       root.showModal()
       refreshTimer=setInterval(()=>{
         if(view==='pulls'&&!loadingList&&rows.length<=30&&!obsolete&&!document.hidden&&!root.querySelector('input:focus'))
@@ -1468,6 +1478,20 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(!config.repositories.includes(repo))repo=config.repositories.length===1?config.repositories[0]:''
       if(initial.repo&&config.repositories.includes(initial.repo))repo=initial.repo
       filters()
+      if(initial.returnRoute&&initial.repo===config.origin){
+        const row=await cache.recover(initial,initial.returnRoute,request)
+        if(serial!==generation)return
+        if(row){
+          // Paint the selected file without waiting for the GitHub queue.
+          // choose() will recheck permissions, both SHAs and comments.
+          rows=[row]
+          list()
+          compactQueue(true)
+          await choose(row,initial.anchor)
+          if(serial===generation)void load({quiet:true,restoring:true})
+          return
+        }
+      }
       await load({initial})
     }catch(error){if(serial===generation)find('.rv-work').innerHTML=note(error.message)}
   }
@@ -1561,7 +1585,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const line=Number(hash.get('diffLine')),side=hash.get('diffSide')
     const anchor=Number.isSafeInteger(line)&&line>0&&['LEFT','RIGHT'].includes(side)?{line,side,head:hash.get('diffHead')}:null
     if(Number.isInteger(pr)&&pr>0)await open('pulls',{number:pr,repo:hash.get('repo'),source:hash.get('source'),preferred,anchor,
-      prCommit:hash.get('prCommit')||undefined})
+      prCommit:hash.get('prCommit')||undefined,returnRoute:hash.toString()})
     else if(hash.get('commit'))await open('commits',{id:hash.get('commit'),preferred,anchor})
   }
   root.addEventListener('click',async event=>{
@@ -1657,7 +1681,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         setFilters(find('#rv-findfile')?.value||'',!hideViewed)
         return renderFiles()
       case 'back':return root.classList.remove('rv-chosen')
-      case 'pulls':case 'commits':return open(action)
+      case 'branches':return branches?.()
+      case 'pulls':case 'commits':if(view!==action)return open(action);return
       case 'file-history':return open('commits',{path:currentPath(),preferred:currentPath()})
       case 'all-history':return open('commits')
       case 'reset':
@@ -1754,5 +1779,5 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     else if(stats.ready&&stats.target===details?.headSha)live.textContent=short(stats.target)+' indexed'
     else live.textContent=''
   }
-  return {open,active,outdated,fromLink,monitor,history:showFileHistory}
+  return {open,close,active,outdated,fromLink,monitor,history:showFileHistory,snapshot:nav.snapshot,update:nav.update,setEditorHash(hash){lastHash=hash}}
 }

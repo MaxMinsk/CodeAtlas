@@ -351,6 +351,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   const hasLines = rows.some(row => row.left > 0 || row.right > 0)
   const firstNewLine = rows.find(row => row.kind === 'add')?.right ?? rows.find(row => row.right > 0)?.right
   const isDeleted = ['delete', 'deleted', 'remove', 'removed', 'd'].includes(String(file?.status).toLowerCase())
+  const singleVersion = isDeleted || file?.status === 'added'
   const open = typeof onOpen === 'function' && file && !isDeleted ? button('Open in code', 'rd-open') : null
   const commentable = canComment && typeof onComment === 'function' && !commentHint
   const addHeaderComment = commentable && hasLines ? button('Comment', 'rd-view rd-comment-action') : null
@@ -358,7 +359,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   const wrap = button('Wrap', 'rd-view')
   const split = button('Split', 'rd-view rd-split-button')
   wrap.title = 'Wrap long lines'
-  split.title = 'Compare versions side by side · insertions and deletions use the full width'
+  split.title = 'Compare versions side by side · previous on the left, current on the right'
   if(onSplit)split.title+=' · A panel may temporarily collapse to make room'
   wrap.setAttribute('aria-pressed', 'false')
   split.setAttribute('aria-pressed', 'false')
@@ -1004,22 +1005,17 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const fragment = document.createDocumentFragment()
     let section = fragment
     if (summary) fragment.append(summary)
-    if (isSplit && !isDeleted && file?.status!=='added') {
+    if (isSplit && hasLines) {
       const labels = element('div', 'rd-pair rd-column-labels')
-      labels.append(element('span', '', 'Previous'), element('span', '', 'Current'))
+      if (singleVersion) labels.append(element('span', isDeleted ? 'rd-previous' : 'rd-current',
+        isDeleted ? 'Removed · Previous' : 'Added · Current'))
+      else labels.append(element('span', 'rd-previous', 'Previous'), element('span', 'rd-current', 'Current'))
       fragment.append(labels)
     }
 
-    let run
     function pair(left, right) {
       const node = element('div', 'rd-pair')
-      if (!left || !right) {
-        const kind=left ? 'rd-only-remove' : 'rd-only-add'
-        node.classList.add('rd-only',kind)
-        // A single extra line already has its +/− gutter. Label longer runs once.
-        if (run?.classList.contains(kind)) run.dataset.label=left?'Removed · Previous':'Added · Current'
-        else run=node
-      } else run=null
+      if (!singleVersion && (!left || !right)) node.classList.add(left ? 'rd-only-remove' : 'rd-only-add')
       if (left) {
         const oldSlot = element('div', 'rd-slot rd-left')
         if (left.kind === 'context' && !left.oldNode) left.oldNode = buildRow(left, true)
@@ -1056,7 +1052,6 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
           else if (change.kind === 'add') added.push(change)
           else metadata.push(change.node)
         }
-        run=null
         for (const [left, right] of splitPairs(removed, added)) pair(left, right)
         section.append(...metadata)
         index = end - 1
@@ -1081,6 +1076,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   function applyLayout() {
     setWrap(isSplit ? layout.splitWrap : layout.wrap)
     panel.classList.toggle('rd-split', isSplit)
+    lines.classList.toggle('rd-single-version', isSplit && singleVersion)
     split.setAttribute('aria-pressed', String(isSplit))
     scroller.setAttribute('aria-label', isSplit ? 'Side-by-side diff' : 'Unified diff')
     renderLayout()

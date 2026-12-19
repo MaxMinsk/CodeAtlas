@@ -36,6 +36,10 @@ const routeParams=new URLSearchParams(location.search)
 const revision=routeParams.get('revision')
 const revisionBranch=revision?routeParams.get('branch'):null
 const returnHash=new URLSearchParams((routeParams.get('back')||'').replace(/^#/,'')).toString()
+const returnRoute=new URLSearchParams(returnHash)
+const reviewNumber=Number(returnRoute.get('pr'))
+const reviewLabel=revision&&!revisionBranch&&Number.isSafeInteger(reviewNumber)&&reviewNumber>0?
+  'PR #'+reviewNumber+(routeParams.get('prHead')?' · '+routeParams.get('prHead'):' · '+revision.slice(0,8)):null
 let reopenBranches=!revision&&routeParams.get('branches')==='1'
 if(reopenBranches){
   const url=new URL(location.href)
@@ -147,7 +151,7 @@ const fileFind=createFileFind({code,getFile:()=>file,cursor:()=>({line,col}),sho
     }else highlight()
   }
 })
-const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet,chooseReviewAccount})
+const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet,chooseReviewAccount,branches})
 const keys = {'Pull requests':'Alt 9','Next / previous file in review':'J / K','Mark file viewed locally in PR':'V','Git history':'Alt 8','Search Everywhere':'Ctrl / ⌘ K','Find in File':'Ctrl / ⌘ F','Find in Files':'Ctrl / ⌘ Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
 const setProjectName=projectMenu({icon,esc})
@@ -446,7 +450,9 @@ function updateLocation(){
     params.set('col',col)
     if(isMarkdown(file.path))params.set('source','1')
   }
-  history.replaceState(null,'','#'+params)
+  // The review may have opened before the underlying document arrived.
+  if(reviews.active())reviews.setEditorHash('#'+params)
+  else history.replaceState(null,'','#'+params)
 }
 function expandPath(){
   closed.delete('/')
@@ -600,33 +606,189 @@ function modal(title,body){
   dialog.innerHTML='<div class="bar"><strong>'+title+'</strong>'+spacer+btn('dismiss','Close','x')+'</div>'+body
   if(!dialog.open)dialog.showModal()
 }
+let initialMain,branchPanel,lastFetch
+function rememberFetch(s,at=s.lastFetchSuccess){
+  if(at&&at===lastFetch)return
+  const key='atlas.lastFetch.'+s.repositoryKey
+  try{
+    if(!lastFetch&&s.repositoryKey)lastFetch=localStorage.getItem(key)
+    if(at&&s.repositoryKey)localStorage.setItem(key,at)
+  }catch{/* Private browsing can disable settings storage. */}
+  if(at)lastFetch=at
+}
+function openUpdatedIndex(){
+  if(reviews.active()){
+    reviews.close()
+    if(reviews.active())return // An unsaved comment needs a decision first.
+  }
+  history.replaceState(null,'','/'+location.hash)
+  location.reload()
+}
+function branchUpdates(s){
+  if(!s.mainSha)return
+  if(s.lastFetchSuccess||lastFetch===undefined)rememberFetch(s)
+  const key=s.mainBranch+'@'+s.mainSha
+  initialMain??=key
+  const changed=revision?key!==initialMain:s.mainSha!==status.sha
+  const ready=s.mainReady&&changed&&s.defaultBranch===s.mainBranch
+  reviews.update(ready?'Index ready · '+s.mainBranch+' · '+s.mainSha.slice(0,8):'',openUpdatedIndex)
+  branchPanel?.(s)
+}
 function branches(){
   const snapshot=status
   const favoriteKey='atlas.branchFavorites.'+(snapshot.stats.repositoryKey||snapshot.stats.name)
   const entryKey=entry=>(entry.remote?'remote:':'local:')+entry.name
-  const current=entry=>entry.sha===snapshot.sha && entry.name===(revisionBranch||snapshot.stats.branch)
+  let viewing=revisionBranch||reviewLabel||snapshot.stats.branch
+  let primary=snapshot.stats.defaultBranch||snapshot.stats.mainBranch||snapshot.stats.branch
+  let mainSha=snapshot.stats.mainSha||snapshot.sha
+  const primaryRef=entry=>entry.name===primary||(primary==='HEAD'&&entry.checkedOut)
+  const current=entry=>entry.sha===snapshot.sha && (revision?entry.name===revisionBranch:
+    entry.name===viewing||viewing==='HEAD'&&entry.checkedOut)
   let favorites=new Set()
   try{
     const saved=JSON.parse(localStorage.getItem(favoriteKey)||'[]')
     if(Array.isArray(saved))favorites=new Set(saved)
   }catch{}
   modal('Branches',`<div class="branches">
+    <div class="branchContext">
+      <span>Viewing in Code</span><strong class="clip" title="${esc(viewing)}">${esc(viewing)}</strong><code>${snapshot.sha.slice(0,8)}</code>
+      <span>CodeAtlas default</span><strong class="clip" data-default></strong><code data-default-sha></code>
+      <span>Git checkout</span><strong class="clip" data-checkout>Checking…</strong><code data-checkout-id></code>
+    </div>
     <div class="branchFilters">
       <label>${icon('search')}<input type="search" aria-label="Filter branches" aria-keyshortcuts="ArrowDown ArrowUp Enter" placeholder="Search branches" autocomplete="off"></label>
       <select aria-label="Branch type"><option value="">All branches</option><option value="local">Local</option><option value="remote">Remote-tracking</option></select>
-      <button type="button" class="branchRefresh" aria-label="Refresh local Git refs" title="Refresh local Git refs">${icon('refresh-cw')}</button>
+      <button type="button" class="branchRefresh" aria-label="Reload local refs" title="Reload local refs without fetching from origin">${icon('refresh-cw')}</button>
     </div>
-    <div class="branchFootnote"><span title="Use git fetch to update remote-tracking branches.">Local Git refs · update with <code>git fetch</code></span><kbd>↑ ↓ · Enter</kbd></div>
+    <div class="branchFootnote"><span>Preview keeps your Git checkout and CodeAtlas default unchanged.</span><kbd>↑ ↓ · Enter</kbd></div>
     <p class="branchNotice" role="status" hidden></p>
+    <div class="branchConfirm" role="group" aria-label="Change default branch" hidden>
+      <strong></strong><p></p>
+      <div><button type="button" data-cancel>Cancel</button><button type="button" data-apply>Make default</button></div>
+    </div>
     <span class="visuallyHidden branchSelection" aria-live="polite"></span>
     <ul class="branchRows" aria-label="Branches"></ul>
+    <div class="branchFetch"><span></span><button type="button">${icon('refresh-cw')}Fetch origin</button></div>
   </div>`)
   const root=dialog.querySelector('.branches'), input=root.querySelector('input'), filter=root.querySelector('select')
   const rows=root.querySelector('.branchRows'), notice=root.querySelector('.branchNotice'), refresh=root.querySelector('.branchRefresh')
   const selection=root.querySelector('.branchSelection')
+  const fetchOrigin=root.querySelector('.branchFetch button'),fetchTime=root.querySelector('.branchFetch span')
+  const confirm=root.querySelector('.branchConfirm'),apply=confirm.querySelector('[data-apply]')
+  const desktop=window.__TAURI__?.core?.invoke
+  const fetchAllowed=snapshot.stats.canFetch===true
+  fetchOrigin.hidden=!fetchAllowed
+  let fetching=false,changing=false,pending,waitingFor
   const active=()=>dialog.open && root.isConnected
   const pinned=entry=>favorites.has(entryKey(entry))
   let entries=[], visibleEntries=[], selectedIndex=0, opening=false
+  function showFetch(at,failed){
+    const time=Date.parse(at||lastFetch)
+    const label=Number.isFinite(time)?'Last successful fetch · '+new Date(time).toLocaleString():'No successful fetch recorded'
+    fetchTime.textContent=fetchAllowed?(failed?'Fetch failed · ':'')+label:'Local refs only · Fetch unavailable'
+  }
+  function panel(s){
+    if(!active())return
+    if(waitingFor&&s.defaultBranch===waitingFor)waitingFor=null
+    const name=waitingFor||s.defaultBranch||s.mainBranch||primary
+    const next=s.mainSha||snapshot.sha
+    const shown=revisionBranch||reviewLabel||s.branch
+    const changed=primary!==name||mainSha!==next||viewing!==shown
+    viewing=shown
+    const viewed=root.querySelector('.branchContext strong')
+    viewed.textContent=viewed.title=viewing
+    primary=name;mainSha=next
+    const label=root.querySelector('[data-default]')
+    label.textContent=label.title=primary
+    root.querySelector('[data-default-sha]').textContent=s.mainError?'Failed':
+      waitingFor||s.mainBusy||s.mainBranch!==primary?'Indexing…':mainSha.slice(0,8)
+    if(!fetching)showFetch(s.lastFetchSuccess,s.autoFetchError)
+    if(changed&&entries.length&&!changing)render(visibleEntries[selectedIndex])
+  }
+  branchPanel=panel
+  dialog.addEventListener('close',()=>{if(branchPanel===panel)branchPanel=null},{once:true})
+  panel(snapshot.stats)
+  async function change(route,params={}){
+    const response=await fetch('/api/branches/'+route+'?'+new URLSearchParams(params),{
+      method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-CodeAtlas-Session':snapshot.stats.serverId},
+      body:'{}'
+    })
+    const data=await response.json().catch(()=>null)
+    if(!response.ok||!data)throw Error(data?.error||'Could not update this project. Reopen Branches and try again.')
+    return data
+  }
+  function block(on){
+    rows.inert=root.querySelector('.branchFilters').inert=on
+    fetchOrigin.disabled=on
+  }
+  fetchOrigin.onclick=async()=>{
+    if(fetching||opening||pending||!fetchAllowed)return
+    fetching=true
+    block(true)
+    fetchTime.textContent='Fetching remote branches from origin…'
+    fetchOrigin.setAttribute('aria-busy','true')
+    try{
+      const result=await change('fetch')
+      rememberFetch(snapshot.stats,result.lastFetchSuccess)
+      if(!active())return
+      showFetch(result.lastFetchSuccess,false)
+      await load()
+    }catch(error){
+      if(active()){
+        showFetch(snapshot.stats.lastFetchSuccess,true)
+        announce(error.message)
+      }
+    }finally{
+      fetching=false
+      block(false)
+      fetchOrigin.removeAttribute('aria-busy')
+    }
+  }
+  function cancelDefault(){
+    confirm.hidden=true
+    block(false)
+    pending?.button.focus({preventScroll:true})
+    pending=null
+  }
+  function confirmDefault(entry,button){
+    if(changing||fetching||pending)return
+    pending={entry,button,expected:primary}
+    block(true)
+    announce('')
+    confirm.querySelector('strong').textContent='Change the CodeAtlas default from '+primary+' to '+entry.name+'?'
+    confirm.querySelector('p').textContent=(desktop?'Saved for this project on this computer. ':'Applies until the backend restarts. ')+
+      'The index will update in the background. Your checkout and open review will stay in place.'
+    confirm.hidden=false
+    confirm.querySelector('[data-cancel]').focus()
+  }
+  confirm.querySelector('[data-cancel]').onclick=cancelDefault
+  apply.onclick=async()=>{
+    if(!pending||changing)return
+    const {entry,expected}=pending
+    changing=true
+    confirm.querySelector('[data-cancel]').disabled=apply.disabled=true
+    try{
+      const {branch}=await change('default',{branch:entry.name,remote:entry.remote,id:entry.sha,expected})
+      waitingFor=branch
+      let persisted=false
+      if(desktop){
+        try{await desktop('save_default_branch',{branch});persisted=true}
+        catch{/* The running backend has already switched. Keep the scope explicit. */}
+      }
+      const message=desktop&&!persisted?'Could not save project settings. '+branch+' is the default only until restart.':
+        'Default changed to '+branch+(persisted?'.':' for this session.')
+      if(!active()){toast(message);return}
+      panel(snapshot.stats)
+      render(entry)
+      announce(message)
+    }catch(error){
+      if(active())announce(error.message)
+    }finally{
+      changing=false
+      confirm.querySelector('[data-cancel]').disabled=apply.disabled=false
+      cancelDefault()
+    }
+  }
   function announce(message){
     notice.textContent=message
     notice.hidden=!message
@@ -645,35 +807,50 @@ function branches(){
     const query=input.value.trim().toLowerCase()
     visibleEntries=entries.filter(entry=>(!filter.value || entry.remote===(filter.value==='remote'))
       && [entry.name,entry.message,entry.author,entry.sha].some(value=>value.toLowerCase().includes(query)))
-      .sort((a,b)=>Number(current(b))-Number(current(a)) || Number(pinned(b))-Number(pinned(a)))
+      .sort((a,b)=>Number(current(b))-Number(current(a)) || Number(pinned(b))-Number(pinned(a)) ||
+        Number(primaryRef(b))-Number(primaryRef(a)) || Number(b.checkedOut)-Number(a.checkedOut))
     rows.innerHTML=visibleEntries.map((entry,index)=>`<li data-branch-index="${index}"${current(entry)?' class="branchCurrent"':''}>
       <div class="branchDetails">
         <div class="branchName"><strong>${esc(entry.name)}</strong>
-          ${current(entry)?'<span class="branchState" aria-current="true">Current</span>':entry.sha===snapshot.sha?'<span class="branchState">Same tip</span>':''}
+          ${current(entry)?'<span class="branchState" aria-current="true">Viewing</span>':
+            primaryRef(entry)&&entry.sha!==mainSha?'<span class="branchTip">Tip differs from index</span>':
+            entry.sha===snapshot.sha?'<span class="branchState">Same tip</span>':''}
           <span class="${entry.remote?'branchRemote':''}">${entry.remote?'Remote-tracking':'Local'}</span></div>
         <div class="branchCommit" title="${esc(entry.message)}">${esc(entry.message)}</div>
         <div class="branchMeta"><code title="${esc(entry.sha)}">${esc(entry.sha.slice(0,8))}</code>${[entry.author,entry.date].filter(Boolean).map(value=>`<span>${esc(value)}</span>`).join('')}</div>
       </div>
       <div class="branchActions">
+        ${!snapshot.stats.demo&&!primaryRef(entry)?'<button type="button" data-branch-action="default" title="Make '+esc(entry.name)+' the CodeAtlas default">Make default</button>':''}
         <button type="button" data-branch-action="pin" aria-pressed="${pinned(entry)}" aria-label="Favorite ${esc(entry.name)}" title="${pinned(entry)?'Remove favorite':'Add favorite'}">${pinned(entry)?'★':'☆'}</button>
         <button type="button" data-branch-action="copy" aria-label="Copy commit SHA for ${esc(entry.name)}" title="Copy commit SHA">${icon('copy')}</button>
-        <button type="button" data-branch-action="open" aria-label="Open code at ${esc(entry.name)}">Open code</button>
+        <button type="button" data-branch-action="open" aria-label="Open code at ${esc(entry.name)}">${current(entry)?'View code':primaryRef(entry)&&entry.sha===mainSha?(revision?'Return':'Open update'):'Preview'}</button>
       </div>
     </li>`).join('')
     highlight(Math.max(0,visibleEntries.indexOf(keep)))
     announce(visibleEntries.length?'':entries.length?'No branches match your search.':'No branches found.')
   }
   async function load(){
+    cancelDefault()
     announce('Loading branches…')
     refresh.disabled=input.disabled=filter.disabled=true
+    fetchOrigin.disabled=true
     rows.replaceChildren()
+    const checkout=root.querySelector('[data-checkout]')
+    checkout.textContent=checkout.title='Checking…'
+    root.querySelector('[data-checkout-id]').textContent=''
     try{
       entries=await api('branches')
-      if(active())render()
+      if(!active())return
+      const head=entries.find(entry=>entry.checkedOut)
+      checkout.textContent=checkout.title=head?.name||'No checked-out branch'
+      root.querySelector('[data-checkout-id]').textContent=head?.sha.slice(0,8)||''
+      render()
     }catch(error){
+      checkout.textContent=checkout.title='Unavailable'
       if(active())announce(error.message || 'Could not load branches.')
     }finally{
       refresh.disabled=input.disabled=filter.disabled=false
+      fetchOrigin.disabled=false
     }
   }
   input.addEventListener('input',()=>render())
@@ -699,6 +876,7 @@ function branches(){
     if(!button || opening)return
     const entry=visibleEntries[Number(button.closest('li').dataset.branchIndex)]
     switch(button.dataset.branchAction){
+      case 'default':return confirmDefault(entry,button)
       case 'pin':{
         const key=entryKey(entry)
         if(!favorites.delete(key))favorites.add(key)
@@ -715,7 +893,16 @@ function branches(){
     }
   })
   async function open(entry){
-    if(entry.sha===snapshot.sha){dialog.close();return}
+    if(current(entry)){
+      dialog.close()
+      if(reviews.active())reviews.close()
+      return
+    }
+    if(primaryRef(entry)&&entry.sha===mainSha){
+      dialog.close()
+      openUpdatedIndex()
+      return
+    }
     opening=true
     const controls=root.querySelectorAll('input,select,button')
     controls.forEach(control=>{control.disabled=true})
@@ -1163,7 +1350,7 @@ function side(m){
   renderSide()
 }
 Object.assign(actions,{
-  reviews:()=>reviews.open('pulls'),
+  reviews:()=>reviewLabel?location.assign($('#reviewBack').href):reviews.open('pulls'),
   branches,
   commits:()=>reviews.open('commits'),
   fileHistory:()=>file?reviews.history(file.path):reviews.open('commits'),
@@ -1494,7 +1681,12 @@ function monitorView(m,review){
 function showStats(){
   const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped||s.cache.warning||s.autoFetchError
   setProjectName?.(s.name)
-  $('#branch').textContent=revisionBranch||s.branch
+  reviews.snapshot(s.name,revisionBranch||reviewLabel||s.branch,status.sha)
+  branchUpdates(s)
+  if(revisionBranch&&s.mainBranch&&!returnRoute.has('pr')&&!returnRoute.has('commit')){
+    $('#reviewBack').textContent='← '+s.mainBranch
+    $('#reviewBack').title='Return to '+s.mainBranch
+  }
   if(s.monitor){
     reviews.monitor(s.monitor)
     const count=s.monitor.open
@@ -1583,6 +1775,7 @@ async function refresh(){
   try {
     const path=status?.preview?file?.path:undefined
     const update=await api('status',{
+      stay:true,
       details:dialog.open&&!!$('#liveStats'),
       ...(status?.preview?{preview:true,...(path?{path}:{})}:{})
     })
@@ -1644,6 +1837,9 @@ async function start(){
   tabs=status.stats.demo?['DamageService.cs','Character.cs','CombatSystem.cs'].map(pathOf).filter(Boolean):[]
   renderSide()
   const hash=new URLSearchParams(location.hash.slice(1))
+  // A deep link to a review should not wait for the editor's file, Markdown
+  // catalog or initial demo symbol lookup (and must survive a failed read).
+  if(hash.has('pr')||hash.has('commit'))void reviews.fromLink(hash)
   const catalog=status.stats.documentsOnly?null:loadDocumentPaths(status.sha)
   if(!status.files.length)await catalog
   const initial=tabs[0]||(status.stats.documentsOnly?firstDocument(status.files):status.files[0])
@@ -1651,7 +1847,6 @@ async function start(){
   const direct=requested&&(!isCs(requested)||status.files.includes(requested))
   if(!initial&&!direct){
     editorMessage(status.preview?'Waiting for indexable files…':'No readable C#, Markdown or assembly files in this snapshot. Try another branch or open Git history.')
-    if(hash.has('pr')||hash.has('commit'))void reviews.fromLink(hash)
     return
   }
   editorMessage('Opening file…')
@@ -1663,7 +1858,6 @@ async function start(){
     const hit=direct?{file:hash.get('file'),line:+hash.get('line'),endLine:+hash.get('endLine'),column:+hash.get('col'),anchor:hash.get('anchor'),source:hash.get('source')==='1'||+hash.get('line')>1}:method?.declaration||{file:initial}
     await openFile(hit,true,true)
     if(revision&&hash.has('file')&&!direct)toast('Requested path is outside this index. Opened the first available file.')
-    if(hash.has('pr')||hash.has('commit'))void reviews.fromLink(hash)
     if(method&&file?.path===initial&&line===method.declaration.line)await showResults(method.declaration.id)
   }catch(error){
     if(!file)editorMessage(error.message+' Select another file in Solution.')

@@ -10,5 +10,5 @@ commands.allow = ["export_diagnostics"]
 
 [[permission]]
 identifier = "editor-projects"
-description = "List saved project names, focus or open a saved project, and show the launcher."
-commands.allow = ["project_switcher", "switch_project", "show_projects"]
+description = "Switch projects, save the current project's default branch and show the launcher."
+commands.allow = ["project_switcher", "switch_project", "show_projects", "save_default_branch"]

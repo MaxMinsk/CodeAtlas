@@ -80,6 +80,7 @@ try {
   assert(await scroll.isVisible())
   await checkReviewMarkdown(page)
   await checkPairing(page)
+  await checkSplitColumns(page)
   await checkLocations(page)
   await checkFilteredReview(page)
   await checkJoinedContext(page)
@@ -212,6 +213,51 @@ async function checkPairing(page){
   assert.equal(await pairs.last().locator('.rd-code .num .rd-inline').textContent(),'2')
   await page.locator('.rd-split-button').click()
   assert.equal(await changed.count(),1)
+}
+
+async function checkSplitColumns(page){
+  const show=async (patch,status='modified')=>{
+    await page.evaluate(({patch,status})=>window.render({
+      file:{path:'Login.cs',patch,status},comments:[],navigation:null,
+      viewMode:{state:{split:true,splitWrap:true},save(){}}
+    }),{patch,status})
+  }
+  const check=async (side,numbers)=>{
+    const column=side==='left'?0:1
+    const label=page.locator('.rd-column-labels span').nth(column)
+    assert.equal(await label.textContent(),column?'Current':'Previous')
+    const header=await label.boundingBox()
+    const slots=page.locator('.rd-'+side)
+    assert.deepEqual(await slots.locator('.rd-number:visible').allTextContents(),numbers.map(String))
+    for(const box of await slots.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()))){
+      assert(Math.abs(box.x-header.x)<1 && Math.abs(box.width-header.width)<1,
+        side+' lines must stay under their own header')
+    }
+  }
+  // Standalone insertion and a block deletion. Each column has its own
+  // contiguous line numbers, even when a long line wraps or a note is open.
+  await show(['@@ -10,2 +10,3 @@',' Before();','+Container.BindInterfacesTo<ExtraEventSender>().AsSingle();',' After();',
+    '@@ -175,4 +176,2 @@',' Start();','-Old();','-Remove();',' End();'].join('\n'))
+  await check('left',[10,11,175,176,177,178])
+  await check('right',[10,11,12,176,177])
+  await page.locator('.rd-add .rd-code').click()
+  await page.locator('.rd-comment-action').click()
+  assert(await page.locator('.rd-right .rd-input').isVisible())
+  await page.locator('.rd-cancel').click()
+  await page.locator('.rd-remove .rd-code').first().click()
+  await page.locator('.rd-comment-action').click()
+  assert(await page.locator('.rd-left .rd-input').isVisible())
+  await page.locator('.rd-cancel').click()
+  await page.locator('.rd-view[title="Wrap long lines"]').click()
+  await check('left',[10,11,175,176,177,178])
+  await check('right',[10,11,12,176,177])
+  for(const [status,patch,side] of [['added','@@ -0,0 +1 @@\n+New();','right'],['removed','@@ -1 +0,0 @@\n-Old();','left']]){
+    await show(patch,status)
+    const box=await page.locator('.rd-'+side).boundingBox()
+    const lines=await page.locator('.rd-lines').boundingBox()
+    assert(Math.abs(box.width-lines.width)<1)
+    assert.equal(await page.locator('.rd-column-labels').textContent(),side==='right'?'Added · Current':'Removed · Previous')
+  }
 }
 
 async function checkLocations(page){

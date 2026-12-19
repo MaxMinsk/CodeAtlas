@@ -45,7 +45,33 @@ export function reviewCache(serverId,{limit=12,budget=12*1024*1024,maxAge=300000
     }
     return entry
   }
-  return {save,get,peek,remove:row=>remove(key(row)),clear(){entries.clear();size=0}}
+  // Navigation to Code replaces the page. Leave only the identity of the
+  // verified diff in this tab. Patches and comments stay on the backend.
+  const returnKey='atlas.reviewReturn'
+  function remember(row,data,route){
+    try{
+      sessionStorage.removeItem(returnKey)
+      if(!key(row)||!data.diffKey||data.pullHead||data.accountId!==row.accountId)return
+      sessionStorage.setItem(returnKey,JSON.stringify({route,server:serverId(),time:Date.now(),
+        account:data.accountId,head:data.headSha,diff:data.diffKey}))
+    }catch{/* Storage is optional. */}
+  }
+  async function recover(initial,route,request){
+    if(initial.source!=='github'||!initial.repo||initial.prCommit)return
+    try{
+      const saved=JSON.parse(sessionStorage.getItem(returnKey))
+      if(!saved||saved.route!==route||saved.server!==serverId()||Date.now()-saved.time>maxAge)return
+      sessionStorage.removeItem(returnKey)
+      const {repo,number,source}=initial
+      const {preview}=await request('pull/preview',{repo,number,knownDiff:saved.diff})
+      if(!preview?.diffKey||preview.diffKey!==saved.diff||preview.accountId!==saved.account||
+        preview.headSha!==saved.head||preview.pull?.number!==number||preview.filesReused)return
+      const row={...preview.pull,repo,source,accountId:saved.account}
+      save(row,preview)
+      if(peek(row))return row
+    }catch{/* An expired entry or an older server falls back to the normal load. */}
+  }
+  return {save,get,peek,remember,recover,remove:row=>remove(key(row)),clear(){entries.clear();size=0}}
 }
 
 export function mergeReview(fresh,cached){

@@ -73,11 +73,12 @@
 .rd-split .rd-lines{display:grid;grid-template-columns:repeat(2,minmax(330px,1fr));min-width:max(100%,660px)}
 .rd-pair,.rd-split .rd-lines>.rd-hunk,.rd-split .rd-lines>.rd-meta,.rd-split .rd-lines>.rd-notes,.rd-split .rd-lines>.rd-notice{grid-column:1 / -1}
 .rd-pair{display:grid;grid-template-columns:subgrid}
-.rd-only>.rd-slot{grid-column:1/-1;border:0}
-.rd-only .rd-notes{max-width:100cqw}
-.rd-only[data-label]::before{content:attr(data-label);grid-column:1/-1;padding:3px 10px;font:11px/1.4 'Segoe UI',system-ui,sans-serif;user-select:none}
-.rd-only-add[data-label]::before{color:#92d4a6;background:#1c2b24}
-.rd-only-remove[data-label]::before{color:#f2a7a6;background:#312326}
+/* Reserve the missing side without adding selectable text or line numbers. */
+.rd-only-add::before,.rd-only-remove::after{content:"";background:repeating-linear-gradient(135deg,#ffffff06 0 1px,transparent 1px 6px) #1e2025;pointer-events:none}
+.rd-only-add::before{border-right:1px solid var(--border)}
+.rd-split .rd-lines.rd-single-version{grid-template-columns:minmax(0,1fr);min-width:100%}
+.rd-single-version .rd-slot .rd-notes{max-width:100cqw}
+.rd-single-version .rd-left{border-right:0}
 .rd-slot{min-width:0;background:#191a1d}
 .rd-slot .rd-row{grid-template-columns:var(--rd-number-width) 30px minmax(0,1fr)}
 .rd-left .rd-number:nth-child(2),.rd-right .rd-number:first-child{display:none}
@@ -85,9 +86,9 @@
 .rd-slot .rd-notes{position:static;width:100%;max-width:max(330px,50cqw);padding:8px 12px}
 .rd-column-labels{font:12px 'Segoe UI',sans-serif;color:#aeb4bf;background:#25272c;border-bottom:1px solid var(--border);user-select:none}
 .rd-column-labels span{padding:6px 12px}
-.rd-column-labels span:first-child{color:#edb4b1}
-.rd-column-labels span:last-child{color:#9bd8b1}
-.rd-column-labels span:first-child{border-right:1px solid var(--border)}
+.rd-column-labels .rd-previous{color:#edb4b1}
+.rd-column-labels .rd-current{color:#9bd8b1}
+.rd-column-labels span:not(:last-child){border-right:1px solid var(--border)}
 .rd-split .rd-hunk,.rd-split .rd-meta{padding-left:calc(var(--rd-number-width) + 30px)}
 .rd-hunk,.rd-meta{padding:3px 12px 3px calc(2 * var(--rd-number-width) + 30px);white-space:pre}
 .rd-hunk{background:#272f3d;color:#a6bce4;border-top:1px solid #323c51;border-bottom:1px solid #323c51}

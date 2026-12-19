@@ -13,6 +13,14 @@ record ReviewComment(long Id,string Author,string Body,string Path,int? Line,str
 record CommentRequest(string Head,string Path,int Line,string Side,string Body,string? AccountId=null);
 record ReplyRequest(string Head,long CommentId,string Body,string? AccountId=null);
 
+// One reader per page stream. The UI only sees counts, never patch contents.
+sealed class PullReadProgress
+{
+    public volatile string Stage="details";
+    public volatile int Files,Comments,TotalFiles,TotalComments;
+    public object Snapshot() => new { Stage,Files,Comments,TotalFiles,TotalComments };
+}
+
 sealed class ReviewException(int status,string message,bool retryable=false) : Exception(message)
 {
     public int Status => status;

@@ -133,6 +133,26 @@ impl Projects {
         self.write(&projects)
     }
 
+    pub fn set_branch(&self, path: &str, branch: &str) -> Result<(), String> {
+        if branch.is_empty()
+            || branch.len() > 4096
+            || branch.starts_with('-')
+            || branch.contains("..")
+            || branch.contains([' ', '~', '^', ':', '?', '*', '[', '\\'])
+            || branch.chars().any(char::is_control)
+        {
+            return Err("Invalid branch name.".into());
+        }
+        let _guard = self.lock.lock().map_err(|_| "Settings unavailable")?;
+        let mut projects = self.read()?;
+        let project = projects
+            .iter_mut()
+            .find(|project| project.path == path)
+            .ok_or("Project is no longer saved.")?;
+        project.branch = branch.to_owned();
+        self.write(&projects)
+    }
+
     pub fn touch(&self, path: &str) -> Result<(), String> {
         let _guard = self.lock.lock().map_err(|_| "Settings unavailable")?;
         let mut projects = self.read()?;
@@ -185,6 +205,13 @@ mod tests {
         store.update(&other.path, Some(&other), true).unwrap();
         store.touch(&project.path).unwrap();
         assert_eq!(store.read().unwrap(), vec![project.clone(), other.clone()]);
+        assert!(store.set_branch(&project.path, "--bad").is_err());
+        assert!(store.set_branch("unknown", "develop").is_err());
+        store.set_branch(&project.path, "origin/develop").unwrap();
+        let mut changed = project.clone();
+        changed.branch = "origin/develop".into();
+        assert_eq!(store.read().unwrap(), vec![changed, other.clone()]);
+        store.set_branch(&project.path, &project.branch).unwrap();
         store.update(&other.path, None, false).unwrap();
         store.touch(&other.path).unwrap();
         assert_eq!(store.read().unwrap(), vec![project.clone()]);

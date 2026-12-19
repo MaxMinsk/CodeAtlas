@@ -80,6 +80,9 @@ try{
   await withServer(async ({request,ready,origin})=>{
     const main=await ready()
     assert.equal(main.sha,primary)
+    assert.equal(main.stats.mainSha,primary)
+    const checkedOut=(await request('branches',{sha:primary})).filter(entry=>entry.checkedOut)
+    assert.deepEqual(checkedOut.map(entry=>entry.name),['main'])
     assert.deepEqual((await request('branches',{sha:primary})).map(({name,remote,sha,author,date,message})=>
       ({name,remote,sha,author,date,message})),[
       {name:localBranch,remote:false,sha:local,author:'Mía Chen',date:'2026-12-16',message:'Local branch tip'},
@@ -105,6 +108,27 @@ try{
     git(['update-ref','-d','refs/remotes/'+remoteBranch])
     await post(local,remoteBranch,true,409)
     assert.equal((await request('status')).sha,primary)
+    const headers={Origin:origin,'Content-Type':'application/json','X-CodeAtlas-Session':main.stats.serverId}
+    const change=(branch,id,expected,code=200)=>request('branches/default',{branch,id,remote:false,expected},code,
+      {method:'POST',headers,body:'{}'})
+    await request('branches/fetch',{},403,{method:'POST',headers,body:'{}'})
+    await change(localBranch,primary,'main',409)
+    await change(localBranch,local,'other',409)
+    await request('branches/default',{branch:localBranch,id:local,remote:false,expected:'main'},403,{method:'POST'})
+    await request('status',{stay:true,sha:primary})
+    assert.equal((await change(localBranch,local,'main')).branch,localBranch)
+    for(let i=0;i<150&&(await request('status')).sha!==local;i++)await pause(60)
+    const updated=await request('status')
+    assert.equal(updated.sha,local)
+    assert.equal(updated.stats.branch,localBranch)
+    const retained=await request('status',{stay:true,sha:primary})
+    assert.equal(retained.stats.mainSha,local)
+    assert.equal(retained.stats.mainBranch,localBranch)
+    assert.equal(retained.sha,primary)
+    assert.equal(retained.stats.branch,'main')
+    assert.match((await request('file',{sha:primary,path:'Main.cs'})).lines[0],/MainOnly/)
+    await change('main',primary,'main',409)
+    await change('main',primary,localBranch)
   })
   assert.equal(git(['symbolic-ref','--short','HEAD']),'main')
   assert.equal(git(['rev-parse','HEAD']),primary)

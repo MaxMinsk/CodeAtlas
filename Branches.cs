@@ -4,7 +4,7 @@ static class Branches
     private const string RemotePrefix = "refs/remotes/";
     private const string OriginPrefix = RemotePrefix + "origin/";
     private const string RefFormat = "--format=%(refname)%00%(symref)%00%(objectname)%00%(objecttype)";
-    private sealed record Branch(string Name,bool Remote,string Sha,string Author,string Date,string Message);
+    private sealed record Branch(string Name,bool Remote,string Sha,string Author,string Date,string Message,bool CheckedOut);
 
     public static void Map(WebApplication app,GitSource git,Func<string,bool> available)
     {
@@ -36,20 +36,20 @@ static class Branches
 
     private static Branch[] Read(GitSource git)
     {
-        const string format=RefFormat+"%00%(authorname)%00%(authordate:short)%00%(subject)";
+        const string format=RefFormat+"%00%(HEAD)%00%(authorname)%00%(authordate:short)%00%(subject)";
         var (output,limited)=git.RunLimited(2*1024*1024,"for-each-ref","--sort=refname",format,"--",LocalPrefix,OriginPrefix);
         if (limited) throw new IOException("The local branch list exceeds its size limit.");
         var branches=new List<Branch>();
         foreach (string line in output.Split('\n',StringSplitOptions.RemoveEmptyEntries))
         {
-            string[] fields=line.Split('\0',7);
-            if (fields.Length!=7) continue;
+            string[] fields=line.Split('\0',8);
+            if (fields.Length!=8) continue;
             string reference=fields[0];
             bool remote=reference.StartsWith(OriginPrefix,StringComparison.Ordinal);
             if (!IsBranch(fields,remote)) continue;
 
             branches.Add(new(reference[(remote?RemotePrefix:LocalPrefix).Length..],remote,fields[2],
-                Clean(fields[4]),fields[5],Clean(fields[6])));
+                Clean(fields[5]),fields[6],Clean(fields[7]),fields[4]=="*"));
         }
         return branches.ToArray();
     }

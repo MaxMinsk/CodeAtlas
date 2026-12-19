@@ -30,4 +30,3 @@
 .mdMode .on svg{color:#91bafc}
 @media(max-width:650px){.mdMode svg{display:none}#path:has(.mdMode){gap:3px;padding-left:7px}#path:has(.mdMode) .spacer{display:none}}
 .projectPicker{max-width:15vw}}
-@media(max-width:840px){header .projectPicker strong{display:none}header .projectPicker{min-width:49px;gap:3px;padding:3px}}

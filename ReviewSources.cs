@@ -187,13 +187,30 @@ internal sealed partial class GithubReviews
     // Reuse only file lists already verified by this account, never patches
     // submitted by the browser. A refresh replaces the full list even when
     // only the base changed. Eviction simply re-runs the normal review checks.
-    private sealed record SourceFiles(string Head,string? Parent,IReadOnlyList<ReviewFile> Files);
-    private readonly MemoryCache sourceFiles=new(new MemoryCacheOptions { SizeLimit=16*1024*1024 });
+    private sealed record SourceFiles(string Head,string? Parent,IReadOnlyList<ReviewFile> Files,PullDetails? Preview=null);
+    private const long SourceBudget=16*1024*1024;
+    private readonly MemoryCache sourceFiles=new(new MemoryCacheOptions { SizeLimit=SourceBudget });
 
-    private void RememberSourceFiles(int number,string head,string? id,string? parent,IReadOnlyList<ReviewFile> files)
+    // The provider owns this cache. A new account gets a different cache and
+    // DiffKey. A preview shares the verified patch array and expires with it.
+    internal PullDetails? ReviewPreview(int number,string knownDiff)
+    {
+        if (!sourceFiles.TryGetValue((number,(string?)null),out SourceFiles? set)) return null;
+        return set?.Preview is { } review && review.DiffKey==knownDiff ? review : null;
+    }
+
+    private void RememberSourceFiles(int number,string head,string? id,string? parent,IReadOnlyList<ReviewFile> files,
+        PullDetails? preview=null)
     {
         long size=256+files.Sum(f=>128+2L*(f.Path.Length+(f.PreviousPath?.Length??0)+(f.Patch?.Length??0)));
-        sourceFiles.Set((number,id),new SourceFiles(head,parent,files),new MemoryCacheEntryOptions()
+        if (preview?.DiffKey==null) preview=null;
+        if (preview!=null)
+        {
+            long extra=1024+2L*preview.Body.Length+preview.Comments.Sum(c=>512+2L*(c.Body.Length+c.Path.Length+c.Url.Length));
+            if (size+extra<=SourceBudget) size+=extra;
+            else preview=null; // Large discussions must not evict the verified source list.
+        }
+        sourceFiles.Set((number,id),new SourceFiles(head,parent,files,preview),new MemoryCacheEntryOptions()
             .SetSize(size).SetAbsoluteExpiration(TimeSpan.FromMinutes(5)));
     }
 

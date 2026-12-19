@@ -155,12 +155,28 @@ sealed class ReviewHub
         app.MapGet("/api/pulls",(string sha,string repo,string? state,string? author,string? q,int? page,
             bool? refresh,bool? requested,CancellationToken token)=>Execute(()=>List(Snapshot(sha),repo,state??"open",author,q,
                 page??1,refresh==true,requested==true,token),token));
-        app.MapGet("/api/pull",(string sha,string repo,int number,string source,string? knownDiff,CancellationToken token)=>
+        // Bypass the GitHub semaphore for this local status lookup. Entries
+        // live only while the corresponding request owns a slot.
+        var reading=new System.Collections.Concurrent.ConcurrentDictionary<Guid,PullReadProgress>();
+        app.MapGet("/api/pull/progress",(Guid progressId)=>
+            Results.Ok(new { progress=reading.TryGetValue(progressId,out var state)?state.Snapshot():null }));
+        app.MapGet("/api/pull",(string sha,string repo,int number,string source,string? knownDiff,Guid? progressId,CancellationToken token)=>
             Execute(async ()=>{
                 Snapshot(sha);
                 if (number<=0) throw new ReviewException(400,"Invalid pull request number.");
-                return source=="github" ? await accounts.Github(repo).Details(number,token,knownDiff)
-                    : await LocalProvider(repo).Details(sha,number,token);
+                if (source!="github") return await LocalProvider(repo).Details(sha,number,token);
+                var github=accounts.Github(repo);
+                if (progressId is not Guid id) return await github.Details(number,token,knownDiff);
+                var progress=new PullReadProgress();
+                if (!reading.TryAdd(id,progress)) throw new ReviewException(409,"Duplicate review request.");
+                try { return await github.Details(number,token,knownDiff,progress); }
+                finally { reading.TryRemove(id,out _); }
+            },token));
+        app.MapGet("/api/pull/preview",(string sha,string repo,int number,string knownDiff,CancellationToken token)=>
+            Execute(()=> {
+                Snapshot(sha);
+                var preview=accounts.Github(repo).ReviewPreview(number,knownDiff);
+                return Task.FromResult<object>(new { preview });
             },token));
         app.MapGet("/api/pull/file",(string sha,string repo,int number,string head,string path,CancellationToken token)=>
             Execute(async ()=>await LocalProvider(repo).File(Snapshot(sha),number,head,path,token),token));

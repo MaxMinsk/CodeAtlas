@@ -198,6 +198,22 @@ fn known_projects(app: &AppHandle) -> Reply<Vec<(Project, Option<(String, bool)>
 }
 
 #[tauri::command]
+fn save_default_branch(window: WebviewWindow, branch: String) -> Reply<()> {
+    let app = window.app_handle();
+    let state = app.state::<Editors>();
+    let mut editors = state.0.lock().map_err(|_| "Project windows unavailable.")?;
+    let editor = editors
+        .get_mut(window.label())
+        .ok_or("This project is no longer open.")?;
+    app.state::<Projects>()
+        .set_branch(&editor.project.path, &branch)?;
+    editor.project.branch = branch;
+    drop(editors);
+    notify_recent_projects(app);
+    Ok(())
+}
+
+#[tauri::command]
 async fn project_switcher(window: WebviewWindow) -> Reply<ProjectSwitcher> {
     blocking(move || {
         let app = window.app_handle();
@@ -455,6 +471,7 @@ fn main() {
         updates::install_update,
         open_releases,
         project_switcher,
+        save_default_branch,
         switch_project,
         show_projects,
         diagnostics::export_diagnostics
@@ -485,7 +502,7 @@ fn main() {
             let command = invoke.message.command();
             let editor_command = matches!(
                 command,
-                "project_switcher" | "switch_project" | "show_projects"
+                "project_switcher" | "switch_project" | "show_projects" | "save_default_branch"
             );
             let label = invoke.message.webview_ref().label();
             if (label == "main" && editor_command)

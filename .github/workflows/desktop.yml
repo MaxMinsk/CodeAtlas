@@ -13,7 +13,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  trusted-ref:
+    if: >-
+      github.repository == 'MaxMinsk/CodeAtlas' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && github.ref_type == 'tag'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a main commit before building signed packages
+        shell: bash
+        run: |
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            test "$GITHUB_REF_NAME" = "v$(node -p "require('./desktop/tauri.conf.json').version")"
+          fi
+
   build:
+    needs: trusted-ref
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -274,8 +296,8 @@ jobs:
           compression-level: 0
 
   draft:
-    name: Create private draft release
-    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && github.event.repository.private
+    name: Create draft release
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10

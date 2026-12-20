@@ -18,11 +18,11 @@ test('names without paths and singletons',()=>{
     {name:'Common.Shop',members:['Common.Shop.Editor','Common.Shop.Public']},
     {name:'Features.Shop',members:['Feature.Shop.Internal','Features.Shop.API']}])
 })
-test('Cuesta submodules group across editor, runtime and tests without vendor-only groups',()=>{
-  const input=[row('Cuesta.Flight','flight/Runtime'),row('Cuesta.Flight.Editor','flight/Editor'),row('Cuesta.Flight.Tests','flight/Tests'),
-    row('Cuesta.Map','package/Runtime/Map'),row('Cuesta.Map.Integration.Editor.Tests','package/Tests/MapIntegration'),
-    row('Cuesta.Map.Tiles','package/Runtime/Tiles'),row('Cuesta.World','package/Runtime/World'),row('Cuesta.Look','package/Runtime/Look')]
+test('Atlas submodules group across editor, runtime and tests without vendor-only groups',()=>{
+  const input=[row('Atlas.Flight','flight/Runtime'),row('Atlas.Flight.Editor','flight/Editor'),row('Atlas.Flight.Tests','flight/Tests'),
+    row('Atlas.Map','package/Runtime/Map'),row('Atlas.Map.Integration.Editor.Tests','package/Tests/MapIntegration'),
+    row('Atlas.Map.Tiles','package/Runtime/Tiles'),row('Atlas.World','package/Runtime/World'),row('Atlas.Look','package/Runtime/Look')]
   assert.deepEqual(assemblyGroups(input),[
-    {name:'Cuesta.Flight',members:['Cuesta.Flight','Cuesta.Flight.Editor','Cuesta.Flight.Tests']},
-    {name:'Cuesta.Map',members:['Cuesta.Map','Cuesta.Map.Integration.Editor.Tests','Cuesta.Map.Tiles']}])
+    {name:'Atlas.Flight',members:['Atlas.Flight','Atlas.Flight.Editor','Atlas.Flight.Tests']},
+    {name:'Atlas.Map',members:['Atlas.Map','Atlas.Map.Integration.Editor.Tests','Atlas.Map.Tiles']}])
 })

@@ -168,6 +168,61 @@ if (args is ["profile", ..var profile])
     IndexProbe.Run(profile);
     return;
 }
+static void CheckFileDiagnostics()
+{
+    string[] files =
+    [
+        "#error First\nusing Missing; partial class Shared : Unknown { void A() { MissingCall(); } }",
+        "partial class Shared : Second { InvalidType field; int B() => DoesNotExist; }",
+        "class Broken { int P { get; set; } int Test() { int x = ; return y; } }",
+        "class Twice {} class Twice {}",
+        "class MissingBase : Absent { [Bad] void Run() { return 4; } }",
+        "#warning Just a warning\nclass Valid { }",
+        "class Syntax { int M() { return 42 } }"
+    ];
+    var trees = files.Select((source,i) => CSharpSyntaxTree.ParseText(source,path:$"File{i}.cs")).ToArray();
+    var compilation = CSharpCompilation.Create("Mixed",trees,
+        [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+        new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,concurrentBuild:false));
+    var shared = FileDiagnostics.InFileOrder(compilation).ToLookup(d => d.Location.SourceTree);
+    static IEnumerable<string> Errors(IEnumerable<Diagnostic> input) =>
+        input.Where(d => d.Severity == DiagnosticSeverity.Error)
+            .Select(d => $"{d.Id} {d.Location.SourceSpan} {d.GetMessage()}");
+    int count = 0;
+    foreach (var tree in trees)
+    {
+        var model = compilation.GetSemanticModel(tree);
+        var expected = Errors(model.GetDiagnostics()).ToArray();
+        var actual = Errors(shared[tree]).ToArray();
+        Check(actual.SequenceEqual(expected), $"Diagnostics changed in {tree.FilePath}: {string.Join(" / ",actual)} vs {string.Join(" / ",expected)}");
+        count += actual.Length;
+    }
+    Check(count >= 10, "Expected syntax, declaration and method body errors");
+    Console.WriteLine($"PASS {count} identical errors in source and compiler order");
+}
+static async Task CheckPublicDownload()
+{
+    string[] names = ["GH_TOKEN","GITHUB_TOKEN"];
+    var saved = names.Select(Environment.GetEnvironmentVariable).ToArray();
+    try
+    {
+        foreach (var name in names) Environment.SetEnvironmentVariable(name,null);
+        using var request = new HttpRequestMessage(HttpMethod.Get,"https://api.github.com/repos/Example/App/releases/assets/1");
+        await new GithubReviews("Example/App").AuthorizeRequest(request,CancellationToken.None);
+        Check(request.Headers.Authorization == null,"Anonymous asset requests must omit Authorization");
+        Environment.SetEnvironmentVariable(names[0],"local-test-only");
+        await new GithubReviews("Example/App").AuthorizeRequest(request,CancellationToken.None);
+        Check(request.Headers.Authorization?.Scheme == "Bearer","Authenticated update lost its header");
+        Console.WriteLine("PASS anonymous and authenticated release request headers");
+    }
+    finally
+    {
+        for (int i=0;i<names.Length;i++) Environment.SetEnvironmentVariable(names[i],saved[i]);
+    }
+}
+
+await CheckPublicDownload();
+CheckFileDiagnostics();
 CheckComparison();
 SemanticTests.Run();
 if (args is ["semantic"]) return;

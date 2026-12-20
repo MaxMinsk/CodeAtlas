@@ -342,6 +342,18 @@ internal sealed partial class GithubReviews
     private static bool Flag(JsonElement value, string name) => Child(value, name).ValueKind == JsonValueKind.True;
     private static string Author(JsonElement value) => OptionalText(Child(value, "user"), "login") ?? "ghost";
 
+    internal async Task AuthorizeRequest(HttpRequestMessage request, CancellationToken token)
+    {
+        if (selected!=null)
+            request.Headers.Authorization=await AccountAuthorization(token);
+        else if (accessToken is not null)
+        {
+            if (!Regex.IsMatch(accessToken, @"\A[A-Za-z0-9_.~+/-]+=*\z"))
+                throw new ReviewException(401, "The GitHub token has an invalid format. Check GH_TOKEN or GITHUB_TOKEN.");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        }
+    }
+
     private async Task<ApiResult> Request(string endpoint, CancellationToken token, string? payload = null)
     {
         try
@@ -352,14 +364,7 @@ internal sealed partial class GithubReviews
             request.Headers.UserAgent.ParseAdd("CodeAtlas/1.0");
             request.Headers.Accept.ParseAdd(Accept);
             request.Headers.Add("X-GitHub-Api-Version", ApiVersion);
-            if (selected!=null)
-                request.Headers.Authorization=await AccountAuthorization(token);
-            else if (accessToken is not null)
-            {
-                if (!Regex.IsMatch(accessToken, @"\A[A-Za-z0-9_.~+/-]+=*\z"))
-                    throw new ReviewException(401, "The GitHub token has an invalid format. Check GH_TOKEN or GITHUB_TOKEN.");
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            }
+            await AuthorizeRequest(request,token);
             if (payload is not null)
                 request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
             else

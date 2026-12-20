@@ -1,49 +1,56 @@
-![Иконка CodeAtlas](desktop/icons/128x128.png)
+<img src="desktop/icons/128x128.png" width="72" alt="CodeAtlas logo">
 
 # CodeAtlas
 
-Читайте C# и Unity-проекты, находите вызовы методов и проводите ревью GitHub PR без переключения рабочей ветки. CodeAtlas строит индекс локально и показывает код выбранного коммита. Незакоммиченные правки остаются за пределами индекса.
+Read C# code, follow calls across Unity assemblies and review GitHub pull requests without changing your checkout. CodeAtlas reads a **committed Git revision**. Your uncommitted files stay out of the index.
 
-**[Скачать для Mac · Apple Silicon](https://github.com/MaxMinsk/CodeAtlas/releases/latest/download/CodeAtlas-macos-arm64.dmg)** · **[Скачать для Windows · x64](https://github.com/MaxMinsk/CodeAtlas/releases/latest/download/CodeAtlas-windows-x64.exe)** · [Все выпуски](https://github.com/MaxMinsk/CodeAtlas/releases)
+[Windows x64](https://github.com/MaxMinsk/CodeAtlas/releases/latest/download/CodeAtlas-windows-x64.exe) · [macOS Apple Silicon](https://github.com/MaxMinsk/CodeAtlas/releases/latest/download/CodeAtlas-macos-arm64.dmg) · [All releases](https://github.com/MaxMinsk/CodeAtlas/releases) · [Roadmap](roadmap.md)
 
-Для запуска нужен **Git**. Среда .NET уже внутри. Если GitHub показывает 404, войдите в браузере под аккаунтом с доступом к закрытому репозиторию CodeAtlas.
+![CodeAtlas showing the Starfall demo](docs/starfall.png)
 
-## Первый запуск
+## Open a project
 
-1. На Mac перенесите **CodeAtlas** из DMG в **Программы** и запустите оттуда. На Windows запустите EXE. [Проверка установщика и требования ОС](desktop/DISTRIBUTION.md).
-2. В **Projects** нажмите **Open folder** и выберите корень Git-репозитория. Чтобы скачать проект, выберите **Clone from GitHub**.
-3. В **Branch or ref** укажите ветку, например `origin/develop`. Для Unity включите **Unity project**. Оставьте **Unity references folder** пустым для автоопределения. Без `Library` CodeAtlas построит граф из Git и поищет DLL локально. Недостающие зависимости видны в **Backend statistics → Unity**.
-4. Нажмите **Open project**. Файлы можно читать во время индексации. Нажмите на статус вверху, чтобы увидеть прогресс и статистику.
+1. Install Git. On macOS drag CodeAtlas into Applications. On Windows run the installer. The desktop app includes .NET. While the repository is private, sign in to GitHub with an account that has access to download releases.
+2. In **Projects**, choose **Open folder** or **Clone from GitHub**. Set **Branch or ref** to a revision such as `origin/develop` or `HEAD`.
+3. For Unity, select **Unity project**. Start with **Unity references folder** empty. Click **Open project** and start browsing while the backend builds the index.
 
-## Навигация и ревью
-
-| Задача | Как открыть |
+| Task | Where to start |
 | --- | --- |
-| Переключить проект | ⌘O / Ctrl+O |
-| Найти файл или символ | ⌘K / Ctrl+K |
-| Искать в файле или по всему индексу | ⌘F / Ctrl+F · для всего проекта добавьте Shift |
-| Перейти к объявлению или найти использования | Нажмите на символ → **Go to Declaration** или **Find Usages** |
-| Узнать, кто менял строку | Включите **Blame** и нажмите на автора |
-| Выбрать [цветовую тему](docs/desktop.md#цветовая-тема) | **Project settings → Appearance** → Indigo, Graphite или Rider |
-| Посмотреть зависимости сборок Unity | **Assemblies** после **Commits** или `Alt+6` → [карта сборок](docs/indexing.md#карта-сборок) |
-| Сравнить версии файла | **History** рядом с **Blame** или в заголовке файла PR → [**From** и **To**](docs/git.md#история-файла) |
-| Искать внутри диффа | ⌘F / Ctrl+F → **Base** или **Head** в PR, **From** или **To** в истории |
-| Вернуться от определения к вызову в PR | ⌥← / Alt+← · для перехода вперёд нажмите ⌥→ / Alt+→ |
-| Перейти к следующей или предыдущей правке в диффе | F7 / Shift+F7 · [сравнение C#](docs/git.md#сравнение-кода) |
-| Узнать тип в C# | Наведите указатель на метод, переменную или `var` в Code или на актуальной стороне диффа PR |
-| Посмотреть документацию и схемы | Откройте Markdown-файл → **Preview**. Наведите указатель на ссылку, чтобы увидеть URL или путь от корня репозитория |
+| Find a file or symbol | Ctrl/⌘ K searches the current revision. Ctrl/⌘ F searches the current file or diff. |
+| Follow a method call | Hover for return types. Ctrl/⌘ click jumps to a declaration. Alt/Option click lists usages. |
+| Review a PR | Choose **Pull requests**, filter by author and select a PR or one of its commits. Once **Symbols ready** appears, navigate from the head side of the diff. |
+| Comment on a line | Click **+**, check **Posting as**, then **Publish to GitHub**. This sends the comment to GitHub. |
+| Compare file versions | Open **History**, then select **From** and **To**. Open **Blame** for individual lines. |
+| Explore dependencies | Open **Assemblies**. Search can reveal a hidden assembly. Edit hidden prefixes under **Project settings → Assemblies**. |
+| Read docs | Open Markdown in **Preview** for diagrams, images and repository links. |
 
-Для приватных PR выберите рабочий аккаунт в **Project settings → Git & GitHub**. В **Pull requests** выберите автора из подсказок или введите логин и нажмите **Enter**. Фильтр сохраняет открытый PR. Слитые PR доступны на вкладке **Merged**. Поиск **⌘K / Ctrl+K** в ревью работает по выбранной ревизии. Когда появится **Symbols ready**, переходы работают прямо в диффе по версии PR. Для комментария нажмите **+** у строки, проверьте **Posting as** и нажмите **Publish to GitHub**.
+## Try the demo from source
 
-## Обновления и диагностика
+Install Git and the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) matching [global.json](global.json). From the repository root run
 
-Закройте окна проектов. В **Desktop settings → Updates** выберите аккаунт с доступом к CodeAtlas, нажмите **Check for updates** и **Update to … and restart**. Аккаунт для ревью выбирается отдельно. [Если в 0.1.11 заблокирован выбор аккаунта](docs/desktop.md#обновления).
+```sh
+dotnet run -c Release --no-launch-profile
+```
 
-При сбое до выхода из приложения нажмите **Save diagnostics ZIP…** в **Project settings** или **Desktop settings**. Архив сохраняется локально. Начните с `summary.txt`.
+Open [localhost](http://127.0.0.1:5187/) and explore the bundled [Starfall sample](Sample/Starfall.Core). Open `DamageService.cs` and find usages of `ApplyDamage`. Stop the process with Ctrl+C. Node.js and Rust are only needed for frontend tooling and desktop development.
 
-## Подробнее
+To read another local clone, replace the path and ref in this command. Omit `--unity` for plain C#.
 
-- [Настройки Desktop и диагностика](docs/desktop.md) · [Git, ревью и горячие клавиши](docs/git.md)
-- [Unity, сборки и кэш](docs/indexing.md) · [Замеры скорости и проверка связей](PERFORMANCE.md)
-- [План улучшений](roadmap.md)
-- [Запуск из исходников и демопроект](docs/development.md) · [Сборка Desktop](desktop/DISTRIBUTION.md) · [План сервиса для студии](STUDIO.md)
+```sh
+dotnet run -c Release --no-launch-profile -- --repo "/path/to/game" --ref HEAD --unity --offline
+```
+
+## What gets indexed
+
+- Roslyn builds the semantic graph locally. CodeAtlas reconstructs Unity assemblies from Git, including `.asmdef` and `.asmref`. Opening Unity first is optional. Missing SDKs, generated code, packages, DLLs or compiler defines can leave references unresolved. Check **Backend statistics → Unity** and supply matching local references if available.
+- The branch selector changes the snapshot you read. It does not check out a branch. Remote-tracking refs reflect the last fetch. Use `--offline` for local browsing.
+- Cache files may contain project source. The default cache is under `%LOCALAPPDATA%\CodeAtlas` on Windows and `~/Library/Caches/CodeAtlas` on macOS. Use `--cache-dir` or `--no-cache` on the command line. The review delta budget is separate from branch snapshots and Git objects.
+- GitHub features use your configured access. Choose the review account under **Project settings → Git & GitHub**. The update account is separate under **Desktop settings → Updates**. Close project windows before installing a signed update.
+
+## Help and development
+
+[Build and test](CONTRIBUTING.md) · [Performance](PERFORMANCE.md) · [Report a sensitive issue](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [MIT license](LICENSE)
+
+For troubleshooting choose **Save diagnostics ZIP…** in Project or Desktop settings before exiting. The archive is saved locally. Review `summary.txt` before sharing any excerpt.
+
+Detailed guides in Russian cover [desktop settings](docs/desktop.md), [Git and code review](docs/git.md), [Unity and caching](docs/indexing.md), [developer tooling](docs/development.md), [distribution](desktop/DISTRIBUTION.md) and [a future team service](STUDIO.md).

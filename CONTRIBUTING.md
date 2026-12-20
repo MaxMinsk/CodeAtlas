@@ -1,0 +1,30 @@
+# Contributing to CodeAtlas
+
+Start with the [Starfall demo](README.md#try-the-demo-from-source). A regular Git clone is enough to test browsing. You only need a GitHub account when testing authenticated workflows.
+
+## Local checks
+
+Use Git, Node.js 24 and the .NET SDK in [global.json](global.json). Run from the repository root.
+
+```sh
+npm ci
+npm run lint
+npm run test:quick
+dotnet run --project tests/Unit -c Release
+dotnet build -c Release -o .atlas/test-backend
+node tests/preview.mjs .atlas/test-backend/CodeAtlas.dll
+node tests/incremental.mjs .atlas/test-backend/CodeAtlas.dll
+```
+
+- **Backend** builds a snapshot per Git revision. Start in `IndexSession.cs` for progress and publication, `Index.cs` for Roslyn, `UnityGraph.cs` for assembly ownership and `ReviewHub.cs` for review sessions. Compare changes with a full build and a warm cache. See [benchmarks](PERFORMANCE.md).
+- **Web UI** lives in `wwwroot`. Change source modules rather than generated files under `wwwroot/vendor`. Rebuild Markdown dependencies with `npm run assets:markdown`. Test keyboard navigation and narrow windows.
+- **Desktop** uses Rust and Tauri. Install the stable Rust toolchain and native build tools. Windows requires the MSVC C++ workload, Windows SDK and WebView2. On macOS use Xcode command line tools. Run `npm run desktop:prepare`, then `cargo test --locked --manifest-path desktop/Cargo.toml --features custom-protocol` and `node tests/launcher-acl.mjs`. To launch the app run `npm run desktop:dev`.
+
+## Pull requests
+
+1. Create a branch and keep each change focused. Use English for source comments and UI text. Keep multilingual test fixtures where they verify Unicode behavior.
+2. Add a regression test using a temporary repository or the included sample. Use fictional names, commit messages and addresses such as `author@example.invalid`. Avoid network calls and live PR comments in tests.
+3. Describe the user-visible change, commands run and platforms tested. Include before and after numbers for performance changes, along with revision, cache state, file count, worker count and peak memory.
+4. Exclude credentials, local paths, diagnostics archives, private project metadata, Unity binaries and caches. Check screenshots for account names and repository details. For sensitive reports follow [SECURITY.md](SECURITY.md).
+
+Changes are reviewed under the [MIT license](LICENSE). Keep license notices for third-party code and assets. Only maintainers prepare releases.

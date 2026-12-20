@@ -1,59 +1,52 @@
-# CodeAtlas · план улучшений
+# CodeAtlas roadmap
 
-## 0.7.0 — открыть Unity-проект из Git без запуска Unity
+The desktop app is the current priority. The repository stays private until the owner approves a separate visibility change. Preparing a build, signing a package and publishing a release are separate actions.
 
-- [x] Восстановить граф по asmdef, asmref, настройкам и пакетам выбранного коммита. Показать источник DLL и недостающие зависимости.
-- [x] Добавить [карту сборок](docs/indexing.md#карта-сборок) с группировкой по фичам, размером узлов по числу строк C# и переходом в .asmdef.
-- [x] Добавить ветвление в Commits, сохранение позиции журнала и переход из изменений к сборкам на том же SHA.
-- [x] Обновить знак CodeAtlas и добавить переключение Indigo, Graphite и Rider в настройках.
-- [x] Сравнить с Bee на одном SHA Cuesta в чистом клоне и с кэшем DLL. Проверить цели переходов, usages, вызовы и реализации. [Результаты](PERFORMANCE.md)
-- [x] Проверять ссылки на строки подсказок при чтении снимка. Исправить выделение метода в сигнатуре вида `RunTools.Run()`.
-- [x] Проверить смену ревизий и пиковую память на синтетическом проекте из 42 000 файлов в Windows.
-- [x] Проверить установщик и запуск упакованного бэкенда на Apple Silicon в [GitHub Actions](https://github.com/MaxMinsk/CodeAtlas/actions/runs/50608988501).
-- [ ] На большом рабочем проекте под Apple Silicon замерить смену PR, пиковую память и восстановление после удаления кэша.
+## Indexing performance
 
-## Надёжность ревью и диагностики
+- [x] Time Git preparation, declarations, references and cache reads and writes. Measure CPU, peak process memory and time to the first semantic file separately from result verification.
+- [x] Compare syntax batches, Roslyn concurrent builds, retaining semantic models and parallel file analysis with 1, 2, 4 and 8 workers. Preserve the order of symbols and graph edges.
+- [x] Benchmark 420 assemblies and revision switching. Check that changing a file in one leaf assembly reuses the other 419 assemblies.
+- [x] Compare per-file diagnostics with shared declarations and whole-compilation diagnostics on 500, 1,000, 2,000 and 4,000 files, including missing dependencies. Use assembly diagnostics after token publication from 2,000 files. [Measurements and commands](PERFORMANCE.md)
+- [ ] Compare independent assembly scheduling with parallelism inside assemblies under a shared worker budget. Check cross-assembly references and stable diagnostic order.
+- [ ] Compare pipelined Git reads and parsing with the current streaming pass. Evaluate a bounded cache of semantic models and isolation of mutable graph data in incremental PR updates.
+- [ ] On a production-size Apple Silicon project, measure cold, warm and recovered caches with 1, 2, 4 and 8 workers. Include search latency during indexing, concurrent PRs, memory pressure and return trips from Code to Review.
 
-- [x] Добавить проверки .NET, Rust и JS на PR и main. Зафиксировать серию SDK для Roslyn, включить ESLint и проверку типов для первых модулей.
-- [x] Разделить лимиты локального Git и GitHub, убрать блокирующую проверку gh. Проверить доступ к истории и локальному diff при медленном GitHub.
-- [x] Типизировать состояния PR и Unity в диагностике. Для 502 сохранять категорию и тип ошибки без содержимого запросов.
-- [x] Унифицировать ключи кэша для путей Windows, проверить конкурирующие записи и очистку временных файлов. Объединить проверку путей и имён репозиториев, обработать некорректные даты blame.
-- [x] Подтвердить [успешный запуск проверок](https://github.com/MaxMinsk/CodeAtlas/actions/runs/50608988504) в GitHub Actions. Расширить проверку типов с 8 до 19 модулей.
+## Preparing for public access
 
-## После 0.7.0 — упрощение поддержки
+### Ownership and distribution
 
-- [x] Добавить [тесты](tests/Unit) для SnapshotCodec, TypeHints, ReviewDelta и SemanticComparer. Вынести кодирование подсказок в Indexing и проверить чтение кэша 0.7.0 [двумя сборками](docs/development.md).
-- [x] Отделить вызовы Tauri редактора от app.js и projects.js. Вынести выбор сборок из reviews.js и проверить отмену при быстром переключении карт.
-- [ ] Дальше разделять Git, Unity, индексацию и ревью. Отделить данные diff от разметки, проверить перезапуск после сбоя desktop и синхронизацию настроек окон.
-- [ ] Вернуться к серверному режиму и GitHub Login после стабилизации локальной версии.
+- [x] Add the MIT license, package metadata and [third-party notice index](THIRD_PARTY_NOTICES.md). Include installed runtime notices and a target-specific Rust dependency inventory in desktop staging.
+- [ ] Confirm the copyright attribution, code ownership, sample content, logo and rights to redistribute all bundled components with the owner. Review the final Windows and macOS notice files against the installers. Keep Unity DLLs and project caches out of distribution.
 
-## Эксперименты с ускорением индексации
+### Privacy and release controls
 
-- [x] Разложить холодный запуск по этапам Git, разбора, объявлений и ссылок. Измерять время, CPU и пик RSS отдельно от проверки результата.
-- [x] Сравнить пакетный разбор C# и встроенный параллелизм Roslyn на Cuesta с Bee и синтетическом проекте из 42 000 файлов.
-- [x] Сравнить обработку объявлений и ссылок на 1, 2, 4 и 8 потоках. Проверить порядок символов, вызовов, реализаций, подсказок и диагностик. [Замеры и команды для повтора](PERFORMANCE.md).
-- [x] Измерить время до первого файла, пик памяти и стоимость смены ревизий на 420 сборках. Проверить повторное использование 419 сборок при правке одного файла.
-- [x] Сравнить диагностику Roslyn по файлам и на всю сборку. Для 4 200 файлов в одной сборке получилось 5,85 и 2,38 с на четырёх потоках. На Cuesta выигрыша нет.
-- [ ] Найти порог для перехода к диагностике на всю сборку. Проверить на 500, 1 000, 2 000 и 4 000 файлов, в том числе при отсутствующих DLL. Сверить ошибки, расход памяти и время до подсветки первого файла.
-- [ ] Повторить серию на рабочем Mac с миллионами строк. Проверить 1, 2, 4 и 8 потоков при холодном запуске, отзывчивость поиска во время индексации и пик памяти при одновременном открытии PR.
-- [ ] Сравнить обработку файлов внутри сборки с одновременным анализом независимых asmdef в пределах общего лимита потоков. Проверять совпадение графа и диагностик с последовательным режимом.
-- [ ] Сравнить конвейер чтения Git и разбора с текущим проходом. Проверить ограниченный кэш SemanticModel на крупных файлах и изоляцию изменяемых данных при параллельном расчёте дельт PR.
+- [x] Replace private project identifiers in tracked examples and performance notes. Capture the README screenshot from the bundled sample.
+- [x] Add CI checks for local home paths, unintended artifacts, source language and local documentation links. Preserve Unicode search, filename and diff fixtures.
+- [x] Scan locally available Git history with Gitleaks and review identifiers. Review release descriptions and issue counts. The scan did not flag credentials. Older commits still contain internal project names.
+- [ ] Choose between a separate clean public repository and a reviewed history export. Review all refs, commit metadata, prior releases and their contents, workflow logs and artifacts, and any issue or PR attachments. Recheck the proposed public tree and its reachable history. Do not expose old artifacts by changing visibility prematurely.
+- [x] Run pull request checks with read-only permissions and no signing jobs. Restrict packaging to main or matching version tags on main history in the upstream repository. Create draft releases only on tags, independent of visibility.
+- [ ] Confirm branch and tag protections, signing permissions, a private reporting channel and the final public release process on GitHub. Exercise a fork PR with no repository secrets.
 
-## Подготовка к открытию репозитория
+### Documentation and verification
 
-До отдельного решения владельца репозиторий остаётся приватным. Сначала закрыть пункты 1–3, затем провести проверку на чистой машине.
+- [x] Provide an English [README](README.md), [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md), benchmarks and roadmap. Document setup, Unity limitations, diagnostics and local storage.
+- [ ] Provide English versions of the remaining detailed Russian reference guides. Check the links and commands on both operating systems.
+- [x] Omit authorization headers for anonymous GitHub release downloads and preserve explicit account selection.
+- [ ] Verify a fresh checkout, installation and signed update on Windows x64 and macOS arm64. Test public downloads without a GitHub account, plus separate access to private project repositories.
+- [ ] Obtain owner approval before opening the repository. Verify public clone, README images and downloads after publication.
 
-1. **Права и лицензия**
-   - [ ] Подтвердить права на код, логотип и примеры. Согласовать правообладателя и год, добавить MIT в `LICENSE`, указать лицензию в README и манифестах.
-   - [ ] Сверить лицензии поставляемых компонентов .NET, Rust, JS, шрифтов и иконок. Собрать уведомления для репозитория и установщиков. Исключить сторонние DLL Unity и рабочие кэши.
-2. **Приватные данные**
-   - [ ] Проверить всю историю Git, ветки, теги, результаты Actions, релизы, issues и PR. Прогнать сканер секретов, отозвать обнаруженные ключи и проверить очистку повторно.
-   - [ ] Заменить внутренние названия, пути, адреса, скриншоты и данные замеров синтетическими примерами. Отдельно проверить `PERFORMANCE.md`, тесты и архивы диагностики.
-3. **Английский язык и участие**
-   - [ ] Написать английский README с демонстрацией, установкой, запуском из исходников, ограничениями Unity и описанием локального хранения данных. Перевести документацию и шаблоны GitHub.
-   - [ ] Проверить комментарии, документацию к коду и сообщения в C#, Rust, JS и скриптах. Убрать русские комментарии. В CI отделить эту проверку от тестовых строк с Unicode, чтобы сохранить покрытие нелатинских путей и поиска.
-   - [ ] Добавить `CONTRIBUTING.md` и `SECURITY.md` с приватным каналом для сообщений и правилами передачи обезличенной диагностики.
-4. **Проверка перед открытием**
-   - [ ] Адаптировать условие `github.event.repository.private` в [desktop.yml](.github/workflows/desktop.yml). Проверять PR из форков без секретов и прав записи. Оставить подпись и публикацию только доверенным сборкам.
-   - [ ] Проверить чистый клон, сборку, установку и обновление без авторизации в GitHub на Windows x64 и macOS arm64. Сохранить проверку подписей обновлений и отдельный вход для приватных проектов.
-   - [ ] После согласования с владельцем сменить видимость и повторно проверить анонимный доступ к README, клону и последнему релизу.
+## Maintainability
+
+- [x] Cover snapshot and hint encoding, delta reuse and semantic comparison with unit tests. Preserve compatibility with 0.7.0 cache data.
+- [x] Separate desktop editor calls and review assembly selection from the main UI modules. Handle cancellation on fast navigation.
+- [ ] Separate diff data from rendering, exercise desktop recovery after an unexpected backend exit and verify settings synchronization across windows.
+- [ ] Continue extracting Git, Unity and indexing responsibilities into independently tested components.
+- [ ] Revisit [centralized indexing and GitHub sign-in](STUDIO.md) after stabilizing local workflows.
+
+## Delivered in 0.7.0
+
+- Reconstruct Unity assembly graphs from Git, expose missing dependencies and compare with Bee on the same revision. [Validation notes](docs/benchmarks.ru.md)
+- Explore the assembly map and open assembly definitions. Browse commit lanes and jump to assemblies at the selected SHA. Switch between Indigo, Graphite and Rider.
+- Separate Git and GitHub limits, improve timeout diagnostics, coordinate disk cache writes and validate revision paths, blame dates and cached hint IDs.
+- Add .NET, Rust, lint and JS tests for main and pull requests. Exercise the packaged Apple Silicon backend in CI.

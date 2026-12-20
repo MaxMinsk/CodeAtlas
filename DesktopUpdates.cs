@@ -83,8 +83,7 @@ internal sealed partial class GithubReviews
                     "/releases/assets/"+asset.GetProperty("id").GetInt64());
                 request.Headers.UserAgent.ParseAdd("CodeAtlas/1.0");
                 request.Headers.Accept.ParseAdd("application/octet-stream");
-                request.Headers.Authorization=github.selected!=null ? await github.AccountAuthorization(token) :
-                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",github.accessToken);
+                await github.AuthorizeRequest(request,token);
                 using var response=await Http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token);
                 // Never forward credentials to GitHub's asset storage.
                 using var storage=new HttpClient(new HttpClientHandler { AllowAutoRedirect=false });

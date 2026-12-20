@@ -4,6 +4,13 @@ obj/
 node_modules/
 .vs/
 .idea/
+.env
+.env.local
+*.pfx
+*.p12
+*.key
+CodeAtlas-diagnostics-*.zip
+release-assets/
 desktop/backend/
 desktop/gen/
 desktop/target/

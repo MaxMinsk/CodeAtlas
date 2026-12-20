@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { writeNotices } from './notices.mjs'
 
 const desktop = dirname(fileURLToPath(import.meta.url))
 const root = resolve(desktop, '..')
@@ -31,10 +32,12 @@ if (action!=='bundle') {
   run('dotnet',['publish','CodeAtlas.csproj','-c','Release','-r',platform+'-'+cpu,
     '--self-contained','true','-p:PublishSingleFile=false','-p:PublishTrimmed=false',
     '-p:DebugType=None','-p:DebugSymbols=false','-o',backend],root)
+  writeNotices(root,backend)
   for (const asset of ['atlas.svg','icons.svg','jetbrains.woff2','theme.js','themes.css'])
     copyFileSync(join(root,'wwwroot',asset),join(desktop,'ui',asset))
 }
-for(const file of [executable,join(backend,'wwwroot','index.html'),join(backend,'Microsoft.CodeAnalysis.CSharp.dll')])
+for(const file of [executable,join(backend,'wwwroot','index.html'),join(backend,'Microsoft.CodeAnalysis.CSharp.dll'),
+  ...['LICENSE','THIRD_PARTY_NOTICES.md','DOTNET-NOTICES.txt','RUST-NOTICES.txt'].map(name=>join(backend,name))])
   if(!existsSync(file))throw Error('Incomplete desktop runtime. Run npm run desktop:prepare.')
 if(action!=='prepare'){
   const config=JSON.parse(readFileSync(join(desktop,'tauri.conf.json'),'utf8'))

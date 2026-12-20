@@ -32,6 +32,7 @@ jobs:
           global-json-file: global.json
       - name: Check the frontend
         run: |
+          node tests/repository-hygiene.mjs
           npm ci
           npm run lint
           npm run test:quick

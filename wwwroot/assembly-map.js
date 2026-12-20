@@ -6,7 +6,7 @@ function category({name,path}){
 }
 
 // Numeric IDs belong to one snapshot. A group may legitimately share its name
-// with a member (e.g. Cuesta.Map), so never use display names as group IDs.
+// with a member (e.g. Atlas.Map), so never use display names as group IDs.
 export function assemblyMap(assemblies){
   const units=assemblies.map((a,i)=>({...a,i,type:category(a),lines:a.lines??0,refs:[],used:[]}))
   const byName=new Map(units.map(n=>[n.name,n]))

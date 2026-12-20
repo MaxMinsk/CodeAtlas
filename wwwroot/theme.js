@@ -5,7 +5,7 @@
   const key='atlas.theme'
   const invoke=window.__TAURI__?.core?.invoke
   const root=document.documentElement
-  let request=0,pending=Promise.resolve(),warning=''
+  let request=0,read=0,pending=Promise.resolve(),warning='',unsaved=false
   function apply(value){
     root.dataset.theme=themes.includes(value)?value:'indigo'
     document.querySelectorAll('atlas-themes').forEach(picker=>picker.sync())
@@ -15,25 +15,31 @@
   }
   function choose(theme){
     const id=++request
+    unsaved=false
     warning=''
     if(!remember(theme)&&!invoke)warning='Theme applies to this tab only.'
     apply(theme)
     if(!invoke)return
     pending=pending.then(()=>invoke('desktop_theme',{theme})).catch(()=>{
       if(id!==request)return
+      unsaved=true
       warning='Could not save the desktop theme. The change applies to this window.'
       apply(theme)
     })
   }
   async function refresh(){
-    const id=request
+    const id=request,attempt=++read
     await pending
-    if(id!==request||warning)return
+    if(id!==request||attempt!==read||unsaved)return
     try{
       const theme=await invoke('desktop_theme',{theme:null})
-      if(id===request&&themes.includes(theme)){remember(theme);apply(theme)}
+      if(id===request&&attempt===read&&themes.includes(theme)){
+        warning=''
+        remember(theme)
+        apply(theme)
+      }
     }catch{
-      if(!id){warning='Desktop theme unavailable. Using the local preference.';apply(root.dataset.theme)}
+      if(!id&&!request&&attempt===read){warning='Desktop theme unavailable. Using the local preference.';apply(root.dataset.theme)}
     }
   }
   try{apply(localStorage.getItem(key))}catch{apply('indigo')}

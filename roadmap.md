@@ -8,8 +8,9 @@ The desktop app is the current priority. The repository stays private until the 
 - [x] Compare syntax batches, Roslyn concurrent builds, retaining semantic models and parallel file analysis with 1, 2, 4 and 8 workers. Preserve the order of symbols and graph edges.
 - [x] Benchmark 420 assemblies and revision switching. Check that changing a file in one leaf assembly reuses the other 419 assemblies.
 - [x] Compare per-file diagnostics with shared declarations and whole-compilation diagnostics on 500, 1,000, 2,000 and 4,000 files, including missing dependencies. Use assembly diagnostics after token publication from 2,000 files. [Measurements and commands](PERFORMANCE.md)
-- [ ] Compare independent assembly scheduling with parallelism inside assemblies under a shared worker budget. Check cross-assembly references and stable diagnostic order.
-- [ ] Compare pipelined Git reads and parsing with the current streaming pass. Evaluate a bounded cache of semantic models and isolation of mutable graph data in incremental PR updates.
+- [x] Compare independent assembly scheduling with parallelism inside assemblies under a shared worker budget. Check cross-assembly references and stable diagnostic order.
+- [x] Compare pipelined Git reads and parsing with the existing streaming pass. Retain the current stream after measuring three layouts.
+- [ ] Evaluate a bounded cache of semantic models and isolation of mutable graph data in incremental PR updates.
 - [ ] On a production-size Apple Silicon project, measure cold, warm and recovered caches with 1, 2, 4 and 8 workers. Include search latency during indexing, concurrent PRs, memory pressure and return trips from Code to Review.
 
 ## Preparing for public access
@@ -40,7 +41,10 @@ The desktop app is the current priority. The repository stays private until the 
 
 - [x] Cover snapshot and hint encoding, delta reuse and semantic comparison with unit tests. Preserve compatibility with 0.7.0 cache data.
 - [x] Separate desktop editor calls and review assembly selection from the main UI modules. Handle cancellation on fast navigation.
-- [ ] Separate diff data from rendering, exercise desktop recovery after an unexpected backend exit and verify settings synchronization across windows.
+- [x] Separate Git patch parsing, line coordinates, blame resolution and counts from diff rendering. Test deleted lines, metadata, empty ranges and ambiguous blame matches.
+- [x] Verify theme synchronization between launcher and editor on focus. Retry failed native reads and ignore late replies after a newer choice.
+- [x] Test reopening a cached project after terminating its isolated backend. The Windows test recovered the same revision on the same port with a cache hit.
+- [ ] Exercise native window recovery and unsent draft retention on Windows and macOS.
 - [ ] Continue extracting Git, Unity and indexing responsibilities into independently tested components.
 - [ ] Revisit [centralized indexing and GitHub sign-in](STUDIO.md) after stabilizing local workflows.
 

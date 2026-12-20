@@ -230,6 +230,20 @@ try{
   const restart=desktop(['--offline','--ref','main'])
   assert.equal(await restart.address(),address)
   await restart.close()
+  // Interrupt only our isolated fixture process, without the normal stdin close.
+  const recoverArgs=['--offline','--ref','main','--cache-dir',join(workspace,'recovery-cache')]
+  const interrupted=desktop(recoverArgs)
+  await ready(await interrupted.address(),primary)
+  assert(interrupted.child.kill('SIGKILL'))
+  await interrupted.closed
+  running.delete(interrupted)
+  const reopened=desktop(recoverArgs)
+  assert.equal(await reopened.address(),address)
+  const restored=await ready(address,primary)
+  assert.equal(restored.stats.cache.state,'hit')
+  assert.equal(restored.stats.progress.errors,0)
+  await reopened.close()
+  console.log('PASS reopen after abrupt backend exit restores the correct cached revision')
   assert.deepEqual(readdirSync(cwd),[],'Desktop should work without writing to its working directory')
   assert.throws(()=>execFileSync(command,[...entry,'--desktop','--repo',repo,'--port','5318'],{cwd,env,stdio:'pipe',timeout:5000}),
     error=>error.status===2 && error.stderr.toString().includes('omit --port'))

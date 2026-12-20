@@ -91,16 +91,20 @@ markdown.renderer.rules.markdown_checkbox=(tokens,index)=>
 markdown.renderer.rules.heading_close=(tokens,index,opts,env)=>{
   const slug=tokens[index-2].attrGet('data-md-anchor')
   return ' <a class="md-heading-link" data-md-heading="'+escape(slug)+'" href="'+escape(fragmentFor({path:env.path,anchor:slug}))+
-    '" aria-label="Link to heading">#</a></'+tokens[index].tag+'>\n'
+    '" data-md-destination="'+escape(env.path+'#'+slug)+'" aria-label="Link to heading">#</a></'+tokens[index].tag+'>\n'
 }
 
 markdown.renderer.rules.link_open=(tokens,index,opts,env)=>{
   const token=tokens[index]
-  const target=resolveMarkdownLink(token.attrGet('href')||'',env.path)
+  const href=token.attrGet('href')||''
+  const target=resolveMarkdownLink(href,env.path)
+  if(!target)return '<a class="md-invalid-link" aria-disabled="true">'
   const title=token.attrGet('title')
-  const attributes=title?' title="'+escape(title)+'"':''
-  if(target?.external)return '<a href="'+escape(target.external)+'" target="_blank" rel="noopener noreferrer"'+attributes+'>'
-  if(!target)return '<a class="md-invalid-link" aria-disabled="true"'+attributes+'>'
+  // Keep a range such as #L4-L8 visible even though navigation starts at L4.
+  const destination=target.external||target.path+(target.anchor?'#'+target.anchor:
+    target.line?'#'+decode(href.slice(href.indexOf('#')+1)):'')
+  const attributes=' data-md-destination="'+escape(destination)+'"'+(title?' data-md-caption="'+escape(title)+'"':'')
+  if(target.external)return '<a href="'+escape(target.external)+'" target="_blank" rel="noopener noreferrer"'+attributes+'>'
   const id=env.links.push(target)-1
   return '<a href="'+escape(fragmentFor(target))+'" data-md-link="'+id+'"'+attributes+'>'
 }
@@ -111,7 +115,7 @@ markdown.renderer.rules.image=(tokens,index,opts,env)=>{
   const label=escape(alt||'Image')
   const target=resolveMarkdownLink(token.attrGet('src')||'',env.path)
   if(target?.external){
-    return '<a class="md-external-image" href="'+escape(target.external)+'" target="_blank" rel="noopener noreferrer">'+label+' (external image)</a>'
+    return '<a class="md-external-image" href="'+escape(target.external)+'" data-md-destination="'+escape(target.external)+'" target="_blank" rel="noopener noreferrer">'+label+' (external image)</a>'
   }
   if(!target?.path || target.anchor || target.line)return '<span class="md-image-unavailable">'+label+' (image unavailable)</span>'
   const src='/api/markdown-image?'+new URLSearchParams({sha:env.sha,path:target.path})
@@ -148,7 +152,7 @@ for(const type of ['th','td']){
 const allowedTags=['a','blockquote','br','button','code','del','div','em','figure','h1','h2','h3','h4','h5','h6',
   'hr','img','input','li','ol','p','pre','s','span','strong','table','tbody','td','th','thead','tr','ul']
 const allowedAttrs=['alt','aria-disabled','aria-label','checked','class','data-md-anchor','data-md-copy',
-  'data-md-heading','data-md-link','data-md-mermaid','decoding','disabled','href','id','loading','rel','src','start','target',
+  'data-md-heading','data-md-link','data-md-destination','data-md-caption','data-md-mermaid','decoding','disabled','href','id','loading','rel','src','start','target',
   'title','type']
 
 function diagram(figure,text,signal){
@@ -217,7 +221,12 @@ export function mountMarkdown(element,{path,sha,text,anchor,openLink,toast}){
   if(anchor)requestAnimationFrame(()=>{if(!signal.aborted)toHeading(anchor)})
 
   article.addEventListener('click',async event=>{
-    if(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return
+    if(event.target.closest('.md-invalid-link')){
+      toast?.('This link has an unsupported address or points outside the repository.')
+      return
+    }
+    // Local links are snapshot routes. Letting the webview handle a Cmd/Ctrl
+    // click as a new window would leave the file pane on the old document.
     const heading=event.target.closest('[data-md-heading]')
     if(heading){
       event.preventDefault()
@@ -233,7 +242,7 @@ export function mountMarkdown(element,{path,sha,text,anchor,openLink,toast}){
         if(!toHeading(target.anchor))toast?.('Heading not found.')
       }else{
         try{await openLink?.(target)}
-        catch(error){toast?.(error?.message||'Could not open this link.')}
+        catch(error){toast?.(target.path+' · '+(error?.message||'Could not open this link.'))}
       }
       return
     }

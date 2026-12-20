@@ -6,7 +6,7 @@ import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,r
 import {tmpdir} from 'node:os'
 import {delimiter,join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
-import {inflateRawSync} from 'node:zlib'
+import {report} from './diagnostics-zip.mjs'
 
 const atlas=resolve(process.argv[2]??'bin/Release/net10.0/CodeAtlas.dll')
 const temp=realpathSync(mkdtempSync(join(tmpdir(),'CodeAtlas PR fetch ')))
@@ -105,18 +105,6 @@ function fixture(){
   const path=Object.keys(env).find(k=>k.toLowerCase()==='path')
   env[path]=bin+delimiter+env[path]
   return {primary,early,head}
-}
-
-async function report(address){
-  const response=await fetch(address+'/api/diagnostics.zip')
-  assert.equal(response.status,200)
-  const zip=Buffer.from(await response.arrayBuffer())
-  const entry=zip.readUInt32LE(zip.length-6)
-  assert.equal(zip.subarray(entry+46,entry+46+zip.readUInt16LE(entry+28)).toString(),'diagnostics.json')
-  const header=zip.readUInt32LE(entry+42)
-  const data=header+30+zip.readUInt16LE(header+26)+zip.readUInt16LE(header+28)
-  const bytes=zip.subarray(data,data+zip.readUInt32LE(entry+20))
-  return JSON.parse((zip.readUInt16LE(entry+10)===8?inflateRawSync(bytes):bytes).toString())
 }
 
 async function run({primary,early,head},first){

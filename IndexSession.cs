@@ -85,7 +85,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         publication=new(name,data),stage=ProgressStage,disk=DiskStatus,unityHealth=UnityStatus,peak=PeakMiB
     };
 
-    public IResult Status(string? sha,bool? details,string? path,bool? preview,string serverId,int uptime,object? monitor,string? githubRepository,IndexSession main)
+    public IResult Status(string? sha,bool? details,string? path,bool? preview,string serverId,int uptime,ReviewIndex.MonitorState? monitor,string? githubRepository,IndexSession main)
     {
         var pending=Volatile.Read(ref browsing);
         var (name,data) = Published;
@@ -100,7 +100,8 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             timings=Timings,overlay=data?.IsOverlay,FullReason,Changes,
             elapsed=Math.Round(elapsed.Elapsed.TotalSeconds,1), uptime,
             memory=SampleMemory(), peak=Volatile.Read(ref peak), managed=GC.GetTotalMemory(false)/1048576,
-            serverId, repositoryKey=git.RepositoryKey, githubRepository, monitor, review, incremental=data?.Incremental, unityMode=options.Unity, unityPack=data?.Unity?.UsesPack, unity=data?.Unity?.Summary,
+            serverId, repositoryKey=git.RepositoryKey, previousRepositoryKey=git.PreviousRepositoryKey,
+            githubRepository, monitor, review, incremental=data?.Incremental, unityMode=options.Unity, unityPack=data?.Unity?.UsesPack, unity=data?.Unity?.Summary,
             mainBranch=mainName,mainSha=published?.Sha??main.Target,mainReady=published!=null,
             defaultBranch=options.Ref,mainError=main.Failure!=null,mainBusy=main.Busy,
             canFetch=!options.Offline&&!options.Demo,lastFetchSuccess=fetchState.LastSuccess,
@@ -292,7 +293,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         }
         else if (unity != null)
         {
-            unity.CountFiles(next.Files.Keys);
+            if (!next.DocumentsOnly) unity.CountFiles(next.Files.Values);
             next.Incremental=new("hit",0,unity.ActiveNames.Length,parent?.Sha);
         }
         token.ThrowIfCancellationRequested();

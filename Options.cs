@@ -9,6 +9,7 @@ sealed class Options
     public int AutoFetch { get; private set; }
     public bool TextOnly { get; private set; }
     public bool Unity { get; private set; }
+    public bool UnityAuto { get; private set; }
     public string? UnityRefs { get; private set; }
     public string? ExportUnityRefs { get; private set; }
     public bool Benchmark { get; private set; }
@@ -42,6 +43,7 @@ sealed class Options
           --define A,B         additional C# preprocessor symbols
           --dll /path/to.dll   read assembly metadata for Roslyn (repeatable)
           --unity              build assembly graph from Git, no Editor required
+          --unity-auto         use Desktop detection of local Editor and package metadata
           --unity-refs DIR     use a local Unity project, a pack or installed Editor modules
           --export-unity-refs DIR
                                save a portable reference pack from --unity-refs and exit
@@ -97,6 +99,7 @@ sealed class Options
                     o.Libraries.Add(dll);
                     break;
                 case "--unity": o.Unity = true; break;
+                case "--unity-auto": o.Unity = o.UnityAuto = true; break;
                 case "--unity-refs": o.Unity = true; o.UnityRefs = Path.GetFullPath(Value(),root); break;
                 case "--export-unity-refs": o.ExportUnityRefs = Path.GetFullPath(Value(),root); break;
                 case "--review-repo":

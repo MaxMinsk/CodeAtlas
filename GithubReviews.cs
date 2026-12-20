@@ -23,13 +23,12 @@ internal sealed partial class GithubReviews
     private readonly string repository;
     private readonly string repositoryPath;
     private readonly string? accessToken;
-    private readonly Lazy<string?> cli;
+    private readonly Lazy<Task<string?>> cli;
     private readonly GithubAvatars? avatars;
 
     public GithubReviews(string repository,GithubAccount? selected=null,GithubAvatars? avatars=null)
     {
-        if (!Regex.IsMatch(repository, @"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\z")
-            || repository.Split('/')[1] is "." or "..")
+        if (!ReviewHub.ValidRepository(repository))
             throw new ArgumentException("Select a GitHub repository in owner/name format.", nameof(repository));
 
         this.repository = repository;
@@ -39,10 +38,14 @@ internal sealed partial class GithubReviews
         accessToken = selected!=null ? null : new[] { "GH_TOKEN", "GITHUB_TOKEN" }
             .Select(Environment.GetEnvironmentVariable)
             .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();
-        cli = new Lazy<string?>(() => selected==null && accessToken is null ? FindAuthenticatedCli() : null);
+        cli = new(() => selected==null && accessToken is null ? FindAuthenticatedCli() : Task.FromResult<string?>(null));
     }
 
-    public string AuthMode => selected?.Mode ?? (accessToken is not null ? "token" : cli.Value is not null ? "gh" : "anonymous");
+    // Concurrent requests share one time-limited probe. Cancelling a request
+    // only cancels its wait, not discovery for every other reviewer request.
+    private Task<string?> Cli(CancellationToken token) => cli.Value.WaitAsync(token);
+    public async Task<string> AuthMode(CancellationToken token) =>
+        selected?.Mode ?? (accessToken is not null ? "token" : await Cli(token) is not null ? "gh" : "anonymous");
     public string AccountId { get; }=Guid.NewGuid().ToString("N");
 
     private static bool IsRequestedReviewer(JsonElement pull,string login)
@@ -67,7 +70,7 @@ internal sealed partial class GithubReviews
         var search = new StringBuilder($"repo:{repository} is:pr{stateFilter}");
         if (requested)
         {
-            if (AuthMode=="anonymous")
+            if (await AuthMode(token)=="anonymous")
                 throw new ReviewException(401,"Sign in to GitHub to see your review requests. Choose an account in Project settings → Git & GitHub.");
             search.Append(" review-requested:@me");
         }
@@ -128,7 +131,7 @@ internal sealed partial class GithubReviews
     {
         var result=await Request(repositoryPath+"/pulls?state=open&sort=updated&direction=desc&per_page=100",token);
         string? login=selected?.Login;
-        if(string.IsNullOrEmpty(login) && AuthMode!="anonymous" && result.Body.GetArrayLength()>2)
+        if(string.IsNullOrEmpty(login) && await AuthMode(token)!="anonymous" && result.Body.GetArrayLength()>2)
         {
             try { login=await Identity(token); }
             catch(ReviewException){ /* Leave the provider's recency order intact. */ }
@@ -176,7 +179,7 @@ internal sealed partial class GithubReviews
         var item = ParsePull(pull);
         string? author=null,readOnlyReason=null;
         if(Flag(pull,"locked")) readOnlyReason="This pull request is locked on GitHub.";
-        else if(AuthMode=="anonymous") readOnlyReason="No GitHub account is signed in for this review.";
+        else if(await AuthMode(token)=="anonymous") readOnlyReason="No GitHub account is signed in for this review.";
         else
         {
             try { author=await Identity(token); }
@@ -205,7 +208,7 @@ internal sealed partial class GithubReviews
         CancellationToken token)
     {
         string endpoint = PullPath(number);
-        if (AuthMode == "anonymous")
+        if (await AuthMode(token) == "anonymous")
             throw new ReviewException(401, "Sign in with GitHub CLI or set GH_TOKEN with pull request write access.");
         if (!IsSha(head) || string.IsNullOrEmpty(path) || path.Length > 4096
             || line < 1 || side is not ("LEFT" or "RIGHT") || string.IsNullOrWhiteSpace(body) || body.Length > 65536)
@@ -232,7 +235,7 @@ internal sealed partial class GithubReviews
     public async Task<ReviewComment> Reply(int number,ReplyRequest input,CancellationToken token)
     {
         string endpoint=PullPath(number);
-        if(AuthMode=="anonymous")throw new ReviewException(401,"Sign in to GitHub before replying.");
+        if(await AuthMode(token)=="anonymous")throw new ReviewException(401,"Sign in to GitHub before replying.");
         if(!IsSha(input.Head)||input.CommentId<=0||string.IsNullOrWhiteSpace(input.Body)||input.Body.Length>65536)
             throw new ReviewException(400,"Select a review thread and enter a reply of up to 65,536 characters.");
         var id=input.CommentId.ToString(CultureInfo.InvariantCulture);
@@ -343,7 +346,7 @@ internal sealed partial class GithubReviews
     {
         try
         {
-            if (cli.Value is string gh) return await RequestWithCli(gh, endpoint, payload, token);
+            if (await Cli(token) is string gh) return await RequestWithCli(gh, endpoint, payload, token);
 
             using var request = new HttpRequestMessage(payload is null ? HttpMethod.Get : HttpMethod.Post, ApiRoot + endpoint);
             request.Headers.UserAgent.ParseAdd("CodeAtlas/1.0");
@@ -432,7 +435,7 @@ internal sealed partial class GithubReviews
             ? "GitHub did not confirm the comment. Reload the pull request before trying again."
             : timedOut ? "GitHub took too long to respond. Try again." : "GitHub could not complete the request. Try again.");
 
-    private static string? FindAuthenticatedCli()
+    private static async Task<string?> FindAuthenticatedCli()
     {
         string executable = OperatingSystem.IsWindows() ? "gh.exe" : "gh";
         foreach (string entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
@@ -447,11 +450,11 @@ internal sealed partial class GithubReviews
             try
             {
                 // A stale inactive profile must not disable the active sign-in.
-                var status = RunCli(path, ["auth", "status", "--hostname", "github.com", "--active"], null,
-                    TimeSpan.FromSeconds(5), CancellationToken.None).GetAwaiter().GetResult();
+                var status = await RunCli(path, ["auth", "status", "--hostname", "github.com", "--active"], null,
+                    TimeSpan.FromSeconds(5), CancellationToken.None);
                 if (status.ExitCode!=0)
-                    status=RunCli(path, ["auth","status","--hostname","github.com"], null,
-                        TimeSpan.FromSeconds(5), CancellationToken.None).GetAwaiter().GetResult();
+                    status=await RunCli(path, ["auth","status","--hostname","github.com"], null,
+                        TimeSpan.FromSeconds(5), CancellationToken.None);
                 return status.ExitCode == 0 ? path : null;
             }
             catch (Exception ex) when (ex is OperationCanceledException or Win32Exception or IOException)

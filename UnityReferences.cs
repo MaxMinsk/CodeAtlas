@@ -25,6 +25,7 @@ sealed class UnityReferences
     private readonly string? beeProject;
     public bool IsPack => beeProject == null && !IsEditor;
     public bool IsEditor { get; }
+    public string? Managed { get; }
     private readonly HashSet<string> missing = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> missingPaths = new(StringComparer.Ordinal);
     private readonly Dictionary<string,FileStamp> inputs = new(StringComparer.Ordinal);
@@ -69,6 +70,22 @@ sealed class UnityReferences
     // every snapshot, including when Unity has recently imported another DAG.
     public bool CanReuse(string project,FileInfo[] firstResponses)
     {
+        if (IsEditor)
+        {
+            try
+            {
+                if (UnityHealth.Modules(project)!=Managed) return false;
+                int count=0;
+                foreach (var file in new DirectoryInfo(Managed!).EnumerateFiles("*.dll"))
+                {
+                    if (!EngineModule(file.FullName)) continue;
+                    if (!inputs.TryGetValue(file.FullName,out var stamp) || stamp!=FileStamp.Of(file)) return false;
+                    count++;
+                }
+                return count==inputs.Count;
+            }
+            catch(Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        }
         if (beeProject!=project || attemptedDags!=1 || Path.Exists(Path.Combine(project,ManifestName))
             || UnityHealth.Modules(project)!=null) return false;
         try
@@ -91,6 +108,12 @@ sealed class UnityReferences
         }
     }
     public bool Has(string name) => profiles.ContainsKey(name);
+    private bool EngineModule(string path)
+    {
+        var name=Path.GetFileNameWithoutExtension(path);
+        return (name is "UnityEngine" or "UnityEditor" || name.StartsWith("UnityEngine.",StringComparison.Ordinal)
+            || name.StartsWith("UnityEditor.",StringComparison.Ordinal)) && !sourceAssemblies.Contains(name);
+    }
     public bool HasPackage(string name) => packages.ContainsKey(name);
     public bool HasCore(string name) => Has(name)?Summary.CoreProfiles.Contains(name):Summary.FallbackCore;
     private Settings For(string name) => profiles.GetValueOrDefault(name,fallback);
@@ -122,12 +145,12 @@ sealed class UnityReferences
         if (UnityHealth.Modules(project) is {} managed)
         {
             IsEditor=true;
+            Managed=managed;
             foreach (var path in Directory.EnumerateFiles(managed,"*.dll"))
             {
-                var name=Path.GetFileNameWithoutExtension(path);
-                if ((name is "UnityEngine" or "UnityEditor" || name.StartsWith("UnityEngine.",StringComparison.Ordinal)
-                    || name.StartsWith("UnityEditor.",StringComparison.Ordinal)) && !sourceAssemblies.Contains(name))
-                    files.Add(path);
+                if (!EngineModule(path)) continue;
+                files.Add(path);
+                inputs[path]=FileStamp.Of(new FileInfo(path));
             }
             fallback=new Settings(["UNITY_EDITOR","UNITY_INCLUDE_TESTS"],files.ToArray(),[]);
             Key="editor:"+Fingerprint(files);

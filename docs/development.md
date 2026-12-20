@@ -4,7 +4,7 @@
 
 ## Запуск из исходников на macOS
 
-Понадобятся Git, доступ к приватному репозиторию и [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). Выберите версию SDK под свой Mac (Arm64 для Apple Silicon, x64 для Intel). Node.js, Docker и база данных для запуска не нужны.
+Понадобятся Git, доступ к приватному репозиторию и [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) версии 10.0.401 или более нового исправления серии 10.0.4xx. Выберите Arm64 для Apple Silicon. Node.js, Docker и база данных для запуска не нужны.
 
 ```bash
 git clone https://github.com/MaxMinsk/CodeAtlas.git
@@ -45,6 +45,14 @@ ASP.NET Core отдаёт файлы и результаты запросов. R
 
 ## Проверки
 
+`CodeAtlas.csproj` использует Roslyn из `Roslyn/bincore` выбранного SDK. Обновление SDK может изменить привязку символов и формат результатов. Поэтому `global.json` ограничивает выбор серией 10.0.4xx, а при смене компилятора ключ кэша меняется. После перехода на следующую серию проверьте снимки, дельты и [сравнение с Bee](../PERFORMANCE.md).
+
+В [CodeAtlas checks](../.github/workflows/checks.yml) на PR и push в main сначала выполняются проверки интерфейса, затем сборка backend и тесты на локальных репозиториях с имитацией GitHub. Завершающий этап проверяет Tauri с подготовленным backend. Workflow не публикует релизы.
+
+Для проверки UI локально выполните `npm ci`, `npm run lint` и `npm run test:quick` с Node.js 24. ESLint проверяет собственные скрипты. Список модулей с проверкой типов через TypeScript находится в `jsconfig.json`. Для запуска тестов Desktop нужны [зависимости сборки](../desktop/DISTRIBUTION.md).
+
+- `node tests/cache-robustness.mjs` проверяет параллельную запись и очистку кэша. `node tests/reviews.mjs` проверяет доступность локальной истории при медленном GitHub и диагностику 502 вместе с `node tests/diagnostics.mjs`.
+
 - `dotnet build Sample/Starfall.slnx` собирает тестовое решение.
 - `dotnet build -c Release` и затем `node tests/cache.mjs` проверяют кэш, восстановление, прогресс и диагностику на временном клоне.
 - `node tests/diff-pairing.mjs` проверяет выравнивание строк и подсветку. `node tests/semantic-comparer.mjs` проверяет разбор C# и переносы методов. Браузерные тесты `node tests/smart-diff.mjs` и `node tests/diff-folding.mjs` проверяют контекст, кэш, фильтры и комментарии. Настройка Playwright описана в `tests/review-switch.mjs`.
@@ -58,6 +66,7 @@ ASP.NET Core отдаёт файлы и результаты запросов. R
 - `node verify.mjs` проверяет API запущенного сервера на исходной версии демо. Для этой проверки нужен Node.js 20+.
 - `npm ci` и `node assets.mjs` нужны только для повторной подготовки шрифта и значков.
 - Для пересборки библиотек просмотра Markdown выполните `npm ci` и `npm run assets:markdown`. Готовые библиотеки уже включены в репозиторий.
+- Исходник знака CodeAtlas хранится в `wwwroot/atlas.svg`. После изменения выполните `npm run assets:icons`, чтобы пересобрать PNG, ICO и ICNS в `desktop/icons`.
 
 Для теста без рабочих исходников выполните следующие команды. Тест создаёт временный репозиторий с веткой develop, другой активной веткой и изменённым файлом в рабочем дереве. Уменьшите число 3000 для быстрого прогона.
 

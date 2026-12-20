@@ -2,7 +2,8 @@
 import {build} from 'esbuild'
 import {readFileSync, readdirSync, writeFileSync} from 'node:fs'
 const packages=new Set()
-for(const [source,target,format] of [['markdown-vendor.mjs','markdown','esm'],['mermaid-frame.js','mermaid-frame','iife']]){
+for(const [source,target,format] of [['markdown-vendor.mjs','markdown','esm'],['mermaid-frame.js','mermaid-frame','iife'],
+  ['graph-force.mjs','graph-force','esm']]){
   const result=await build({entryPoints:['frontend/'+source],outfile:'wwwroot/vendor/'+target+'.js',format,
     bundle:true,platform:'browser',target:'es2022',minify:true,legalComments:'eof',metafile:true,
     define:{'process.env.NODE_ENV':'"production"'}})

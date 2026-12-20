@@ -21,8 +21,7 @@ static class Desktop
 
     public static int PreferredPort(GitSource git)
     {
-        string root=OperatingSystem.IsWindows()?git.Root.ToUpperInvariant():git.Root;
-        var hash=SHA256.HashData(Encoding.UTF8.GetBytes(root));
+        var hash=SHA256.HashData(Encoding.UTF8.GetBytes(git.IdentityRoot));
         return 20000+(int)(BinaryPrimitives.ReadUInt32BigEndian(hash)%20000);
     }
 

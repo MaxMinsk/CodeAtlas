@@ -11,6 +11,8 @@ sealed class ReviewHub
     internal HistoryMetrics History { get; }=new();
     private long gitUntil;
     private const string DemoRepo="Demo/Starfall";
+    private enum Work { LocalGit, GitHub }
+    private static Work ProviderWork(string? source) => source=="github" ? Work.GitHub : Work.LocalGit;
 
     public static bool ValidRepository(string name) =>
         Regex.IsMatch(name,@"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\z")
@@ -85,7 +87,7 @@ sealed class ReviewHub
                     if (requested && github!=accounts.Github(repository))
                         throw new ReviewException(409,"The review account changed. Refresh your review requests.");
                     if (Local(repository)) Interlocked.Exchange(ref gitUntil,0);
-                    return new { repository, source="github",auth=github.AuthMode,github.AccountId, list };
+                    return new { repository, source="github",auth=await github.AuthMode(token),github.AccountId, list };
                 }
                 catch (ReviewException ex) when (!requested && Local(repository) && ex.Status is 401 or 403 or 404 or 422 or 429 or >=500)
                 {
@@ -98,7 +100,7 @@ sealed class ReviewHub
     }
 
     public void Map(WebApplication app,GitSource git,Func<string,bool> available,string serverId,ReviewIndex revisions,
-        Func<string,UnityGraph?> graph,Action accountReport)
+        Func<string,UnityGraph?> graph,Action<DiagnosticReport.EventKind,Exception?> report)
     {
         Branches.Map(app,git,available);
         string Snapshot(string sha)
@@ -106,28 +108,44 @@ sealed class ReviewHub
             if (!available(sha)) throw new ReviewException(409,"Snapshot changed. Reload the page.");
             return sha;
         }
-        var slots=new SemaphoreSlim(4);
-        async Task<IResult> Execute(Func<Task<object>> load,CancellationToken token)
+        // Keep the local history and diff budget available during slow API
+        // requests. Mixed operations take only one slot, never both.
+        var localSlots=new SemaphoreSlim(4,4);
+        var githubSlots=new SemaphoreSlim(4,4);
+        void LogFailure(Work work,Exception error)
         {
+            app.Logger.LogWarning("Review request failed with 502 ({Category}, {ExceptionType})",work,error.GetType().Name);
+            // Desktop retains structured diagnostic events, not console output.
+            report(work==Work.GitHub ? DiagnosticReport.EventKind.GitHubReviewFailed
+                : DiagnosticReport.EventKind.GitReviewFailed,error);
+        }
+        async Task<IResult> Execute(Work work,Func<Task<object>> load,CancellationToken token)
+        {
+            var slots=work==Work.GitHub ? githubSlots : localSlots;
             await slots.WaitAsync(token);
             try { return Results.Ok(await load()); }
-            catch (ReviewException e) { return Results.Json(new {error=e.Message,retryable=e.Retryable},statusCode:e.Status); }
+            catch (ReviewException e)
+            {
+                if (e.Status==502) LogFailure(work,e);
+                return Results.Json(new {error=e.Message,retryable=e.Retryable},statusCode:e.Status);
+            }
             catch (ArgumentException) { return Results.BadRequest(new {error="Invalid revision, file or filter."}); }
             catch (KeyNotFoundException) { return Results.NotFound(new {error="The selected revision or file was not found."}); }
             catch (OperationCanceledException) { return Results.Json(new {error="Request timed out."},statusCode:504); }
             catch (Exception e) when (e is InvalidOperationException or IOException or InvalidDataException or HttpRequestException)
             {
+                LogFailure(work,e);
                 return Results.Json(new {error="Could not read the review. Check Git objects and repository access."},statusCode:502);
             }
             finally { slots.Release(); }
         }
-        Task<IResult> Read(Func<object> fn,CancellationToken token) => Execute(()=>Task.Run(fn,token),token);
+        Task<IResult> Read(Func<object> fn,CancellationToken token) => Execute(Work.LocalGit,()=>Task.Run(fn,token),token);
         app.MapGet("/api/history",(string sha,int? offset,string? path,string? author,string? q,CancellationToken token)=>
             Read(()=>CommitReview.History(git,Snapshot(sha),offset??0,path,author,q),token));
         app.MapGet("/api/commit",(string sha,string id,CancellationToken token)=>
             Read(()=>CommitReview.Details(git,Snapshot(sha),id),token));
         app.MapGet("/api/commit/pull",(string sha,string id,CancellationToken token)=>
-            Execute(async ()=>{
+            Execute(!offline && !demo && origin!=null ? Work.GitHub : Work.LocalGit,async ()=>{
                 var hash=CommitReview.Resolve(git,Snapshot(sha),id);
                 if (origin==null || refs==null) return new {number=(int?)null};
                 if (!demo && !offline)
@@ -154,7 +172,8 @@ sealed class ReviewHub
         if(!offline && accounts.Repositories.Any())
             app.MapGet("/api/reviews/avatar/{id:long}",accounts.Avatars.Get);
         app.MapGet("/api/pulls",(string sha,string repo,string? state,string? author,string? q,int? page,
-            bool? refresh,bool? requested,CancellationToken token)=>Execute(()=>List(Snapshot(sha),repo,state??"open",author,q,
+            bool? refresh,bool? requested,CancellationToken token)=>Execute(demo && Local(repo) ? Work.LocalGit : Work.GitHub,
+                ()=>List(Snapshot(sha),repo,state??"open",author,q,
                 page??1,refresh==true,requested==true,token),token));
         // Bypass the GitHub semaphore for this local status lookup. Entries
         // live only while the corresponding request owns a slot.
@@ -162,7 +181,7 @@ sealed class ReviewHub
         app.MapGet("/api/pull/progress",(Guid progressId)=>
             Results.Ok(new { progress=reading.TryGetValue(progressId,out var state)?state.Snapshot():null }));
         app.MapGet("/api/pull",(string sha,string repo,int number,string source,string? knownDiff,Guid? progressId,CancellationToken token)=>
-            Execute(async ()=>{
+            Execute(ProviderWork(source),async ()=>{
                 Snapshot(sha);
                 if (number<=0) throw new ReviewException(400,"Invalid pull request number.");
                 if (source!="github") return await LocalProvider(repo).Details(sha,number,token);
@@ -174,13 +193,13 @@ sealed class ReviewHub
                 finally { reading.TryRemove(id,out _); }
             },token));
         app.MapGet("/api/pull/preview",(string sha,string repo,int number,string knownDiff,CancellationToken token)=>
-            Execute(()=> {
+            Execute(Work.LocalGit,()=> {
                 Snapshot(sha);
                 var preview=accounts.Github(repo).ReviewPreview(number,knownDiff);
                 return Task.FromResult<object>(new { preview });
             },token));
         app.MapGet("/api/pull/file",(string sha,string repo,int number,string head,string path,CancellationToken token)=>
-            Execute(async ()=>await LocalProvider(repo).File(Snapshot(sha),number,head,path,token),token));
+            Execute(Work.LocalGit,async ()=>await LocalProvider(repo).File(Snapshot(sha),number,head,path,token),token));
         GithubReviews? CommitSource(string sha,string repo,string source,int number,string head,string? id=null)
         {
             Snapshot(sha);
@@ -211,7 +230,7 @@ sealed class ReviewHub
             },token);
         });
         app.MapPost("/api/pull/history",(HttpRequest request,string sha,string repo,string source,int number,
-            string head,string path,int? offset,string? accountId,bool? full,string? through,CancellationToken token)=>Execute(async ()=>{
+            string head,string path,int? offset,string? accountId,bool? full,string? through,CancellationToken token)=>Execute(ProviderWork(source),async ()=>{
                 RequireSession(request);
                 CommitReview.ValidatePath(path);
                 if (!Local(repo)) throw new ReviewException(400,"Open this repository locally to read its file history.");
@@ -244,7 +263,7 @@ sealed class ReviewHub
                 scope=>origin!=null && accounts.Github(origin).ComparisonScope==scope,graph(sha),token),token));
         var sources=new ReviewSources();
         app.MapGet("/api/review/compare",(string sha,string path,string? id,int? number,string? head,
-            string? repo,string? source,string? accountId,CancellationToken token)=>Execute(async ()=>{
+            string? repo,string? source,string? accountId,CancellationToken token)=>Execute(ProviderWork(number!=null?source:null),async ()=>{
                 Snapshot(sha);
                 GithubReviews? github=null;
                 GitPulls? local=null;
@@ -266,21 +285,21 @@ sealed class ReviewHub
                 return result;
             },token));
         app.MapGet("/api/pull/commits",(string sha,string repo,string source,int number,string head,int? page,CancellationToken token)=>
-            Execute(async ()=>{
+            Execute(ProviderWork(source),async ()=>{
                 if (page<1) throw new ReviewException(400,"Invalid commit page.");
                 var provider=CommitSource(sha,repo,source,number,head);
                 return provider!=null ? await provider.Commits(number,head,page??1,token)
                     : await LocalProvider(repo).Commits(sha,number,head,page??1,token);
             },token));
         app.MapGet("/api/pull/commit",(string sha,string repo,string source,int number,string head,string id,CancellationToken token)=>
-            Execute(async ()=>{
+            Execute(ProviderWork(source),async ()=>{
                 var provider=CommitSource(sha,repo,source,number,head,id);
                 if (provider!=null) return await provider.PullCommitDetails(number,head,id,token);
                 var tip=await LocalProvider(repo).VerifyCommit(sha,number,head,id,token);
                 return CommitReview.Details(git,tip,id);
             },token));
         app.MapGet("/api/pull/commit/file",(string sha,string repo,string source,int number,string head,string id,string path,CancellationToken token)=>
-            Execute(async ()=>{
+            Execute(Work.LocalGit,async ()=>{
                 if (CommitSource(sha,repo,source,number,head,id)!=null)
                     throw new ReviewException(400,"GitHub commit patches are included in the commit response.");
                 var tip=await LocalProvider(repo).VerifyCommit(sha,number,head,id,token);
@@ -291,18 +310,18 @@ sealed class ReviewHub
             if (!LocalSession.Valid(request,serverId))
                 throw new ReviewException(403,"Open this review in CodeAtlas to continue.");
         }
-        app.MapGet("/api/tools",(string sha,CancellationToken token)=>Execute(async ()=>{
+        app.MapGet("/api/tools",(string sha,CancellationToken token)=>Execute(Work.GitHub,async ()=>{
             Snapshot(sha);
             try { return await accounts.Status(token); }
-            finally { accountReport(); }
+            finally { report(DiagnosticReport.EventKind.AccountsChecked,null); }
         },token));
         app.MapPost("/api/tools/account",(HttpContext context,string sha,GithubAccount account,CancellationToken token)=>
-            Execute(async ()=>{
+            Execute(Work.GitHub,async ()=>{
                 RequireSession(context.Request);
                 Snapshot(sha);
                 object result;
                 try { result=await accounts.Select(account,token); }
-                finally { accountReport(); }
+                finally { report(DiagnosticReport.EventKind.AccountsChecked,null); }
                 Interlocked.Exchange(ref gitUntil,0);
                 return result;
             },token));
@@ -316,7 +335,7 @@ sealed class ReviewHub
         });
         app.MapPost("/api/revision",(HttpContext context,string sha,string id,int? number,string? repo,string? source,
             string? branch,bool? remote,bool? keepSource,Guid? client,long? order,string? pullHead,
-            CancellationToken token)=>Execute(async ()=>{
+            CancellationToken token)=>Execute(ProviderWork(number!=null?source:null),async ()=>{
                 RequireSession(context.Request);
                 Snapshot(sha);
                 if (client.HasValue!=order.HasValue || client==Guid.Empty || order<=0)
@@ -352,7 +371,7 @@ sealed class ReviewHub
                 return new {sha=id};
             },token));
         app.MapPost("/api/pull/comment",(HttpContext context,string sha,string repo,int number,
-            CommentRequest input,CancellationToken token)=>Execute(async ()=>{
+            CommentRequest input,CancellationToken token)=>Execute(Work.GitHub,async ()=>{
                 RequireSession(context.Request);
                 Snapshot(sha);
                 if (string.IsNullOrWhiteSpace(input.Head) || string.IsNullOrWhiteSpace(input.Path) ||
@@ -362,7 +381,7 @@ sealed class ReviewHub
                     github.Comment(number,input.Head,input.Path,input.Line,input.Side,input.Body.Trim(),token),token);
             },token));
         app.MapPost("/api/pull/reply",(HttpContext context,string sha,string repo,int number,
-            ReplyRequest input,CancellationToken token)=>Execute(async ()=>{
+            ReplyRequest input,CancellationToken token)=>Execute(Work.GitHub,async ()=>{
                 RequireSession(context.Request);
                 Snapshot(sha);
                 if(string.IsNullOrWhiteSpace(input.Head))throw new ReviewException(400,"Choose a PR revision.");

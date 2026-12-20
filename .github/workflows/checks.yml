@@ -1,0 +1,58 @@
+name: CodeAtlas checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Check the frontend
+        run: |
+          npm ci
+          npm run lint
+          npm run test:quick
+      - name: Build and test the backend
+        run: |
+          dotnet build -c Release -o .atlas/test-backend
+          for suite in cache-robustness branches markdown-assets unity-fallback reviews diagnostics; do
+            node "tests/$suite.mjs" .atlas/test-backend/CodeAtlas.dll
+          done
+      - name: Cache Rust dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/target/debug/deps
+            desktop/target/debug/build
+            desktop/target/debug/.fingerprint
+          key: desktop-tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml') }}
+      - name: Test Tauri against the current backend
+        run: |
+          npm run desktop:prepare
+          cargo test --locked --manifest-path desktop/Cargo.toml --features custom-protocol
+          node tests/launcher-acl.mjs

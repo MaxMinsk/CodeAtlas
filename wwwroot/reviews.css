@@ -27,8 +27,9 @@ header .nav{margin-left:auto}
 #tree .commit:hover code{color:#9ec2ff}
 .historyTools{display:flex;position:sticky;top:0;z-index:1;gap:5px;padding:6px 0;background:var(--side)}
 .historyTools button{font-size:12px;color:#b7c8eb;gap:4px}
-#reviews{width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;color:var(--text);background:var(--bg);font-size:13px}
-#reviews[open]{display:flex;flex-direction:column}
+#reviews,#assemblyWorkspace{width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;color:var(--text);background:var(--bg);font-size:13px}
+#reviews[open],#assemblyWorkspace[open]{display:flex;flex-direction:column}
+#assemblyBrowser{position:relative;flex:1;min-height:0;overflow:hidden}
 #reviews button{outline-offset:-2px}
 #reviews :focus-visible{outline:2px solid #92bcff;outline-offset:-2px}
 .rv-announcement,.rv-list [data-rv=skip]:not(:focus){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;white-space:nowrap}
@@ -120,6 +121,19 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .rv-summary-top .rv-avatar,.rd-comment-heading .rv-avatar{width:22px;height:22px;font-size:10px}
 .rv-row time{margin-left:auto;font-variant-numeric:tabular-nums;font-size:11.5px}
 .rv-row code,.rv-summary code{font:12px var(--mono);color:#91bbff}
+.rv-list:has([data-commit-id]){overflow-anchor:none}
+.rv-row:has(.cl-rail){display:grid;grid-template-columns:auto minmax(163px,1fr);column-gap:8px;padding:0 9px 0 5px;min-width:min-content}
+.rv-row:has(.cl-rail)>div{padding-top:10px;overflow:hidden}
+.rv-row:has(.cl-rail)>small{padding-bottom:10px}
+.rv-row+.rv-row:has(.cl-rail):not(.rv-current){border-top:0;box-shadow:inset 0 1px #34363a}
+.cl-rail{position:relative;grid-row:1/4;align-self:stretch}
+.rv-row .cl-rail svg{position:absolute;inset:0;width:100%;height:100%;fill:none;opacity:.85}
+.cl-rail path{stroke-width:1.7;vector-effect:non-scaling-stroke}
+.cl-rail i{position:absolute;top:50%;transform:translate(-50%,-50%);border-radius:50%;background:currentColor;width:8px;height:8px;box-shadow:0 0 0 2px #23252a}
+.cl-rail .cl-merge{background:#22252b;border:2px solid;width:11px;height:11px}
+.cl-rail .cl-boundary{border-radius:1px;background:#d7aa58}
+.rv-current .cl-rail i{box-shadow:0 0 0 2px #2d405d,0 0 0 3px #a1c5fe}
+.cl-scope{margin-left:auto;color:#a0afc4;font-size:11px}
 .rv-state{font-size:11px;letter-spacing:.1px;padding:2px 7px;border-radius:12px;background:#43454c;color:#d7d9df}
 .rv-open{background:#254437;color:#9ae2b4}
 .rv-merged{background:#46365c;color:#d5b7fd}
@@ -349,6 +363,21 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .workspaceNav button[data-rv] svg{width:16px;height:16px}
 .workspaceNav button[data-rv] svg.small{width:12px;height:12px}
 .workspaceNav [aria-current] svg{color:#92baff}
+/* Keep the same tab positions in every workspace, including the wider
+   Unity navigation alongside the Code toolbar. */
+@media(max-width:1600px){
+  header:has([data-rv=assemblies]:not([hidden])) #sha{display:none}
+  header:has([data-rv=assemblies]:not([hidden])) #reviewBack:not([hidden]){font-size:0;padding:5px}
+  header:has([data-rv=assemblies]:not([hidden])) #reviewBack:before{content:'←';font-size:15px}
+}
+@media(max-width:1380px){
+  header:has([data-rv=assemblies]:not([hidden])) .search{font-size:0;gap:0;min-width:34px;width:34px}
+  header:has([data-rv=assemblies]:not([hidden])) .search kbd{display:none}
+}
+@media(max-width:1000px){
+  .workspaceNav:has([data-rv=assemblies]:not([hidden])) [data-rv]:not(#branchesButton){padding-inline:6px}
+  header:has([data-rv=assemblies]:not([hidden])) .nav{display:none}
+}
 header .search{flex-shrink:1;overflow:hidden}
 header #indexed{max-width:14vw;overflow:hidden}
 @media(max-width:1600px){
@@ -405,4 +434,14 @@ header #indexed{max-width:14vw;overflow:hidden}
   .workspaceNav #branchesButton svg.small{display:none}
   .workspaceNav [data-rv]:not(#branchesButton){padding-inline:4px}
   header,.rv-top{padding-inline:2px;gap:1px}
+}
+@media(max-width:759px){
+  .workspaceNav [data-rv=assemblies] span{display:none}
+}
+@media(max-width:435px){
+  .workspaceNav:has([data-rv=assemblies]:not([hidden])) [data-rv]:not(#branchesButton){padding-inline:3px}
+  .workspaceNav:has([data-rv=assemblies]:not([hidden])) #branchesButton svg.small{display:none}
+}
+@media(max-width:365px){
+  .workspaceNav:has([data-rv=assemblies]:not([hidden])) #branchesButton svg{display:none}
 }

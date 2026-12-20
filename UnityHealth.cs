@@ -6,7 +6,8 @@ sealed record UnityHealth(string Source, string? EditorVersion, int Projects, in
     int EditorDags, int ResponseFiles, int MatchedProfiles, int MissingDlls, int MissingEngineDlls,
     int PackageDlls, int MetadataDlls, bool CoreModule, bool EditorModule, int ProfilesWithCore,
     bool MatchingEditorInstalled, string? Failure = null,int MatchingResponseFiles=0,int WithEditorDefine=0,
-    int ReferenceRows=0,int AttemptedDags=0,int ProjectsWithEditorData=0,string? EditorDagKind=null)
+    int ReferenceRows=0,int AttemptedDags=0,int ProjectsWithEditorData=0,string? EditorDagKind=null,
+    int GitDlls=0,int CachedPackageDlls=0)
 {
     public string? Advice => Failure switch {
         "noEditorDag" => "No Editor Bee data. Import the project in Unity, wait for compilation, then select the project root.",
@@ -20,7 +21,7 @@ sealed record UnityHealth(string Source, string? EditorVersion, int Projects, in
         _ when Source=="git" && BeeProjects>0 => "Library/Bee exists but no Editor DAG was found. Check the Unity version and wait for script compilation.",
         _ when Source=="git" => "Unity DLLs are not loaded. Select the imported Unity project with Library/Bee, a reference pack or the Unity Editor version folder.",
         _ when !CoreModule => "UnityEngine.CoreModule is missing. Recompile locally in the matching Unity Editor and select the folder containing Assets and Library.",
-        _ when Source=="editor" => "Using installed Editor modules only. For project defines and packages, select the imported project containing Library/Bee.",
+        _ when Source=="editor" => "Using Editor modules with settings inferred from Git. Bee or a reference pack can improve accuracy.",
         _ when MissingDlls>0 => "Some Bee DLLs are missing. Check the local Unity installation and recompile this project before reopening it.",
         _ => null
     };

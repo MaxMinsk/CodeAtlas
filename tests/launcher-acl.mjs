@@ -10,7 +10,7 @@ assert.deepEqual(launcher.windows,['main'])
 const allowed=new Set(launcher.permissions.flatMap(id=>acl[id]?.commands.allow??[]))
 const commands=Array.from(text('ui/launcher.js').matchAll(/invoke\('([a-z_]+)'/g),m=>m[1])
 const registered=text('src/main.rs').split('tauri::generate_handler![')[1].split(']')[0]
-for(const name of new Set([...commands,'open_project','save_project','update_accounts','set_update_account'])){
+for(const name of new Set([...commands,'open_project','save_project','update_accounts','set_update_account','desktop_theme'])){
   assert(allowed.has(name),'Missing launcher permission for '+name)
   assert(new RegExp('\\b'+name+'\\b').test(registered),'Missing command '+name)
   if(name.includes('update'))assert(!acl['editor-projects'].commands.allow.includes(name))

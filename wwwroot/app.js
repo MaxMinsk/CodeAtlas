@@ -1,7 +1,11 @@
 import {projectMenu} from './projects.js'
+import {readRepositorySetting} from './repository-settings.js'
+import {bindTypeHints,installHover} from './hover.js'
 import {createFileFind} from './file-find.js'
 import {editorKeys,shortcut} from './editor-keys.js'
 import {createReviews} from './reviews.js'
+import {workspaceNav} from './workspace-nav.js'
+import {assemblyBrowser} from './assembly-browser.js'
 import {indexLabel} from './review-navigation.js'
 import {addLineActions,githubFileLink,placeMenu,selectedCode} from './line-menu.js'
 const $ = s => document.querySelector(s)
@@ -151,7 +155,9 @@ const fileFind=createFileFind({code,getFile:()=>file,cursor:()=>({line,col}),sho
     }else highlight()
   }
 })
-const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet,chooseReviewAccount,branches,search})
+const nav=workspaceNav(icon)
+const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet,chooseReviewAccount,branches,search,
+  nav,assemblies:showAssemblies})
 const keys = {'Pull requests':'Alt 9','Next / previous file in review':'J / K','Mark file viewed locally in PR':'V','Git history':'Alt 8','Search Everywhere':'Ctrl / ⌘ K','Find in File':'Ctrl / ⌘ F','Find in Files':'Ctrl / ⌘ Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
 const setProjectName=projectMenu({icon,esc})
@@ -161,6 +167,7 @@ keys['Line and symbol actions']='Enter / Shift F10'
 for(const el of $$('[title]'))el.title=shortcut(el.title)
 $('header .search kbd').textContent=shortcut('Ctrl K')
 const symbolHint=shortcut('Click for actions · Ctrl+Click to navigate · Alt+Click for usages')
+installHover()
 code.classList.toggle('wrapLines',!!options.wrap)
 function toast(msg){
   clearTimeout(timer)
@@ -176,6 +183,7 @@ async function api(route, params={},signal) {
   })
   if(response.status===410&&revision){
     expired=true
+    closeAssemblies()
     $('#retryIndex').hidden=true
     if(reviews.active())reviews.outdated()
     else{
@@ -325,7 +333,10 @@ function highlighted(text,tokens){
     cursor+=4
   }
   for(const t of tokens){
-    const attrs=file.pending||t.id==null?'':`data-id="${t.id}" data-col="${t.start+1}" title="${symbolHint}"`
+    const link=!file.pending&&t.id!=null
+    let attrs=link?`data-id="${t.id}" data-col="${t.start+1}"`:''
+    if(t.hint)attrs+=` data-type-hint="${t.hint}"`
+    else if(link)attrs+=` title="${symbolHint}"`
     html+=esc(text.slice(cursor,t.start))+`<span class="${t.style}" ${attrs}>${esc(text.slice(t.start,t.start+t.length))}</span>`
     cursor=t.start+t.length
   }
@@ -378,6 +389,7 @@ function renderCode(){
     html+='<pre>'+highlighted(s,file.tokens[i]||[])+(folded?' <span class="comment">… }</span>':'')+'</pre></div>'
   })
   code.classList.toggle('lexical',!!file.pending&&!file.scanned)
+  bindTypeHints(code,file)
   code.innerHTML=html||'<div class="pad muted">Empty file</div>'
   highlight()
   fileFind.refresh()
@@ -464,7 +476,10 @@ function updateLocation(){
   }
   // The review may have opened before the underlying document arrived.
   if(reviews.active())reviews.setEditorHash('#'+params)
-  else history.replaceState(null,'','#'+params)
+  else {
+    if(assemblyWorkspace.open)params.set('assemblies',graphName)
+    history.replaceState(null,'','#'+params)
+  }
 }
 function expandPath(){
   closed.delete('/')
@@ -624,13 +639,14 @@ function rememberFetch(s,at=s.lastFetchSuccess){
   if(at&&at===lastFetch)return
   const key='atlas.lastFetch.'+s.repositoryKey
   try{
-    if(!lastFetch&&s.repositoryKey)lastFetch=localStorage.getItem(key)
+    if(!lastFetch&&s.repositoryKey)lastFetch=readRepositorySetting(s,id=>'atlas.lastFetch.'+id)
     if(at&&s.repositoryKey)localStorage.setItem(key,at)
   }catch{/* Private browsing can disable settings storage. */}
   if(at)lastFetch=at
 }
 function openUpdatedIndex(){
   if(reviews.active()){
+    if(!revision&&reviews.reloadLog('/'+location.hash))return
     reviews.close()
     if(reviews.active())return // An unsaved comment needs a decision first.
   }
@@ -659,7 +675,7 @@ function branches(){
     entry.name===viewing||viewing==='HEAD'&&entry.checkedOut)
   let favorites=new Set()
   try{
-    const saved=JSON.parse(localStorage.getItem(favoriteKey)||'[]')
+    const saved=JSON.parse(readRepositorySetting(snapshot.stats,id=>'atlas.branchFavorites.'+id)||'[]')
     if(Array.isArray(saved))favorites=new Set(saved)
   }catch{}
   modal('Branches',`<div class="branches">
@@ -908,6 +924,7 @@ function branches(){
   async function open(entry){
     if(current(entry)){
       dialog.close()
+      closeAssemblies()
       if(reviews.active())reviews.close()
       return
     }
@@ -1168,31 +1185,90 @@ async function diagram(id){
     '<div><span class="muted">Declaration</span>'+node(s.declaration,true)+'</div>'+
     icon('arrow-right')+group('Outgoing calls',s.calls)+'</div>')
 }
-let assemblyData, requestedAssembly=new URLSearchParams(location.hash.slice(1)).get('assemblies')
-async function showAssemblies(name){
-  if(!status?.ready)return toast('Assembly dependencies are available after indexing')
-  assemblyData??=await api('assemblies')
-  const {assemblies,warnings}=assemblyData
-  const unit=assemblies.find(a=>a.name===name)||assemblies.find(a=>a.path&&a.path===file?.path)||assemblies[0]
-  if(!unit)return toast('No assemblies in this snapshot')
-  const incoming=assemblies.filter(a=>a.references.includes(unit.name)).map(a=>a.name)
-  const group=(label,names)=>'<div><span class="muted">'+label+' · '+names.length+'</span>'+
-    names.map(n=>'<button data-assembly="'+esc(n)+'" title="'+esc(n)+'"><span class="clip">'+esc(n)+'</span></button>').join('')+'</div>'
-  const select='<select aria-label="Selected assembly" class="primary">'+assemblies.map(a=>
-    '<option '+(a===unit?'selected':'')+'>'+esc(a.name)+'</option>').join('')+'</select>'
-  const definition=unit.path&&status.files.includes(unit.path)?
-    '<button data-asmdef="'+esc(unit.path)+'" title="Open '+esc(unit.path)+'">'+icon('braces')+'<span class="clip">Open '+esc(base(unit.path))+'</span></button>':''
-  const center='<div><span class="muted">Assembly · '+number(unit.files)+' files</span>'+select+
-    '<div class="muted">'+esc(unit.path||'Predefined assembly')+'</div>'+definition+'</div>'
-  const graph='<div class="graph assemblyGraph">'+group('Referenced by',incoming)+icon('arrow-right')+center+
-    icon('arrow-right')+group('References',unit.references)+'</div>'
-  const external=unit.external.length?'<div class="pad">External references · '+unit.external.length+
-    '<div class="muted">'+unit.external.map(esc).join(' · ')+'</div></div>':''
-  const issues=warnings.length?'<details class="pad warn"><summary>Assembly warnings · '+warnings.length+
-    '</summary>'+warnings.map(esc).join('<br>')+'</details>':''
-  modal('Unity · Assembly dependencies',graph+external+issues)
-  $('.assemblyGraph select').onchange=e=>showAssemblies(e.target.value)
-  dialog.scrollTop=0
+const assemblyWorkspace=$('#assemblyWorkspace')
+let reviewMap=null
+let requestedAssembly=new URLSearchParams(location.hash.slice(1)).get('assemblies'),graphName=''
+const graph=assemblyBrowser({
+  icon,onClose:closeAssemblies,onSelect:selectAssembly,
+  async openFile(path){
+    const review=reviewMap
+    closeAssemblies()
+    if(review)return review.openFile(path)
+    try{await openFile({file:path})}
+    catch(error){toast(error.message)}
+  }
+})
+// Preserve the editor location beneath the assembly selection, just like a PR.
+function selectAssembly(name){
+  if(!assemblyWorkspace.open||reviewMap)return
+  graphName=name||''
+  const hash=new URLSearchParams(location.hash.slice(1))
+  hash.set('assemblies',graphName)
+  history.replaceState(null,'','#'+hash)
+}
+function closeAssemblies(){
+  if(!assemblyWorkspace.open)return
+  graph.close()
+  if(reviewMap){
+    const context=reviewMap
+    reviewMap=null
+    assemblyWorkspace.close()
+    context.restore()
+    return
+  }
+  nav.show()
+  assemblyWorkspace.close()
+  const hash=new URLSearchParams(location.hash.slice(1))
+  hash.delete('assemblies')
+  history.replaceState(null,'',location.pathname+location.search+(hash.size?'#'+hash:''))
+}
+function leaveAssemblies(action){
+  if(action==='branches')return branches()
+  if(!['close','pulls','commits'].includes(action))return
+  const review=reviewMap
+  closeAssemblies()
+  if(review){
+    if(action===review.view)return
+    if(action==='close')return reviews.close()
+    return reviews.open(action)
+  }
+  if(action==='pulls')return actions.reviews()
+  if(action==='commits')return actions.commits()
+}
+assemblyWorkspace.addEventListener('cancel',event=>{
+  event.preventDefault()
+  closeAssemblies()
+})
+assemblyWorkspace.addEventListener('click',event=>{
+  event.stopPropagation()
+  const tab=event.target.closest('.workspaceNav [data-rv]')
+  if(tab)leaveAssemblies(tab.dataset.rv)
+})
+async function showAssemblies(name=file?.assembly||(file?.path.endsWith('.asmdef')?file.path:null),context=null){
+  if(assemblyWorkspace.open||!status?.stats.unityMode){
+    context?.restore()
+    return
+  }
+  if(!context&&!status.ready)return toast('Assembly dependencies are available after indexing')
+  if(!context&&reviews.active()){
+    reviews.close()
+    if(reviews.active())return
+  }
+  if(dialog.open)dialog.close()
+  popup.hidden=true
+  requestedAssembly=null
+  reviewMap=context
+  nav.show(assemblyWorkspace.querySelector('.rv-top'),'assemblies')
+  assemblyWorkspace.showModal()
+  selectAssembly(name)
+  try{
+    await graph.open({host:$('#assemblyBrowser'),sha:context?.sha||status.sha,name:status.stats.name,assembly:name||null,context})
+  }catch(error){
+    if(!assemblyWorkspace.open||error.name==='AbortError')return
+    closeAssemblies()
+    if(context)throw error
+    toast(error.message)
+  }
 }
 function saveOptions(){
   try{localStorage.atlasOptions=JSON.stringify(options)}catch{toast('Settings apply to this tab only.')}
@@ -1280,7 +1356,8 @@ function settings(){
   </div>`)
   const root=dialog.querySelector('.settings'), panel=root.querySelector('.settingsPanel')
   function appearance(){
-    panel.innerHTML=`<p class="settingsNote">Appearance is saved locally for this project address until you change it or clear site data.</p>
+    panel.innerHTML=`<atlas-themes></atlas-themes>
+      <p class="settingsNote">${window.__TAURI__?.core?.invoke?'Theme applies to all projects. Editor settings are saved for this project address.':'Appearance is saved in this browser for this project address.'}</p>
       <div class="settingsPreference"><span>Editor font size</span><div class="fontControls">${btn('smaller','Decrease font size','minus')}
       <output id="fontSize" aria-live="polite">${parseInt(getComputedStyle(code).fontSize)} px</output>${btn('bigger','Increase font size','','＋')}
       <button id="fontReset" type="button" data-action="resetFont" ${options.size?'':'disabled'}>Reset</button></div></div>
@@ -1451,7 +1528,7 @@ Object.assign(actions,{
   share:async()=>{await navigator.clipboard.writeText(location.href);toast(previewing()?'Document link copied':'Link to line '+line+' copied')},
   search:()=>search(),text:()=>search('text'),fileFind:fileFind.open,
   dismiss:()=>dialog.close(),
-  assemblies:()=>status?.stats.unityMode?showAssemblies(file?.assembly):toast('Assembly graph requires Unity mode'),
+  assemblies:()=>status?.stats.unityMode?showAssemblies():toast('Assembly graph requires Unity mode'),
   saveReport,
   retryIndex,
   status:async()=>{
@@ -1484,8 +1561,6 @@ Object.assign(actions,{
 })
 Object.assign(handlers,{
   action:a=>actions[a](),
-  assembly:name=>showAssemblies(name),
-  asmdef:path=>{dialog.close();return openFile({file:path})},
   node:i=>{dialog.close();return openFile(nodes[i])},
   example:pair=>{
     const [i,j]=pair.split('-')
@@ -1536,6 +1611,7 @@ Object.assign(handlers,{
 })
 
 async function handle(e){
+  if(assemblyWorkspace.open&&!dialog.contains(e.target))return
   if((reviews.active()&&!dialog.contains(e.target))||e.target.closest('#mdPreview'))return
   if(!status?.files&&!e.target.closest('[data-action="status"],[data-action="settings"],[data-action="saveReport"],[data-action="dismiss"],dialog'))return
   const el=e.target.closest('[data-id]')
@@ -1590,6 +1666,17 @@ code.addEventListener('scroll',()=>{
   if(menuScroll&&(code.scrollTop!==menuScroll.top||code.scrollLeft!==menuScroll.left))popup.hidden=true
 })
 document.addEventListener('keydown',e=>{
+  if(assemblyWorkspace.open&&!dialog.open){
+    if(!e.defaultPrevented&&!e.isComposing&&e.altKey&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&
+        (e.target===document.body||e.target.closest('dialog')===assemblyWorkspace)){
+      const action={Digit6:'close',Digit8:'commits',Digit9:'pulls'}[e.code]
+      if(action){e.preventDefault();if(!e.repeat){
+        if(action==='close'&&reviewMap)closeAssemblies()
+        else leaveAssemblies(action)
+      }}
+    }
+    return
+  }
   if(reviews.active()&&!(dialog.open&&reviewSearch))return
   if(e.defaultPrevented)return
   if(e.key==='Escape'){menuId++;popup.hidden=true}
@@ -1672,15 +1759,19 @@ function unityView(u){
   if(!u)return ''
   return '<div>'+btn('assemblies','Explore dependencies','layers',number(u.assemblies)+' assemblies · '+number(u.edges)+' internal references','detailsButton')+
     '<div>'+number(u.external)+' external dependencies · '+number(u.textOnly)+' files with text search only</div>'+
+    (u.unresolvedExternal?'<div class="warn">'+number(u.unresolvedExternal)+' unresolved external assemblies · Open dependencies for details</div>':'')+
+    (u.excludedAssemblies?'<div>'+number(u.excludedAssemblies)+' assemblies excluded by Editor platform or define constraints</div>':'')+
     (u.cachedAssemblies!=null?'<div>Roslyn cache · '+number(u.cachedAssemblies)+' assemblies · '+number(u.cachedFiles)+' files reused</div>':'')+
     (u.fallbackAssemblies?'<div>'+number(u.fallbackAssemblies)+' assemblies using fallback settings</div>':'')+
     (u.warnings?'<div class="warn">'+number(u.warnings)+' assembly warnings · Open dependencies for details</div>':'')+'</div>'
 }
 function unityHealthView(h){
   if(!h)return ''
-  const source={bee:'Bee profiles',git:'Git only',editor:'Installed Editor',pack:'Reference pack'}[h.source]??'Unknown'
+  const source={bee:'Bee profiles',git:'Git settings',editor:'Git + installed Editor',pack:'Reference pack'}[h.source]??'Unknown'
   return '<div class="unityHealth"><strong>Unity '+esc(h.editorVersion??'')+' · '+source+(h.editorDagKind?' · '+esc(h.editorDagKind)+'.dag':'')+'</strong>'+
-    '<div>'+number(h.responseFiles)+' response files · '+number(h.matchedProfiles)+' matched profiles · '+number(h.missingDlls)+' missing DLLs</div>'+
+    (h.source==='git'||h.source==='editor'?
+      '<div>Standalone Editor · '+number(h.gitDlls||0)+' Git DLLs · '+number(h.packageDlls)+' package DLLs ('+number(h.cachedPackageDlls||0)+' from cache)</div>':
+      '<div>'+number(h.responseFiles)+' response files · '+number(h.matchedProfiles)+' matched profiles · '+number(h.missingDlls)+' missing DLLs</div>')+
     '<div>UnityEngine.CoreModule · '+(h.coreModule?'Available':'Missing from profile')+'</div>'+
     (h.advice?'<div class="warn">'+esc(h.advice)+'</div>':'')+'</div>'
 }
@@ -1763,7 +1854,7 @@ function monitorView(m,review){
 function showStats(){
   const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped||s.cache.warning||s.autoFetchError
   setProjectName?.(s.name)
-  reviews.snapshot(s.name,revisionBranch||reviewLabel||s.branch,status.sha)
+  nav.snapshot(s.name,revisionBranch||reviewLabel||s.branch,status.sha,s.unityMode,status.ready)
   branchUpdates(s)
   if(revisionBranch&&s.mainBranch&&!returnRoute.has('pr')&&!returnRoute.has('commit')){
     $('#reviewBack').textContent='← '+s.mainBranch
@@ -1794,7 +1885,7 @@ function showStats(){
   if(requestedAssembly!==null&&status.ready&&s.unityMode&&!dialog.open&&!reviews.active()){
     const name=requestedAssembly
     requestedAssembly=null
-    showAssemblies(name||file?.assembly).catch(error=>toast(error.message))
+    showAssemblies(name||undefined).catch(error=>toast(error.message))
   }
 }
 let lastLog='', offline=false, refreshTimer, retrying=false
@@ -1953,7 +2044,6 @@ async function finishPreview(update){
   status.files.push(...extra)
   documents.clear()
   symbols.clear()
-  assemblyData=undefined
   const paths=new Set(status.files)
   tabs=tabs.filter(path=>paths.has(path))
   buildTree()

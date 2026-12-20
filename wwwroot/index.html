@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CodeAtlas</title>
 <link rel="icon" href="/atlas.svg">
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/ui.css">
 <link rel="stylesheet" href="/reviews.css">
 <link rel="stylesheet" href="/diff.css">
@@ -12,6 +13,8 @@
 <link rel="stylesheet" href="/file-history.css">
 <link rel="stylesheet" href="/projects.css">
 <link rel="stylesheet" href="/markdown.css">
+<link rel="stylesheet" href="/assembly-browser.css">
+<link rel="stylesheet" href="/themes.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -91,6 +94,10 @@
   <span>4 spaces</span><span id="language">C#</span><span><b data-icon="lock-keyhole"></b>Read-only</span>
 </footer>
 <dialog id="reviews" aria-label="Code review"></dialog>
+<dialog id="assemblyWorkspace" aria-label="Assemblies">
+  <div class="rv-top"></div>
+  <div id="assemblyBrowser"></div>
+</dialog>
 <dialog id="overlay"></dialog>
 <div id="popup" role="group" aria-label="Code actions" hidden></div>
 <div id="toast" hidden></div>

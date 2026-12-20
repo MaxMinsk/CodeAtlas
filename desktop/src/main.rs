@@ -46,6 +46,11 @@ fn version(exe: &str) -> Option<String> {
 }
 
 #[tauri::command]
+fn desktop_theme(app: AppHandle, theme: Option<projects::Theme>) -> Reply<projects::Theme> {
+    app.state::<Projects>().theme(theme)
+}
+
+#[tauri::command]
 async fn environment(app: AppHandle) -> Reply<Value> {
     blocking(move || {
         let projects = app.state::<Projects>().read()?;
@@ -316,6 +321,7 @@ fn editor_capability(label: &str, url: &Url) -> CapabilityBuilder {
         .webview(label)
         .remote(format!("{}/*", url.origin().ascii_serialization()))
         .permission("editor-projects")
+        .permission("desktop-theme")
         .permission("export-diagnostics")
 }
 
@@ -459,6 +465,7 @@ async fn open_project(app: AppHandle, project: Project) -> Reply<()> {
 fn main() {
     let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         environment,
+        desktop_theme,
         pick_folder,
         inspect,
         clone_repo,
@@ -508,7 +515,7 @@ fn main() {
             if (label == "main" && editor_command)
                 || (label != "main"
                     && !(label.starts_with("editor-")
-                        && (editor_command || command == "export_diagnostics")))
+                        && (editor_command || matches!(command, "export_diagnostics" | "desktop_theme"))))
             {
                 return false;
             }
@@ -550,7 +557,7 @@ mod tests {
         assert_eq!(acl["local"], false);
         assert_eq!(
             acl["permissions"],
-            json!(["editor-projects", "export-diagnostics"])
+            json!(["editor-projects", "desktop-theme", "export-diagnostics"])
         );
     }
 

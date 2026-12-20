@@ -133,6 +133,13 @@ pre [data-id]{cursor:pointer}
 pre [data-id]:hover{text-decoration:underline;text-underline-offset:3px}
 pre .focus{background:#314e79;color:#d1e6ff;border-radius:2px}
 pre .related{background:#303d50}
+.type-tip{position:fixed;z-index:10000;pointer-events:none;max-width:min(560px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:hidden;white-space:normal;overflow-wrap:anywhere;background:#2b2d30;color:var(--text);border:1px solid #50535a;border-radius:7px;padding:10px 13px;box-shadow:0 6px 20px #0006;font:13px/1.55 var(--mono)}
+.type-heading{display:flex;align-items:baseline;gap:10px}
+.type-heading .type{font-size:14px;font-weight:600}
+.type-label,.type-actions{color:#aeb4c0;font:12px/1.45 'Segoe UI',system-ui,sans-serif}
+.type-signature,.type-actions{display:block;margin-top:6px}
+.link-destination{display:block;color:#a9c7ff;direction:ltr;unicode-bidi:isolate}
+.type-actions{border-top:1px solid #43464c;padding-top:7px;margin-top:9px}
 #marks{width:12px;position:relative;border-left:1px solid #2d3036;cursor:pointer}
 #marks span{position:absolute;height:3px;width:8px;left:2px;background:#576c88}
 #marks .here{background:#74a5f9}
@@ -309,12 +316,8 @@ button+button.copy-location{margin-top:4px;border-top:1px solid var(--border);bo
 .graph .primary{background:var(--select);border-color:var(--blue)}
 .graph svg{margin:auto}
 .assemblyBtn{max-width:min(21vw,260px);color:#b9b1ec}
-.assemblyGraph{overflow-wrap:anywhere;font-size:13px;line-height:1.5}
-.assemblyGraph select{display:block;width:100%;padding:10px 6px;margin:9px 0;border-radius:5px;border:1px solid;font:inherit;color:var(--text)}
-.assemblyGraph .muted,.assemblyGraph~.pad .muted{font-size:12px}
-.assemblyGraph~.pad{line-height:1.8;overflow-wrap:anywhere}
-.assemblyGraph summary,details.warn summary{cursor:pointer}
-@media(max-width:700px){.assemblyBtn span{display:none}.assemblyGraph .muted{display:block}}
+details.warn summary{cursor:pointer}
+@media(max-width:700px){.assemblyBtn span{display:none}}
 @media(max-width:700px){.graph{display:flex;flex-direction:column}.graph svg{transform:rotate(90deg)}.graph div{width:100%}}
 #startup{display:grid;place-items:center;overflow:auto;flex:1;padding:15px}
 .startupCard{border:1px solid var(--border);background:var(--side);border-radius:10px;width:min(565px,100%);min-width:0}

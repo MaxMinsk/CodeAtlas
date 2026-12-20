@@ -2,14 +2,17 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
+using System.Text.Json.Serialization;
 
 record Hit(string File, int Line, int Column, string Text, string Label, string Kind, int? Id, int Length);
-readonly record struct Piece(int Start, int Length, string Style, int? Id, bool Declaration);
+readonly record struct Piece(int Start, int Length, string Style, int? Id, bool Declaration,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] int Hint=0);
 sealed class SourceFile(string path, string[] lines)
 {
     public string Path => path;
     public string[] Lines => lines;
     public Piece[][] Tokens { get; } = new Piece[lines.Length][];
+    public TypeHint[] Hints { get; set; } = [];
     public List<int> Members { get; } = [];
 }
 record SymbolEntry(int Id, string Name, string Kind, string Signature, Hit Declaration)
@@ -118,7 +121,7 @@ sealed partial class CodeIndex(string sha)
         if (!documentsOnly && !options.TextOnly)
         {
             progress(new(1,0,trees.Count,index.LineCount,0,0,index.Skipped));
-            unity?.CountFiles(index.Files.Keys);
+            unity?.CountFiles(index.files);
             if (trees.Count == 0) throw new InvalidDataException("No Unity sources found under Assets, .asmdef or .asmref");
             unity?.PrepareFullIndex();
             index.Analyze(trees,options,unity,progress,diagnostics);
@@ -232,6 +235,7 @@ sealed partial class CodeIndex(string sha)
             return reuse?.Lookup(s);
         }
         done = 0;
+        var hints = new TypeHints();
         foreach (var name in reuse?.Graph.AssemblyOrder ?? active.Keys)
         {
             if (!active.TryGetValue(name,out var compilation))
@@ -269,10 +273,10 @@ sealed partial class CodeIndex(string sha)
                 var file = Files[tree.FilePath];
                 var tokens = file.Lines.Select(_ => new List<Piece>()).ToArray();
                 var root = tree.GetRoot();
-                void Paint(TextSpan span, string style, int? id = null, bool decl = false)
+                void Paint(TextSpan span, string style, int? id = null, bool decl = false, int hint = 0)
                 {
                     var start = tree.GetLineSpan(span).StartLinePosition;
-                    tokens[start.Line].Add(new(start.Character, Math.Min(span.Length,file.Lines[start.Line].Length-start.Character), style, id, decl));
+                    tokens[start.Line].Add(new(start.Character, Math.Min(span.Length,file.Lines[start.Line].Length-start.Character), style, id, decl,hint));
                 }
                 foreach (var token in root.DescendantTokens())
                 {
@@ -292,7 +296,7 @@ sealed partial class CodeIndex(string sha)
                         ITypeSymbol => "type", IMethodSymbol => "method", IFieldSymbol => "field",
                         IEventSymbol or IPropertySymbol => "prop", IParameterSymbol => "param", _ => ""
                     };
-                    Paint(token.Span,style,entry?.Id,decl);
+                    Paint(token.Span,style,entry?.Id,decl,hints.Add(s,entry,token.Text=="var"));
                     if (decl || entry == null) continue;
                     var caller = model.GetEnclosingSymbol(token.SpanStart);
                     var owner = Lookup(caller);
@@ -327,6 +331,7 @@ sealed partial class CodeIndex(string sha)
                     tokens[i].Sort((a,b) => a.Start.CompareTo(b.Start));
                     file.Tokens[i] = tokens[i].ToArray();
                 }
+                file.Hints=hints.FinishFile();
                 Preview?.Complete(file);
             }
         }

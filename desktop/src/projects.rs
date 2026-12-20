@@ -96,6 +96,15 @@ impl Project {
 }
 
 // Keep launcher settings outside the checkout and the read-only application bundle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Indigo,
+    Graphite,
+    Rider,
+}
+
 pub struct Projects {
     file: PathBuf,
     lock: Mutex<()>,
@@ -166,14 +175,32 @@ impl Projects {
         Ok(())
     }
 
+    pub fn theme(&self, choice: Option<Theme>) -> Result<Theme, String> {
+        let _guard = self.lock.lock().map_err(|_| "Settings unavailable")?;
+        let path = self.file.with_file_name("theme.json");
+        if let Some(theme) = choice {
+            Self::save(&path, &theme)?;
+            return Ok(theme);
+        }
+        match fs::read(path) {
+            Ok(data) => Ok(serde_json::from_slice(&data).unwrap_or_default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Theme::default()),
+            Err(_) => Err("Could not read desktop theme.".into()),
+        }
+    }
+
     fn write(&self, projects: &[Project]) -> Result<(), String> {
-        let dir = self.file.parent().unwrap();
+        Self::save(&self.file, projects)
+    }
+
+    fn save(file: &Path, value: &(impl Serialize + ?Sized)) -> Result<(), String> {
+        let dir = file.parent().unwrap();
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-        serde_json::to_writer_pretty(&mut temp, projects).map_err(|e| e.to_string())?;
+        serde_json::to_writer_pretty(&mut temp, value).map_err(|e| e.to_string())?;
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
-        temp.persist(&self.file)
-            .map_err(|e| format!("Could not save your projects: {e}"))?;
+        temp.persist(file)
+            .map_err(|e| format!("Could not save settings: {e}"))?;
         Ok(())
     }
 }
@@ -181,6 +208,20 @@ impl Projects {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_theme_survives_restart_independently_of_recent_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Projects::new(dir.path().to_owned());
+        assert_eq!(open().theme(None).unwrap(), Theme::Indigo);
+        for choice in [Theme::Graphite, Theme::Rider, Theme::Indigo] {
+            open().theme(Some(choice)).unwrap();
+            assert_eq!(open().theme(None).unwrap(), choice);
+        }
+        assert!(open().read().unwrap().is_empty());
+        fs::write(dir.path().join("theme.json"), "broken").unwrap();
+        assert_eq!(open().theme(None).unwrap(), Theme::Indigo);
+    }
+
     #[test]
     fn serialized_projects_and_arguments() {
         let root = tempfile::tempdir().unwrap();

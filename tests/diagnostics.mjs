@@ -7,7 +7,7 @@ import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
-import {inflateRawSync} from 'node:zlib'
+import {unzip} from './diagnostics-zip.mjs'
 
 const atlas=resolve(process.argv[2]??'bin/Release/net10.0/CodeAtlas.dll')
 const command=atlas.endsWith('.dll')?'dotnet':atlas
@@ -42,27 +42,6 @@ function check(report){
   return report
 }
 
-function unzip(buffer){
-  const end=buffer.length-22
-  assert.equal(buffer.readUInt32LE(end),0x06054b50)
-  assert.equal(buffer.readUInt16LE(end+10),2)
-  const center=buffer.readUInt32LE(end+16)
-  assert.equal(buffer.readUInt32LE(center),0x02014b50)
-  assert.equal(buffer.subarray(center+46,center+46+buffer.readUInt16LE(center+28)).toString('utf8'),'diagnostics.json')
-  const header=buffer.readUInt32LE(center+42)
-  assert.equal(buffer.readUInt32LE(header),0x04034b50)
-  const data=header+30+buffer.readUInt16LE(header+26)+buffer.readUInt16LE(header+28)
-  const bytes=buffer.subarray(data,data+buffer.readUInt32LE(center+20))
-  const report=JSON.parse((buffer.readUInt16LE(center+10)===8?inflateRawSync(bytes):bytes).toString('utf8'))
-  const next=center+46+buffer.readUInt16LE(center+28)+buffer.readUInt16LE(center+30)+buffer.readUInt16LE(center+32)
-  assert.equal(buffer.subarray(next+46,next+46+buffer.readUInt16LE(next+28)).toString(),'summary.txt')
-  const pos=buffer.readUInt32LE(next+42)
-  const start=pos+30+buffer.readUInt16LE(pos+26)+buffer.readUInt16LE(pos+28)
-  const content=buffer.subarray(start,start+buffer.readUInt32LE(next+20))
-  assert.equal((buffer.readUInt16LE(next+10)===8?inflateRawSync(content):content).toString(),report.summary)
-  return report
-}
-
 async function wait(callback,message){
   for(let i=0;i<220;i++){
     const result=await callback()
@@ -84,13 +63,34 @@ async function start(desktop,caching=false){
     mode.push('--port',String(port))
   }
   const cache=caching?['--cache-dir',join(workspace,'cache')]:['--no-cache']
-  const child=spawn(command,[...entry,'--repo',repo,'--ref',branch,...cache,'--offline','--unity','--watch','1',...mode],{env,windowsHide:true})
+  const child=spawn(command,[...entry,'--repo',repo,'--ref',branch,...cache,'--offline','--unity','--watch',desktop?'1':'0',...mode],{env,windowsHide:true})
   const closed=once(child,'close')
   let stdout='',stderr=''
   child.stdout.on('data',chunk=>stdout+=chunk)
   child.stderr.on('data',chunk=>stderr+=chunk)
   const session={
     child,closed,
+    async stats(){
+      const response=await fetch(address+'/api/status')
+      assert.equal(response.status,200)
+      return (await response.json()).stats
+    },
+    async historyFailure(){
+      // Only this fixture and its child Git processes see the private config.
+      // A broken Git invocation must not expose stderr in the ZIP.
+      writeFileSync(env.GIT_CONFIG_GLOBAL,'[core]\n  abbrev = invalid-private-value\n')
+      try{
+        const response=await fetch(address+'/api/history?'+new URLSearchParams({sha}))
+        assert.equal(response.status,502)
+        await response.arrayBuffer()
+      }finally{writeFileSync(env.GIT_CONFIG_GLOBAL,'')}
+    },
+    async openRevision(id){
+      const headers={Origin:address,'Content-Type':'application/json','X-CodeAtlas-Session':(await session.stats()).serverId}
+      const response=await fetch(address+'/api/revision?'+new URLSearchParams({sha,id}),{method:'POST',headers,body:'{}'})
+      assert.equal(response.status,200)
+      assert.equal((await response.json()).sha,id)
+    },
     async readHistory(){
       const data=await fetch(address+'/api/file-history?'+new URLSearchParams({sha,path:'Assets/'+file,stream:true}))
       assert.equal(data.status,200)
@@ -131,10 +131,14 @@ try{
   git('init','-q','-b',branch)
   git('remote','add','origin',remote)
   mkdirSync(join(repo,'Assets'))
-  writeFileSync(join(repo,'Assets','Private.asmdef'),'{"name":"PrivateAssemblyName"}\n')
+  writeFileSync(join(repo,'Assets','Private.asmdef'),'{"name":"PrivateAssemblyName","references":["PrivateDependency"]}\n')
+  privateValues.push('PrivateDependency')
   writeFileSync(join(repo,'Assets',file),'using UnityEngine; public class PrivateSourceType { Camera camera; public int Read() => PrivateMissingValue; }\n')
   git('add','.')
   git('commit','-qm','private-commit-message')
+  const previous=git('rev-parse','HEAD')
+  privateValues.push(previous,previous.slice(0,7))
+  git('commit','--allow-empty','-qm','private-commit-message')
   sha=git('rev-parse','HEAD')
   assert.throws(()=>execFileSync(command,[...entry,'--desktop','--repo',join(workspace,'private-missing-repository')],{env,encoding:'utf8',stdio:'pipe',timeout:5000}),error=>{
     assert.equal(error.status,2)
@@ -161,6 +165,17 @@ try{
   assert(local.index.errors>0)
   assert.equal(local.unity.enabled,true)
   assert.equal(local.unity.assemblies,1)
+  const {unity,monitor}=await browser.stats()
+  assert.equal(unity.unresolvedExternal,1)
+  for(const key of ['assemblies','edges','external','unresolvedExternal','excludedAssemblies','fallbackAssemblies',
+    'assembliesWithoutCore','textOnly','warnings']){
+    assert(Number.isInteger(unity[key]),key)
+    assert.equal(local.unity[key],unity[key],key)
+  }
+  assert.equal(local.unity.editorReferences,unity.editorRefs)
+  assert.equal(monitor,null)
+  assert.equal(local.background.pr.building,false)
+  assert.equal(local.background.pr.capacity,null)
   assert.equal(local.unity.health.source,'git')
   assert.equal(local.unity.health.coreModule,false)
   assert.equal(local.roslyn.assembliesWithErrors,1)
@@ -169,6 +184,23 @@ try{
   assert.match(local.summary,/CS0246 x 2/)
   assert.match(local.summary,/Unity DLLs are not loaded/)
   assert.equal(local.cache.state,'disabled')
+  await browser.openRevision(previous)
+  const completed=await wait(async()=>{
+    const m=(await browser.stats()).monitor
+    return m?.ready && !m.building && m
+  },'Revision did not finish')
+  assert.equal(completed.target,previous)
+  assert.equal(completed.items[0].state,'ready')
+  const pr=(await browser.report()).background.pr
+  for(const key of ['building','retained','capacity','active','open'])assert.equal(pr[key],completed[key],key)
+  assert.equal(pr.checkedAt,completed.checked)
+  assert.equal(pr.buildFailed,false)
+  assert.equal(pr.pollFailed,false)
+  privateValues.push('invalid-private-value')
+  await browser.historyFailure()
+  const event=(await browser.report()).events.find(e=>e.kind==='gitReviewFailed')
+  assert.equal(event?.failure,'invalidOperation')
+  assert(event.components.includes('git'))
   assert.deepEqual(browser.reports(),[])
   await browser.close()
 

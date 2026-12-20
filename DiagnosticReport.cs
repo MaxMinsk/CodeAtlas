@@ -9,7 +9,8 @@ using Microsoft.CodeAnalysis.CSharp;
 // Copy only typed counters and timestamps, and translate text to closed vocabularies.
 sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revisions,Stopwatch uptime,ReviewHub reviews)
 {
-    public enum EventKind { Started, StatusChanged, IndexStarted, IndexReady, IndexFailed, FetchReady, FetchFailed, ServerFailed, AccountsChecked, ReviewObjectsChecked }
+    public enum EventKind { Started, StatusChanged, IndexStarted, IndexReady, IndexFailed, FetchReady, FetchFailed,
+        ServerFailed, AccountsChecked, ReviewObjectsChecked, GitHubReviewFailed, GitReviewFailed }
 
     private const int EventLimit=32;
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web) {
@@ -57,14 +58,15 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
     public byte[] Zip()
     {
         object report;
-        lock (sync) report=Capture();
+        string text;
+        lock (sync) report=Capture(out text);
         using var output=new MemoryStream();
         using (var zip=new ZipArchive(output,ZipArchiveMode.Create,leaveOpen:true))
         {
             using (var entry=zip.CreateEntry("diagnostics.json",CompressionLevel.Fastest).Open())
                 JsonSerializer.Serialize(entry,report,new JsonSerializerOptions(Json){WriteIndented=true});
             using var summary=new StreamWriter(zip.CreateEntry("summary.txt",CompressionLevel.Fastest).Open());
-            summary.Write(Read<string>(report,"summary"));
+            summary.Write(text);
         }
         return output.ToArray();
     }
@@ -75,7 +77,8 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
 
     private static void Write(object report) => Desktop.Protocol.WriteLine("CODEATLAS_DIAGNOSTICS "+JsonSerializer.Serialize(report,Json));
 
-    private object Capture()
+    private object Capture()=>Capture(out _);
+    private object Capture(out string summaryText)
     {
         var data=main.Current;
         var stage=main.ProgressStage;
@@ -85,11 +88,11 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         var unity=data?.Unity?.Summary;
         var update=data?.Incremental;
         bool fetchError=main.FetchFailed;
-        bool prError=Read<string>(monitor,"Error")!=null;
-        bool prBuildError=Read<string>(monitor,"failed")!=null;
+        bool prError=monitor?.Error!=null;
+        bool prBuildError=monitor?.Failed!=null;
         var state=new State(stage.Number,data!=null,main.Busy,main.Failure!=null,CacheState(cache.State),fetchError,
-            Read<string>(monitor,"Source") switch { "github"=>"github", "git"=>"git", _=>null },
-            Read<bool>(monitor,"building"),prError || prBuildError);
+            monitor?.Source switch { "github"=>"github", "git"=>"git", _=>null },
+            monitor?.Building??false,prError || prBuildError);
         if (last!=state)
         {
             last=state;
@@ -145,8 +148,9 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         if (queue.CurrentBuild is {} active) ReviewSummary("Current review",active);
         if (queue.LastBuild is {} build) ReviewSummary("Last review",build);
         if (groups.Length>0) summary.AddRange(groups.Take(15).Select(g=>$"{g.Code} x {g.Count}  {Category(g.Code)} {string.Join(", ",KnownSymbols(g))}"));
+        summaryText=string.Join("\n",summary)+"\n";
         return new {
-            summary=string.Join("\n",summary)+"\n",
+            summary=summaryText,
             accounts,
             roslyn=new {
                 stage.Errors,groups=groups.Select(g=>new { g.Code,g.Count,category=Category(g.Code),knownSymbols=KnownSymbols(g) }),
@@ -178,19 +182,19 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
             },
             unity=new {
                 enabled=options.Unity,pack=data?.Unity?.UsesPack,health,
-                fallbackAssemblies=Read<int?>(unity,"fallbackAssemblies"),
-                assembliesWithoutCore=Read<int?>(unity,"assembliesWithoutCore"),
-                assemblies=Read<int?>(unity,"assemblies"),edges=Read<int?>(unity,"edges"),external=Read<int?>(unity,"external"),
-                textOnly=Read<int?>(unity,"textOnly"),editorReferences=Read<bool?>(unity,"editorRefs"),warnings=Read<int?>(unity,"warnings")
+                fallbackAssemblies=unity?.FallbackAssemblies,assembliesWithoutCore=unity?.AssembliesWithoutCore,
+                unresolvedExternal=unity?.UnresolvedExternal,excludedAssemblies=unity?.ExcludedAssemblies,
+                assemblies=unity?.Assemblies,edges=unity?.Edges,external=unity?.External,
+                textOnly=unity?.TextOnly,editorReferences=unity?.EditorRefs,warnings=unity?.Warnings
             },
             cache=new { state=state.Cache,bytes=cache.Bytes,warning=cache.Warning!=null },
             background=new {
                 fileHistory=reviews.History.Snapshot(),
                 git=new { attemptedAt=main.FetchTime,failed=fetchError },
-                pr=new { objects,source=state.PrSource,checkedAt=Read<DateTimeOffset?>(monitor,"Checked"),open=Read<int?>(monitor,"Open"),
+                pr=new { objects,source=state.PrSource,checkedAt=monitor?.Checked,open=monitor?.Open,
                     building=state.PrBusy,pollFailed=prError,buildFailed=prBuildError,
                     queue.Queued,queue.Enqueued,queue.Joined,queue.MemoryHits,queue.Cancelled,queue.Evicted,queue.CurrentBuild,queue.LastBuild,
-                    retained=Read<int?>(monitor,"retained"),capacity=Read<int?>(monitor,"capacity"),active=Read<int?>(monitor,"active") }
+                    retained=monitor?.Retained,capacity=monitor?.Capacity,active=monitor?.Active }
             },
             events=events.ToArray()
         };
@@ -214,9 +218,6 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         return known.Where(symbol=>group.Examples.Any(e=>e.Message.Contains("'"+symbol+"'",StringComparison.Ordinal))).ToArray();
     }
 
-    private static T? Read<T>(object? value,string name) =>
-        value?.GetType().GetProperty(name)?.GetValue(value) is T field ? field : default;
-
     private static string CacheState(string? value) => value switch {
         "disabled"=>"disabled", "checking"=>"checking", "hit"=>"hit", "miss"=>"miss", "reused"=>"reused",
         "saved"=>"saved", "unavailable"=>"unavailable", _=>"unknown"
@@ -238,7 +239,8 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
     private static string? Failure(Exception? error) => error switch {
         null=>null, OperationCanceledException=>"canceled", TimeoutException=>"timeout", UnauthorizedAccessException=>"accessDenied",
         InvalidDataException=>"invalidData", System.ComponentModel.Win32Exception=>"process", IOException=>"io",
-        JsonException=>"json", ArgumentException=>"invalidArgument", InvalidOperationException=>"invalidOperation", _=>"other"
+        JsonException=>"json", ArgumentException=>"invalidArgument", InvalidOperationException=>"invalidOperation",
+        ReviewException=>"review", HttpRequestException=>"http", _=>"other"
     };
 
     private static string? Component(Type? type)

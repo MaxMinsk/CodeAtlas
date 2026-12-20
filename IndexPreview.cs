@@ -48,7 +48,7 @@ sealed class IndexPreview
         }
         var tokens=ready ? source.Tokens.Select(row=>row?.Select(piece=>piece with { Id=null }).ToArray()).ToArray()
             : source.Tokens;
-        return new { path, assembly=unity?.Owner(path), source.Lines, tokens, blame,
+        return new { path, assembly=unity?.Owner(path), source.Lines, source.Hints, tokens, blame,
             members=Array.Empty<object>(),pending=true,scanned=ready };
     }
 

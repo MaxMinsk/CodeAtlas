@@ -10,13 +10,27 @@ export async function testWorkspaceNav(browser,base){
     if(cmd==='save_default_branch')window.savedBranch=args.branch
     return []
   }}}})
-  let sha,lastFetchSuccess,chosen
+  let sha,lastFetchSuccess,chosen,preview=false,graphRequests=0
   const updated='a214e210'.repeat(5)
+  await page.route('**/api/assemblies?*',route=>{
+    graphRequests++
+    assert(!preview,'No graph request before indexing is complete')
+    assert.equal(new URL(route.request().url()).searchParams.get('sha'),sha)
+    return route.fulfill({json:{warnings:['Missing external reference'],assemblies:[
+      {name:'Combat.Core',path:'Game.asmdef',files:3,lines:17,references:[],external:['Input'],unresolvedExternal:['Input']}
+    ]}})
+  })
+  await page.route('**/api/file?*',route=>{
+    const path=new URL(route.request().url()).searchParams.get('path')
+    if(path!=='Game.asmdef')return route.continue()
+    return route.fulfill({json:{path,plainText:true,lines:['{"name":"Combat.Core"}'],blame:[],tokens:[],members:[]}})
+  })
   await page.route('**/api/status?*',async route=>{
     const response=await route.fetch(),status=await response.json()
     sha=status.sha
+    if(preview)Object.assign(status,{ready:false,preview:true})
     const pinned=new URL(route.request().url()).searchParams.has('sha')
-    Object.assign(status.stats,{name:'unity-starfield',demo:false,canFetch:true,lastFetchSuccess,
+    Object.assign(status.stats,{name:'unity-starfield',demo:false,canFetch:true,lastFetchSuccess,unityMode:true,
       mainReady:true,branch:chosen&&!pinned?chosen:'origin/develop',mainBranch:chosen||'origin/develop',
       mainSha:chosen?updated:sha,defaultBranch:chosen||'origin/develop'})
     return route.fulfill({json:status})
@@ -66,10 +80,32 @@ export async function testWorkspaceNav(browser,base){
   }
   await screenshot('code')
   const positions=await measure('close')
+  const codeHash=new URL(page.url()).hash
+  const assemblies=loc('.workspaceNav [data-rv=assemblies]')
+  await page.keyboard.press('Alt+6')
+  await loc('#assemblyWorkspace[open]').waitFor()
+  assert.deepEqual(await measure('assemblies'),positions)
+  assert.equal(await assemblies.count(),1)
+  assert(new URLSearchParams(new URL(page.url()).hash.slice(1)).has('assemblies'))
+  await loc('.workspaceNav [data-rv=close]').click()
+  assert.equal(new URL(page.url()).hash,codeHash)
+  await loc('#assemblyGraphLink').click()
+  await loc('#assemblyWorkspace[open]').waitFor()
+  await page.keyboard.press('Escape')
+  await loc('#assemblyWorkspace').waitFor({state:'hidden'})
+  assert.equal(new URL(page.url()).hash,codeHash)
   await loc('#pulls').click()
   await loc('.rv-summary').waitFor()
   await screenshot('pulls')
   assert.deepEqual(await measure('pulls'),positions)
+  await loc('#reviews .rd-comment-action').first().click()
+  const draft=loc('#reviews .rd-input').first()
+  await draft.fill('Pending review comment')
+  await assemblies.click()
+  await page.keyboard.press('Alt+6')
+  assert.equal(await draft.inputValue(),'Pending review comment')
+  assert.equal(await loc('#assemblyWorkspace').isVisible(),false)
+  await loc('#reviews .rd-cancel').first().click()
   await loc('#branchesButton').click()
   await loc('.branchRows li').first().waitFor()
   assert.equal(await loc('[data-checkout]').innerText(),'feature/rewards')
@@ -84,6 +120,14 @@ export async function testWorkspaceNav(browser,base){
   await loc('.rv-summary').waitFor()
   await screenshot('commits')
   assert.deepEqual(await measure('commits'),positions)
+  await assemblies.click()
+  await loc('#assemblyWorkspace[open]').waitFor()
+  assert.equal(await loc('#branch').innerText(),'origin/develop')
+  assert.equal(await loc('#reviews').isVisible(),false)
+  await loc('#pulls').click()
+  await loc('.rv-summary').waitFor()
+  await page.keyboard.press('Alt+6')
+  await loc('#assemblyWorkspace[open]').waitFor()
   await loc('.workspaceNav [data-rv=close]').click()
   await loc('#reviews').waitFor({state:'hidden'})
   assert.deepEqual(await measure('close'),positions)
@@ -119,6 +163,26 @@ export async function testWorkspaceNav(browser,base){
   await loc('#branch').filter({hasText:'feature/rewards'}).waitFor()
   await loc('#reviews').waitFor({state:'hidden'})
   console.log('PASS fetch, cancel, save default, uninterrupted review and explicit update')
+  preview=true
+  const beforePreview=graphRequests
+  await page.goto(base+'/?workspace=unity#assemblies=Combat.Core')
+  await loc('#code .line').first().waitFor()
+  await loc('.workspaceNav [data-rv=assemblies]:disabled').waitFor()
+  assert.equal(graphRequests,beforePreview)
+  preview=false
+  await loc('#assemblyWorkspace[open]').waitFor()
+  await loc('#assemblyBrowser .selection h2').filter({hasText:'Combat.Core'}).waitFor()
+  assert.equal(graphRequests,beforePreview+1)
+  assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('assemblies'),'Combat.Core')
+  await loc('#assemblyBrowser [data-op=warnings]').click()
+  await loc('#assemblyBrowser details.notice[open]').waitFor()
+  assert.match(await loc('#assemblyBrowser .links').textContent(),/Input \(unresolved\)/)
+  await loc('#assemblyBrowser [data-op=open]').click()
+  await loc('#tabs .active').filter({hasText:'Game.asmdef'}).waitFor()
+  assert.equal(await loc('#assemblyWorkspace').isVisible(),false)
+  assert.equal(await loc('.workspaceNav').count(),1)
+  assert(!new URLSearchParams(new URL(page.url()).hash.slice(1)).has('assemblies'))
+  console.log('PASS deep link after indexing, draft guard, warnings and Open .asmdef in Code')
   assert.deepEqual(errors,[])
   await page.close()
   console.log('PASS stable project, code branch and tabs across Code, Pull requests and Commits')

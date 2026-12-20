@@ -67,7 +67,7 @@ sealed class LocalReviewAccounts
         if(enabled)
         {
             var provider=change==null?Github(origin!):new GithubReviews(origin!,change,Avatars);
-            mode=provider.AuthMode;
+            mode=await provider.AuthMode(token);
             if(mode!="anonymous")
             {
                 try

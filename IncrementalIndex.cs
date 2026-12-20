@@ -34,7 +34,7 @@ sealed partial class CodeIndex
         var changed = paths.Where(options.Accepts).ToHashSet(StringComparer.Ordinal);
         CodeIndex Unchanged(int skipped,bool counted=false)
         {
-            if(!counted) graph.CountFiles(previous.Files.Keys);
+            if(!counted) graph.CountFiles(previous.files);
             return new CodeIndex(sha) {
                 History=preview?.History ?? git.History(sha), Files=previous.Files, files=previous.files, Symbols=previous.Symbols,
                 directory=previous.directory,
@@ -62,9 +62,14 @@ sealed partial class CodeIndex
         }
 
         // A blob unchanged under the same profile is indexed exactly when it was in the previous snapshot.
-        var files = blobs.Keys.Where(path=>changed.Contains(path) ? updated.ContainsKey(path) : previous.Files.ContainsKey(path)).ToArray();
-        if (files.Length==0) return Full("noSources");
-        int skipped = blobs.Count-files.Length;
+        var files=new List<(string Path,string[] Lines)>(blobs.Count);
+        foreach (var path in blobs.Keys)
+        {
+            var lines=changed.Contains(path) ? updated.GetValueOrDefault(path) : previous.Files.GetValueOrDefault(path)?.Lines;
+            if (lines!=null) files.Add((path,lines));
+        }
+        if (files.Count==0) return Full("noSources");
+        int skipped = blobs.Count-files.Count;
         changed.RemoveWhere(path=>!updated.ContainsKey(path) && !previous.Files.ContainsKey(path));
         if (changed.Count==0 && !configChanged) return Unchanged(skipped);
 
@@ -124,10 +129,9 @@ sealed partial class CodeIndex
         var parse=graph.PrepareReuse(previous.Unity, reuse.Required, affected);
         var trees = new List<SyntaxTree>();
         int done = 0;
-        foreach (var path in files)
+        foreach (var (path,lines) in files)
         {
-            if (done++ % 100 == 0) progress(new(0,done-1,files.Length,index.LineCount,0,0,skipped){ Partial=true });
-            string[] lines=updated.TryGetValue(path,out var rows) ? rows : previous.Files[path].Lines;
+            if (done++ % 100 == 0) progress(new(0,done-1,files.Count,index.LineCount,0,0,skipped){ Partial=true });
             var owner=graph.Owner(path);
             bool share=index.overlay!=null && !changed.Contains(path) && !affected.Contains(owners.GetValueOrDefault(path)!)
                 && !affected.Contains(owner!);
@@ -262,6 +266,7 @@ sealed partial class CodeIndex
             {
                 if (!Retained(source.Path)) continue;
                 var file=next.Files[source.Path];
+                file.Hints=source.Hints;
                 foreach (int member in source.Members) file.Members.Add(Map(member));
                 for (int i=0;i<source.Tokens.Length;i++)
                 {

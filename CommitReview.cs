@@ -5,6 +5,8 @@ using Microsoft.Extensions.Caching.Memory;
 
 record CommitDetails(string Sha, string Author, string Date, string Message, string? Parent,
     ReviewFile[] Files, bool Truncated, long? AvatarId=null, bool Boundary=false);
+record HistoryEntry(string Sha, string Author, string Date, string Message,
+    string FullSha, string[]? Parents, bool Boundary);
 record PullCommit(string Sha,string Author,string Date,string Message,long? AvatarId=null);
 record PullCommitPage(PullCommit[] Items,bool More,bool Truncated=false)
 {
@@ -17,7 +19,7 @@ static class CommitReview
     private const int FileLimit = 500;
     private const int PatchLimit = 128 * 1024;
 
-    public static Revision[] History(GitSource git, string sha, int offset, string? path, string? author, string? query)
+    public static HistoryEntry[] History(GitSource git, string sha, int offset, string? path, string? author, string? query)
     {
         ValidateSnapshot(sha);
         if (offset < 0) throw new ArgumentException("The history offset must be nonnegative.", nameof(offset));
@@ -29,6 +31,8 @@ static class CommitReview
         var filters=new List<string>();
         if (!string.IsNullOrWhiteSpace(author)) filters.Add("--author="+author.Trim());
         if (!string.IsNullOrWhiteSpace(query)) filters.Add("--grep="+query.Trim());
+        bool graph=path==null && filters.Count==0;
+        if (graph) filters.Add("--topo-order");
         // This file shows a single literal path. A shallow edge in one side
         // of a merge must not count towards pagination or hide older changes.
         if (path == null) filters.AddRange([$"-{PageSize}", $"--skip={offset.ToString(CultureInfo.InvariantCulture)}"]);
@@ -37,7 +41,7 @@ static class CommitReview
             "--format=%h%x00%H%x00%P%x00%an%x00%as%x00%s", sha, "--"];
         if (path != null) args = [..args, path];
         using var records = git.ReadNulFields(args).GetEnumerator();
-        var revisions = new List<Revision>(PageSize);
+        var revisions = new List<HistoryEntry>(PageSize);
         while (revisions.Count < PageSize && records.MoveNext())
         {
             string hash = records.Current.Value;
@@ -46,12 +50,14 @@ static class CommitReview
             string name = Next(records).Value;
             string date = Next(records).Value;
             string subject = Next(records).Value;
+            bool boundary=parents.Length==0 && git.IsHistoryBoundary(fullHash);
             if (path != null)
             {
-                if (parents.Length == 0 && git.IsHistoryBoundary(fullHash)) continue;
+                if (boundary) continue;
                 if (offset > 0) { offset--; continue; }
             }
-            revisions.Add(new(hash, Clean(name), date, Clean(subject)));
+            revisions.Add(new(hash, Clean(name), date, Clean(subject), fullHash,
+                graph ? parents.Split(' ',StringSplitOptions.RemoveEmptyEntries) : null, boundary));
         }
         return revisions.ToArray();
     }

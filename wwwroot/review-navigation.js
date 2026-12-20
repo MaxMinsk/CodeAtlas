@@ -35,7 +35,7 @@ export function reviewQueue(request,client=Array.from(crypto.getRandomValues(new
     }
     if(interest?.id===params.id)return interest.task
     release()
-    const current=interest={id:params.id,order:++order,controller:new AbortController()}
+    const current=interest={id:params.id,order:++order,controller:new AbortController(),task:null,accepted:false}
     try{
       current.task=request('revision',{...params,client,order:current.order},{},current.controller.signal)
       const result=await current.task
@@ -51,7 +51,7 @@ export function reviewQueue(request,client=Array.from(crypto.getRandomValues(new
 
 // The editor behind the review can be on a different commit. Never resolve a
 // token through its symbol cache: numeric IDs only belong to one snapshot.
-export function reviewNavigation({params,path,current,request,getStatus,jump,esc,icon,snippet,queue,onMonitor,githubLink}){
+export async function readyRevision({params,current,request,getStatus,queue,onMonitor},report){
   const sha=params.id
   const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
   const check=()=>{
@@ -71,7 +71,7 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
       }
     }
   }
-  async function load(report){
+  async function wait(){
     const base=getStatus()
     // A different SHA in the monitor may just be a background build. Check
     // the local pool before asking GitHub to validate a new admission.
@@ -102,13 +102,23 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
       if(state.stats.error)throw Error(state.stats.error)
       if(state.ready){
         if(state.sha!==sha)throw Error('The snapshot changed. Refresh this review.')
-        break
+        return
       }
       report(indexLabel(item)||(state.stats.busy?'Indexing '+Math.floor(state.stats.overall)+'%':'Waiting for index…'))
       await pause(450)
     }
+  }
+  await wait()
+  check()
+}
+
+export function reviewNavigation({params,path,current,request,getStatus,jump,esc,icon,snippet,queue,onMonitor,githubLink}){
+  const sha=params.id
+  async function load(report){
+    const base=getStatus()
+    await readyRevision({params,current,request,getStatus,queue,onMonitor},report)
     const data=await request('file',{path,sha,blame:false})
-    check()
+    if(!current())throw Error('The review changed. Refresh to load its symbols.')
     if(data.pending||data.path!==path)throw Error('File not ready for navigation.')
     // The background PR monitor must not evict a snapshot under active review.
     if(sha!==base.sha){
@@ -138,7 +148,8 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
       popup.scrollTop=0
       const rect=element.getBoundingClientRect()
       placeMenu(popup,list?(innerWidth-popup.offsetWidth)/2:rect.left,list?innerHeight*.13:rect.bottom+6)
-      popup.querySelector('button:not([data-dismiss])')?.focus({preventScroll:true})
+      const first=popup.querySelector('button:not([data-dismiss])')
+      if(first instanceof HTMLButtonElement)first.focus({preventScroll:true})
     }
     function follow(hit,action){
       popup.close()
@@ -192,6 +203,7 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
       '<button data-symbol-action="'+key+'">'+icon(glyph)+label+
       (key==='definition'?'':' ('+symbol[key].length+')')+'<kbd>'+shortcut(keys)+'</kbd></button>').join(''))
     popup.querySelectorAll('[data-symbol-action]').forEach(button=>{
+      if(!(button instanceof HTMLButtonElement))return
       button.onclick=()=>choose(button.dataset.symbolAction)
     })
     popup.onkeydown=event=>{

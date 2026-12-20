@@ -6,8 +6,28 @@ using System.Text.RegularExpressions;
 record Annotation(string Sha, string Author, string Date, string Message, string FullSha, long AuthorTime);
 record Revision(string Sha, string Author, string Date, string Message);
 
-sealed class GitSource(string directory)
+sealed class GitSource
 {
+    private readonly string directory;
+    public string Root { get; }
+    // Use the same spelling for all clone keys. Git still receives the real path.
+    public string IdentityRoot { get; }
+    public string RepositoryKey { get; }
+    public string? PreviousRepositoryKey { get; }
+
+    public GitSource(string directory)
+    {
+        this.directory=directory;
+        string original=Path.GetFullPath(directory);
+        Root=Path.TrimEndingDirectorySeparator(original);
+        IdentityRoot=OperatingSystem.IsWindows()?Root.ToUpperInvariant():Root;
+        RepositoryKey=Key(IdentityRoot);
+        if (original!=IdentityRoot) PreviousRepositoryKey=Key(original);
+
+        static string Key(string value) => Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(value)))[..24];
+    }
+
     // Count decoded Git objects separately for each indexing job. The byte
     // count is local uncompressed payload, never an estimate of network use.
     private static readonly AsyncLocal<BlobReads?> reading=new();
@@ -22,9 +42,6 @@ sealed class GitSource(string directory)
     public string? ReviewObjectsPath { get; set; }
     public CancellationToken DesktopStop { private get; set; }
     public string Name => new DirectoryInfo(directory).Name;
-    public string RepositoryKey { get; } = Convert.ToHexStringLower(
-        System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(directory))))[..24];
-    public string Root => Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
     public bool IsHistoryBoundary(string sha)
     {
         // Git log hides shallow parents. They still appear after the tree header.
@@ -151,25 +168,51 @@ sealed class GitSource(string directory)
         return ReadBlobs(entries,maxKiB);
     }
 
+    internal static bool ValidFilePath(string path) => path.Length is >0 and <=8192 && !path.Contains('\\') &&
+        !(path.Length>=2 && char.IsAsciiLetter(path[0]) && path[1]==':') &&
+        !path.Any(char.IsControl) && !path.Split('/').Any(part=>part is "" or "." or "..");
+
+    internal static (string Id,long Size)? FileEntry(string row,string sha,string path)
+    {
+        int tab=row.IndexOf('\t');
+        if (tab<0 || row[(tab+1)..]!=path+"\0") return null;
+        var fields=row[..tab].Split(' ',StringSplitOptions.RemoveEmptyEntries);
+        if (fields.Length!=4 || fields[0] is not ("100644" or "100755") || fields[1]!="blob" ||
+            fields[2].Length!=sha.Length || !fields[2].All(char.IsAsciiHexDigit) ||
+            !long.TryParse(fields[3],NumberStyles.None,CultureInfo.InvariantCulture,out var size)) return null;
+        return (fields[2],size);
+    }
+
     // Look up a single tracked file without enumerating the Unity asset tree.
     // Use the exact blob id and reject links, directories and submodules.
     public (int Status,string? Text) ReviewText(string sha,string path,int maxKiB)
     {
-        if (path.Length is 0 or > 8192 || path.Contains('\0') || path.Split('/').Any(s=>s is "" or "." or ".."))
-            return (404,null);
+        if (!ValidFilePath(path)) return (404,null);
         string row=Run("--literal-pathspecs","ls-tree","-lz","--full-tree",sha,"--",path);
-        int tab=row.IndexOf('\t');
-        if (tab<0 || !row.StartsWith("100",StringComparison.Ordinal) || row[(tab+1)..]!=path+"\0")
-            return (404,null);
-        var fields=row[..tab].Split(' ',StringSplitOptions.RemoveEmptyEntries);
-        if (fields.Length!=4 || fields[1]!="blob" || !long.TryParse(fields[3],out long size)) return (404,null);
-        if (size>maxKiB*1024L) return (413,null);
-        var text=ReadBlobs(new() { [path]=fields[2] },maxKiB,strictText:true).Single().Code;
+        if (FileEntry(row,sha,path) is not {} file) return (404,null);
+        if (file.Size>maxKiB*1024L) return (413,null);
+        var text=ReadBlobs(new() { [path]=file.Id },maxKiB,strictText:true).Single().Code;
         return text==null ? (415,null) : (200,text);
     }
 
     // Read immutable objects through a single process, independent of the checkout.
     public IEnumerable<(string Path,string? Code)> ReadBlobs(Dictionary<string,string> entries, int maxKiB, bool strictText=false)
+    {
+        foreach (var (path,bytes) in ReadBlobBytes(entries,maxKiB))
+        {
+            string? code = null;
+            if (bytes!=null)
+            {
+                using var reader = new StreamReader(new MemoryStream(bytes), strictText ? new UTF8Encoding(false,true) : Encoding.UTF8, true);
+                try { code = reader.ReadToEnd().ReplaceLineEndings("\n"); }
+                catch (DecoderFallbackException) when (strictText) { code=null; }
+                if (code!=null && (code.Contains('\0') || code.StartsWith("version https://git-lfs.github.com/spec/"))) code = null;
+            }
+            yield return (path,code);
+        }
+    }
+
+    public IEnumerable<(string Path,byte[]? Bytes)> ReadBlobBytes(Dictionary<string,string> entries, int maxKiB, long budget=long.MaxValue)
     {
         if(entries.Count==0)yield break;
         var info = StartInfo();
@@ -212,15 +255,12 @@ sealed class GitSource(string directory)
                     else counts.OtherObjects++;
                     counts.Bytes+=size;
                 }
-                string? code = null;
-                if (size <= maxKiB * 1024L)
+                byte[]? bytes = null;
+                if (size <= maxKiB * 1024L && size<=budget)
                 {
-                    byte[] bytes = new byte[(int)size];
+                    bytes = new byte[(int)size];
                     input.ReadExactly(bytes);
-                    using var reader = new StreamReader(new MemoryStream(bytes), strictText ? new UTF8Encoding(false,true) : Encoding.UTF8, true);
-                    try { code = reader.ReadToEnd().ReplaceLineEndings("\n"); }
-                    catch (DecoderFallbackException) when (strictText) { code=null; }
-                    if (code!=null && (code.Contains('\0') || code.StartsWith("version https://git-lfs.github.com/spec/"))) code = null;
+                    budget-=size;
                 }
                 else
                 {
@@ -232,7 +272,7 @@ sealed class GitSource(string directory)
                     }
                 }
                 if (input.ReadByte() != '\n') throw new IOException("Invalid Git blob delimiter");
-                yield return (path,code);
+                yield return (path,bytes);
             }
             writer.GetAwaiter().GetResult();
             proc.WaitForExit();
@@ -363,6 +403,14 @@ sealed class GitSource(string directory)
         }
     }
 
+    internal ProcessStartInfo LocalReadInfo(params string[] args)
+    {
+        var info=StartInfo(args);
+        // Also prevent implicit fetches on clients predating GIT_NO_LAZY_FETCH.
+        info.Environment["GIT_ALLOW_PROTOCOL"]="";
+        return info;
+    }
+
     private ProcessStartInfo StartInfo(params string[] args)
     {
         var info = new ProcessStartInfo("git")
@@ -475,11 +523,18 @@ sealed class GitSource(string directory)
             else if (line.StartsWith("author ")) author = line[7..];
             else if (line.StartsWith("author-time "))
             {
-                authorTime = long.Parse(line.AsSpan(12), CultureInfo.InvariantCulture);
-                date = DateTimeOffset.FromUnixTimeSeconds(authorTime).ToString("dd MMM", CultureInfo.InvariantCulture);
+                if (long.TryParse(line.AsSpan(12),CultureInfo.InvariantCulture,out authorTime) &&
+                    authorTime>=DateTimeOffset.MinValue.ToUnixTimeSeconds() && authorTime<=DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+                    date = DateTimeOffset.FromUnixTimeSeconds(authorTime).ToString("dd MMM", CultureInfo.InvariantCulture);
+                else { authorTime=0; date=""; }
             }
             else if (line.StartsWith("summary ")) message = line[8..];
-            else if (line.IndexOf(' ') == sha.Length && Uri.IsHexDigit(line[0])) id = line[..sha.Length];
+            else if (line.IndexOf(' ') == sha.Length && Uri.IsHexDigit(line[0]))
+            {
+                id=line[..sha.Length];
+                author=date=message="";
+                authorTime=0;
+            }
         }
         return rows;
     }

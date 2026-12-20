@@ -137,6 +137,16 @@ try{
     assert.equal(first.length,50)
     assert.equal(first[0].message,'History 52')
     assert(sha.startsWith(first[0].sha))
+    assert.equal(first[0].fullSha,sha)
+    const history=[...first,...second]
+    const parents=new Map(execFileSync('git',['rev-list','--parents',sha],{cwd:repo,env,encoding:'utf8'})
+      .trim().split(/\r?\n/).map(line=>{const [id,...ids]=line.split(' ');return [id,ids]}))
+    for(const [i,entry] of history.entries()){
+      assert.deepEqual(entry.parents,parents.get(entry.fullSha))
+      for(const parent of entry.parents)assert(history.findIndex(r=>r.fullSha===parent)>i)
+    }
+    assert.equal(history.find(r=>r.fullSha===merge).parents.length,2)
+    assert.equal((await request('history',{q:'History'}))[0].parents,null)
     assert.equal(second.length,7)
     assert.equal(new Set([...first,...second].map(commit=>commit.sha)).size,57)
     assert.deepEqual(await request('history',{offset:57}),[])
@@ -270,6 +280,7 @@ try{
     assert.deepEqual(await request('history',{path:'side.txt'}),[])
     assert.deepEqual((await request('history',{path:'after.txt'})).map(v=>v.message),['Second title'])
     assert.equal((await request('history',{q:'save prefab'}))[0].message,'save prefab')
+    assert.equal((await request('history')).find(r=>r.fullSha===boundary)?.boundary,true)
     const before=fullStats()
     const [blame]=await request('blame',{path:'Side.cs'})
     assert.equal(blame.fullSha,boundary)

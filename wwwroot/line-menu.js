@@ -19,7 +19,7 @@ export function selectedCode(root, clicked, selector) {
       const column = el => el.closest('.rd-left,.rd-right')?.classList.contains('rd-left')
       const side = column(last)
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
-        acceptNode: el => el.matches(selector) && !el.closest('[hidden]') && column(el) === side
+        acceptNode: el => el instanceof Element && el.matches(selector) && !el.closest('[hidden]') && column(el) === side
           ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
       })
       walker.currentNode = last
@@ -122,7 +122,7 @@ export function reviewMenu(label) {
   menu.setAttribute('aria-label', label)
   menu.addEventListener('close', () => menu.remove(), {once:true})
   menu.addEventListener('click', event => {
-    if (event.target === menu || event.target.closest('[data-dismiss]')) menu.close()
+    if (event.target === menu || (event.target instanceof Element && event.target.closest('[data-dismiss]'))) menu.close()
   })
   return menu
 }

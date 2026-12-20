@@ -31,7 +31,7 @@ if (action!=='bundle') {
   run('dotnet',['publish','CodeAtlas.csproj','-c','Release','-r',platform+'-'+cpu,
     '--self-contained','true','-p:PublishSingleFile=false','-p:PublishTrimmed=false',
     '-p:DebugType=None','-p:DebugSymbols=false','-o',backend],root)
-  for (const asset of ['atlas.svg','icons.svg','jetbrains.woff2'])
+  for (const asset of ['atlas.svg','icons.svg','jetbrains.woff2','theme.js','themes.css'])
     copyFileSync(join(root,'wwwroot',asset),join(desktop,'ui',asset))
 }
 for(const file of [executable,join(backend,'wwwroot','index.html'),join(backend,'Microsoft.CodeAnalysis.CSharp.dll')])

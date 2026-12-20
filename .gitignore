@@ -10,3 +10,5 @@ desktop/target/
 desktop/ui/atlas.svg
 desktop/ui/icons.svg
 desktop/ui/jetbrains.woff2
+desktop/ui/theme.js
+desktop/ui/themes.css

@@ -103,7 +103,7 @@ internal sealed partial class GithubReviews
     {
         // An explicitly selected account or environment token is pinned to
         // this provider. The system's active CLI account may change externally.
-        if(Volatile.Read(ref reviewer) is {} known && cli.Value==null)return known.Login;
+        if(Volatile.Read(ref reviewer) is {} known && await Cli(token)==null)return known.Login;
         var user=(await Request("user",token)).Body;
         string login=Text(user,"login");
         if(!Login(login)||selected is {Login.Length:>0} && !login.Equals(selected.Login,StringComparison.OrdinalIgnoreCase))
@@ -121,7 +121,7 @@ internal sealed partial class GithubReviews
     // rewrites have been checked. Never change the active CLI user or Git config.
     internal async Task ConfigureReviewFetch(ProcessStartInfo info,string url,CancellationToken token)
     {
-        if (url!="https://github.com/"+repository+".git" || AuthMode=="anonymous")
+        if (url!="https://github.com/"+repository+".git" || await AuthMode(token)=="anonymous")
             throw new ReviewException(409,"The selected GitHub repository changed. Refresh the review.");
         void Config(string setting)
         {
@@ -130,7 +130,7 @@ internal sealed partial class GithubReviews
         }
         Config("credential.helper=");
         Config("http."+url+".extraHeader=");
-        if (cli.Value!=null)
+        if (await Cli(token)!=null)
         {
             // The unpinned API provider uses the active GitHub CLI account.
             Config("credential.helper=!gh auth git-credential");

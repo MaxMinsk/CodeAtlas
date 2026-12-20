@@ -1,4 +1,5 @@
 import {avatar} from './avatars.js'
+import {bindTypeHints} from './hover.js'
 import {shortcut} from './editor-keys.js'
 import {diffFind} from './diff-find.js'
 import {smartDiff} from './smart-diff.js'
@@ -209,13 +210,15 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
       if (start < end || next > row.text.length) continue
       content.append(row.text.slice(end, start))
       const span = element('span', semanticStyles.has(piece.style) ? piece.style : '', row.text.slice(start, next))
+      if (piece.hint) span.dataset.typeHint = piece.hint
       if (Number.isInteger(piece.id) && piece.id >= 0) {
         span.classList.add('rd-symbol')
         span.setAttribute('role', 'button')
         span.setAttribute('aria-haspopup', 'menu')
         span.setAttribute('aria-keyshortcuts', 'F12 Control+B Shift+F12 Alt+F7')
         span.tabIndex = -1
-        span.title = shortcut('Symbol actions · Ctrl+Click for declaration · Alt+Click for usages')
+        if (piece.hint) span.dataset.hintId = piece.id
+        else span.title = shortcut('Symbol actions · Ctrl+Click for declaration · Alt+Click for usages')
         const entry = { row:row.origin || row, id: piece.id, line: row.right, column: piece.start + 1, element: span }
         if (!row.extra) entries.push(entry)
         byToken.set(span, entry)
@@ -245,7 +248,10 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
         if (row.right == null) return
         const text = data.lines?.[row.right - 1]
         const pieces = data.tokens?.[row.right - 1]
-        if (typeof text === 'string' && Array.isArray(pieces)) enhance(row, text, pieces)
+        if (typeof text === 'string' && Array.isArray(pieces)) {
+          bindTypeHints(row.code,data)
+          enhance(row, text, pieces)
+        }
       }
       rows.forEach(enhanceLine)
       registerContext(enhanceLine)

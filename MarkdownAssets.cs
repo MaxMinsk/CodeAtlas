@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Text;
 using static System.Buffers.Binary.BinaryPrimitives;
 
@@ -16,7 +15,7 @@ static class MarkdownAssets
         {
             if (sha.Length is not (40 or 64) || !sha.All(char.IsAsciiHexDigit) || !available(sha))
             { context.Response.StatusCode=409; return; }
-            if (!ValidPath(path) || !options.InScope(path)) { context.Response.StatusCode=404; return; }
+            if (!GitSource.ValidFilePath(path) || !options.InScope(path)) { context.Response.StatusCode=404; return; }
             string? mime=Path.GetExtension(path).ToLowerInvariant() switch {
                 ".png"=>"image/png", ".jpg" or ".jpeg"=>"image/jpeg", ".gif"=>"image/gif", ".webp"=>"image/webp", _=>null
             };
@@ -48,41 +47,17 @@ static class MarkdownAssets
         });
     }
 
-    private static bool ValidPath(string path) => path.Length is >0 and <=8192 && !path.Contains('\\') &&
-        !(path.Length>=2 && char.IsAsciiLetter(path[0]) && path[1]==':') &&
-        !path.Any(char.IsControl) && !path.Split('/').Any(part=>part is "" or "." or "..");
-
     private static async Task<(string Id,long Size)?> FindBlob(GitSource git,string sha,string path,CancellationToken token)
     {
         var (bytes,length)=await ReadGit(git,Encoding.UTF8.GetByteCount(path)+512,false,token,
             "--literal-pathspecs","ls-tree","-lz","--full-tree",sha,"--",path);
         string row=Encoding.UTF8.GetString(bytes,0,length);
-        int tab=row.IndexOf('\t');
-        if (tab<0 || row[(tab+1)..]!=path+"\0") return null;
-        var fields=row[..tab].Split(' ',StringSplitOptions.RemoveEmptyEntries);
-        if (fields.Length!=4 || fields[0] is not ("100644" or "100755") || fields[1]!="blob" ||
-            fields[2].Length!=sha.Length || !fields[2].All(char.IsAsciiHexDigit) ||
-            !long.TryParse(fields[3],NumberStyles.None,CultureInfo.InvariantCulture,out var size)) return null;
-        return (fields[2],size);
+        return GitSource.FileEntry(row,sha,path);
     }
 
     private static async Task<(byte[] Bytes,int Length)> ReadGit(GitSource git,int limit,bool exact,CancellationToken token,params string[] args)
     {
-        var info=new ProcessStartInfo("git") {
-            WorkingDirectory=git.Root,UseShellExecute=false,CreateNoWindow=true,
-            RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true
-        };
-        foreach (string argument in args) info.ArgumentList.Add(argument);
-        info.Environment["GIT_OPTIONAL_LOCKS"]="0";
-        info.Environment["GIT_NO_LAZY_FETCH"]="1";
-        info.Environment["GIT_TERMINAL_PROMPT"]="0";
-        // The transport allowlist also blocks implicit fetches on older Git clients.
-        info.Environment["GIT_ALLOW_PROTOCOL"]="";
-        if (git.ReviewObjectsPath is {} alt && Directory.Exists(alt))
-        {
-            info.Environment.TryGetValue("GIT_ALTERNATE_OBJECT_DIRECTORIES",out var existing);
-            info.Environment["GIT_ALTERNATE_OBJECT_DIRECTORIES"]=string.IsNullOrEmpty(existing)?alt:existing+Path.PathSeparator+alt;
-        }
+        var info=git.LocalReadInfo(args);
 
         using var process=Process.Start(info) ?? throw new IOException("Could not read Git image data.");
         process.StandardInput.Close();

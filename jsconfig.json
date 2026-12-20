@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "checkJs": true,
+    "noEmit": true,
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": []
+  },
+  "include": [
+    "wwwroot/assembly-groups.js",
+    "wwwroot/repository-settings.js",
+    "wwwroot/review-position.js",
+    "wwwroot/review-cache.js",
+    "wwwroot/review-navigation.js",
+    "wwwroot/diff-preferences.js",
+    "wwwroot/diff-pairing.js",
+    "wwwroot/avatars.js"
+  ]
+}

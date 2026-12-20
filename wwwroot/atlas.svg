@@ -1,3 +1,17 @@
-<svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-<defs><linearGradient id="a" x2="1" y2="1"><stop stop-color="#b878ff"/><stop offset="1" stop-color="#704bfa"/></linearGradient><linearGradient id="b" x1="0" y1="1" x2=".6" y2=".1"><stop stop-color="#52dcff"/><stop offset="1" stop-color="#5886ff"/></linearGradient></defs>
-<path d="M12 3h8l12 26h-9L12 3Z" fill="url(#a)"/><path d="M12 3h8L9 29H0L12 3Z" fill="url(#b)"/><path d="M14 20h11l3 6H11l3-6Z" fill="#ab85ff"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="rise" x1="20" y1="110" x2="65" y2="13" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4be1da"/><stop offset=".55" stop-color="#5baeff"/><stop offset="1" stop-color="#9497ff"/>
+    </linearGradient>
+    <linearGradient id="set" x1="64" y1="13" x2="104" y2="110" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8279ee"/><stop offset="1" stop-color="#ae82fa"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="4" y1="93" x2="108" y2="42" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#59cedf"/><stop offset=".58" stop-color="#b2ebfc"/><stop offset="1" stop-color="#ede9ff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#set)" d="M54 13H73L114 110H90L63 43Z"/>
+  <path fill="url(#rise)" d="M54 13H73L36 110H12Z"/>
+  <path fill="url(#arc)" d="M29 62C-10 93 44 83 99 49C65 83 12 100 5 88C1 81 12 70 29 62Z"/>
+  <path fill="#c2e7ff" d="M108 23C110 36 112 38 125 40C112 42 110 44 108 57C106 44 104 42 91 40C104 38 106 36 108 23Z"/>
+</svg>

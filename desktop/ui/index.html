@@ -1,12 +1,14 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="atlas-launcher">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>CodeAtlas</title>
   <link rel="icon" href="./atlas.svg">
+  <script src="./theme.js"></script>
   <link rel="stylesheet" href="./launcher.css">
+  <link rel="stylesheet" href="./themes.css">
   <script type="module" src="./launcher.js"></script>
 </head>
 <body>
@@ -53,6 +55,10 @@
           <p>CodeAtlas updates and local tools on this computer.</p>
         </div>
       </div>
+      <section class="settings-card" aria-label="Appearance">
+        <atlas-themes></atlas-themes>
+        <p>Applies to the launcher and all projects on this computer.</p>
+      </section>
       <section class="settings-card" aria-labelledby="updates-title">
         <div class="update-header">
           <div>

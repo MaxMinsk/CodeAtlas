@@ -124,7 +124,7 @@ sealed partial class CodeIndex
                 if (changed==null) continue;
                 if (copy==null)
                 {
-                    copy=new SourceFile(source.Path,source.Lines);
+                    copy=new SourceFile(source.Path,source.Lines) { Hints=source.Hints };
                     source.Tokens.CopyTo(copy.Tokens,0);
                 }
                 copy.Tokens[i]=changed;
@@ -132,7 +132,7 @@ sealed partial class CodeIndex
             if (copy==null && source.Members.All(id=>newForOld[id]==id+1)) return source;
             if (copy==null)
             {
-                copy=new SourceFile(source.Path,source.Lines);
+                copy=new SourceFile(source.Path,source.Lines) { Hints=source.Hints };
                 source.Tokens.CopyTo(copy.Tokens,0);
             }
             foreach (var id in source.Members)
@@ -150,6 +150,7 @@ sealed partial class CodeIndex
             var original=parent.files[old];
             if (ReferenceEquals(file,original)) return old;
             if(overlay!=null)return -1;
+            if (!file.Hints.AsSpan().SequenceEqual(original.Hints)) return -1;
             if (!ReferenceEquals(file.Lines,original.Lines) && !file.Lines.SequenceEqual(original.Lines)) return -1;
             mapped=File(old);
             if (mapped==null || !mapped.Members.SequenceEqual(file.Members)) return -1;

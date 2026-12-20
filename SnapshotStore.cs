@@ -7,7 +7,7 @@ record CacheStatus(string State, long Bytes=0, string? Warning=null, string? Bas
 // One directory per clone and analysis profile. Branches can share identical commits.
 sealed class SnapshotStore
 {
-    private const int Schema = 3;
+    private const int Schema = 4;
     private const int Keep = 3;
     internal const long DeltaBudget = 5_000_000_000;
     private readonly CodeIndex? parent;
@@ -40,7 +40,7 @@ sealed class SnapshotStore
         this.sha=sha;
         string root=CacheRoot(options);
         key=Digest(JsonSerializer.SerializeToUtf8Bytes(new {
-            Schema, git.Root, options.Unity, editorProfile=unity?.ProfileKey, options.TextOnly, options.MaxKiB,
+            Schema, Root=git.IdentityRoot, options.Unity, editorProfile=unity?.ProfileKey, options.TextOnly, options.MaxKiB,
             includes=options.Includes.Order(StringComparer.Ordinal),
             excludes=options.Excludes.Order(StringComparer.Ordinal),
             defines=options.Defines.Order(StringComparer.Ordinal),
@@ -107,11 +107,13 @@ sealed class SnapshotStore
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(folder);
         else Directory.CreateDirectory(folder,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
         string temp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".tmp");
+        bool ownsTemp=false;
         long bytes;
         try
         {
             using (var output = new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             {
+                ownsTemp=true;
                 output.Position=SHA256.HashSizeInBytes;
                 using var hash=SHA256.Create();
                 using (var stream=new CryptoStream(output,hash,CryptoStreamMode.Write,leaveOpen:true))
@@ -122,35 +124,42 @@ sealed class SnapshotStore
                 data.CacheIdentity=Convert.ToHexStringLower(hash.Hash!);
                 output.Flush(flushToDisk:true);
             }
-            if (reviewDeltas==null) File.Move(temp,path,overwrite:true);
-            else
+            // Serialize publication and eviction only. Primary snapshots have a
+            // per-profile retention count, deltas share a global byte budget.
+            using var gate=LockCache(reviewDeltas??folder);
+            if (reviewDeltas!=null && ReviewPathIsLinked()) throw new IOException("The review cache contains a linked path.");
+            File.Move(temp,path,overwrite:true);
+            ownsTemp=false;
+            try
             {
-                using var gate=LockDeltas(reviewDeltas);
-                if (ReviewPathIsLinked()) throw new IOException("The review cache contains a linked path.");
-                File.Move(temp,path,overwrite:true);
-                try { TrimReviewDeltas(reviewDeltas,DeltaBudget); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    Console.Error.WriteLine("Cache cleanup skipped: "+e.Message);
-                }
+                if (reviewDeltas!=null) TrimReviewDeltas(reviewDeltas,DeltaBudget);
+                else TrimSnapshots();
             }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine("Cache cleanup skipped: "+e.Message);
+            }
+            return bytes;
         }
         finally
         {
-            File.Delete(temp);
+            if (ownsTemp)
+            {
+                try { File.Delete(temp); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine("Snapshot temporary file cleanup skipped.");
+                }
+            }
         }
-        if (reviewDeltas==null) try
-        {
-            var previous=new DirectoryInfo(folder).EnumerateFiles("*"+extension)
-                .Where(f=>f.FullName!=path && f.Name.Length==sha.Length+extension.Length && f.Name[..sha.Length].All(Uri.IsHexDigit))
-                .OrderByDescending(f=>f.LastWriteTimeUtc).Skip(Keep-1).ToList();
-            foreach (var file in previous) file.Delete();
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            Console.Error.WriteLine("Cache cleanup skipped: "+e.Message);
-        }
-        return bytes;
+    }
+
+    private void TrimSnapshots()
+    {
+        var previous=new DirectoryInfo(folder).EnumerateFiles("*"+extension)
+            .Where(f=>f.Name!=sha+extension && f.Name.Length==sha.Length+extension.Length && f.Name[..sha.Length].All(Uri.IsHexDigit))
+            .OrderByDescending(f=>f.LastWriteTimeUtc).Skip(Keep-1).ToList();
+        foreach (var file in previous) file.Delete();
     }
 
     private bool ReviewPathIsLinked() => IsLinked(reviewDeltas!) || IsLinked(folder) || IsLinked(path);
@@ -161,14 +170,22 @@ sealed class SnapshotStore
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return false; }
     }
 
-    private static FileStream LockDeltas(string root)
+    private static FileStream LockCache(string root)
     {
         string lockPath=Path.Combine(root,"eviction.lock");
-        for (int retry=0; ; retry++)
+        // A slow scan can outlast the old 500 ms retry loop. Bound the wait
+        // so a stuck writer still lets the reader serve its in-memory index.
+        long deadline=Environment.TickCount64+3000;
+        for (int delay=15; ; delay=Math.Min(delay*2,150))
         {
-            if (IsLinked(root) || IsLinked(lockPath)) throw new IOException("The review cache contains a linked path.");
+            if (IsLinked(root) || IsLinked(lockPath)) throw new IOException("The cache contains a linked path.");
             try { return new FileStream(lockPath,FileMode.OpenOrCreate,FileAccess.Write,FileShare.None); }
-            catch (IOException) when (retry<20) { Thread.Sleep(25); }
+            catch (IOException e) when (e is not DirectoryNotFoundException and not PathTooLongException)
+            {
+                long remaining=deadline-Environment.TickCount64;
+                if (remaining<=0) throw;
+                Thread.Sleep((int)Math.Min(remaining,delay));
+            }
         }
     }
 

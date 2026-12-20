@@ -1,0 +1,85 @@
+/* Rider keeps the original component colors. Each sample uses its own palette. */
+:is(html[data-theme=indigo],[data-palette=indigo]){
+  --bar:#1f2341;--side:#171c32;--bg:#111426;--border:#373f62;--select:#303966;--accent:#72dfd5;
+  --violet:#c5b3ff;--map:#0a1025;--line:#0b1021;--hover:#2b3153;--current:#212844;--blue:#9bbdff;
+  --branch-bg:#2d2a50;--branch-edge:#4c476e;--raised:#292f50;--muted:#aab7d1;
+  --code-type:#72ddd0;--code-call:#8bbaff;--code-key:#e7ac84;--code-str:#9ccc94
+}
+:is(html[data-theme=graphite],[data-palette=graphite]){
+  --bar:#1b212c;--side:#161c26;--bg:#11161f;--border:#313c4e;--select:#263851;--accent:#8ebbff;
+  --violet:#bfadf6;--map:#0c1422;--line:#0c1118;--hover:#252f3e;--current:#1c2736;--blue:#8ebbff;
+  --branch-bg:#26273c;--branch-edge:#42425b;--raised:#252e3c;--muted:#a4b1c5;
+  --code-type:#74c6ba;--code-call:#8ebaff;--code-key:#d99d7e;--code-str:#88bb91
+}
+[data-palette=rider]{--bar:#2b2d30;--side:#25262a;--bg:#1e1f22;--select:#304566;--accent:#548af7;--code-type:#61c4b7;--code-call:#62a4ee;--code-key:#cf8e6d}
+html:is([data-theme=graphite],[data-theme=indigo]){
+  --text:#e1e7f1;--background:var(--bg);--sidebar:var(--side);--surface:var(--bar);--stroke:var(--border);
+  accent-color:var(--accent)
+}
+atlas-themes{display:block;color:var(--text)}
+atlas-themes fieldset{margin:0;padding:0;border:0;min-width:0}
+atlas-themes legend{font:600 14px/1.5 "Segoe UI",system-ui,sans-serif;padding:0;margin:0 0 9px}
+.theme-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.theme-options label{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:6px;cursor:pointer;font-size:13px;min-width:0}
+.theme-options input[type=radio]{appearance:auto;grid-column:1;width:14px;height:14px;margin:0 0 0 2px;cursor:pointer;padding:0}
+.theme-options label:has(:focus-visible){outline:2px solid currentColor;outline-offset:3px;border-radius:5px}
+.theme-options .theme-name{color:var(--muted)}
+.theme-options input:checked~.theme-name{color:var(--text);font-weight:600}
+.theme-sample{grid-row:1;grid-column:1/-1;background:var(--bg);border-radius:6px;position:relative;height:64px;box-shadow:0 0 0 1px #8595b956;overflow:hidden}
+.theme-sample:before,.theme-sample:after,.theme-sample span{content:"";position:absolute}
+.theme-sample:before{inset:0;background:linear-gradient(var(--bar),var(--bar)) 0 0/100% 10px,linear-gradient(var(--select),var(--select)) 4% 29px/24% 6px,linear-gradient(var(--side),var(--side)) 0 0/31% 100%;background-repeat:no-repeat}
+.theme-sample:after{background:var(--accent);left:33%;top:8px;width:27%;height:2px}
+.theme-sample span{left:38%;right:9%;top:20px;height:3px;background:linear-gradient(to right,var(--code-key) 23%,transparent 23% 30%,var(--code-type) 30% 56%,transparent 56% 63%,var(--code-call) 63%);box-shadow:6px 9px 0 -0.4px #8b99bb,6px 18px 0 -0.4px var(--code-call),0 27px 0 -0.4px #75819e}
+.theme-options input:checked+.theme-sample{outline:2px solid var(--accent)}
+atlas-themes small:not(:empty){display:block;margin-top:9px;color:#efbe85}
+@media(max-width:400px){.theme-options{gap:7px}.theme-options label{font-size:11px;gap:4px}.theme-sample{height:54px}}
+
+/* Components that predate the shared surface variables. */
+html:is([data-theme=indigo],[data-theme=graphite]){
+  & .workspaceNav [aria-current]:not(#branchesButton){box-shadow:inset 0 -2px var(--accent);background:var(--hover)}
+  & .workspaceNav [aria-current] svg,& nav button.active svg,& .on svg{color:var(--accent)}
+  & .workspaceNav #branchesButton,& #assemblyGraphLink{background:var(--branch-bg);border-color:var(--branch-edge);color:var(--violet)}
+  & .workspaceNav #branchesButton:hover,& #assemblyGraphLink:hover{border-color:var(--violet)}
+  & :is(.workspaceNav #branchesButton svg,.project-icon,.empty-icon){color:var(--violet)}
+  & :is(#overlay,#popup,#toast,#switchProjects,.type-tip,.rv-read-card,.rv-commits,.rv-symbols,.rv-matches,.rv-draft-exit,.location-copied){
+    background:var(--bar);border-color:var(--border)
+  }
+  & :is(#tabs,#resultTitle,.rv-summary,.rv-files,.rd-column-labels,.sd-gap-bar,.sd-hidden,.sd-scope,.branchContext,.rd-meta,.fh-loading){background:var(--side)}
+  & :is(.search,.branchFilters label,.branchFilters select,.rv-toggle,.fh-compare select,.rv-files input,#reviews input,#reviews select,.rv-commits>.bar,.rv-commit-footer){
+    background:var(--bg);border-color:var(--border)
+  }
+  & :is(#path,.search kbd,#fileFind label,.fh-filter label,.fh-author,.fh-compare select){border-color:var(--border)}
+  & :is(.line.current,pre .related,.rd-hunk,.rv-diff button.rd-hunk[aria-expanded=false],.rv-slot.rv-active-file .rd-header){background:var(--current)}
+  & :is(.rv-toggle .rv-active,.rv-current,.rv-row.rv-current,.rv-file-row:has(.rv-current),.rv-filesbar [data-rv=toggle-files][aria-expanded=true],.rd-view[aria-pressed=true],.fh-tabs button[aria-pressed=true],.commit.sel,.line.linked-line,.sd-filter[aria-pressed=true],.on,nav button.active){background:var(--select);color:var(--text)}
+  & .rv-current,& .rv-file-row:has(.rv-current){border-left-color:var(--accent)}
+  & .rv-slot .rd-header{background:var(--bar)}
+  & .rv-slot.rv-active-file .rd-header{box-shadow:inset 3px 0 var(--accent)}
+  & .rd-slot{background:var(--line)}
+  & .rv-row+.rv-row:has(.cl-rail):not(.rv-current){box-shadow:inset 0 1px var(--border)}
+  & .cl-rail i{box-shadow:0 0 0 2px var(--side)}
+  & .cl-rail .cl-merge{background:var(--side)}
+  & .rv-current .cl-rail i{box-shadow:0 0 0 2px var(--select),0 0 0 3px var(--accent)}
+  & .kw{color:var(--code-key)}
+  & .type{color:var(--code-type)}
+  & .method{color:var(--code-call)}
+  & .str{color:var(--code-str)}
+  & .comment{color:#919eb4}
+  & .md-preview :is(pre,code,tbody tr:nth-child(even)){background-color:var(--side)}
+  & #atlas-space{--main:var(--text);--sub:var(--muted);--edge:var(--border);--blue:var(--accent);background:var(--bg)}
+  & #atlas-space .sky{background:var(--map)}
+  & #atlas-space .inspector{background:var(--side)}
+  & #atlas-space :is(label,.results,.tools,.modes,.hint,.ag-foot,.ag-changes){background:var(--bar);border-color:var(--border)}
+  & #atlas-space :is(.modes button[aria-pressed=true],.actions button,.ag-list .lit,.ag-list button:hover){background:var(--select);color:var(--text);border-color:var(--border)}
+  & #atlas-space :is(select,kbd){background:var(--bg);border-color:var(--border)}
+  &.atlas-launcher{
+    & .sidebar{background:var(--side);border-color:var(--border)}
+    & :is(.field input,.field select,.field textarea,.search,.empty){background:var(--side);border-color:var(--border)}
+    & :is(.nav-button[aria-current=page],.project-branch){background:var(--select);color:var(--text);border-color:var(--border)}
+    & .nav-button[aria-current=page] svg{color:var(--accent)}
+    & :is(.project-icon,.empty-icon){background:var(--branch-bg)}
+    & button.primary{background:var(--accent);color:var(--bg);border-color:var(--accent)}
+    & button.primary:enabled:hover{background:color-mix(in srgb,var(--accent),white 18%)}
+  }
+}
+html[data-theme=graphite] #atlas-space .universe{display:none}
+html[data-theme=indigo] #atlas-space .universe{opacity:.64}

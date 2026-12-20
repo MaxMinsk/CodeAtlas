@@ -84,7 +84,12 @@ sealed class ReviewIndex
         .Where(s=>s.Pending && s!=running).OrderBy(s=>s.Background).ThenBy(s=>s.Detached)
         .ThenByDescending(s=>s.Priority);
 
-    public object? Monitor
+    public sealed record MonitorItem(string Sha,int? Number,string State,int Position,double Progress);
+    public sealed record MonitorState(int Interval,string Source,DateTimeOffset? Checked,int? Open,string? Error,
+        string? Target,bool Building,double? Progress,bool Ready,int Retained,int Capacity,int Active,
+        string? Failed,int Queued,string? Running,BuildSample? CurrentBuild,BuildSample? LastBuild,MonitorItem[] Items);
+
+    public MonitorState? Monitor
     {
         get
         {
@@ -96,17 +101,16 @@ sealed class ReviewIndex
                 var current=running is { } r && !r.Cancel.IsCancellationRequested ? r : null;
                 var review=current ?? queue.FirstOrDefault() ?? pool.Values.MaxBy(s=>s.Priority);
                 long now=Environment.TickCount64;
-                return new {interval=options.WatchPrs,status.Source,status.Checked,status.Open,status.Error,
-                    target=review?.Sha,building=current!=null||queue.Length>0,progress=review?.Session.Percent,
-                    ready=review?.Session.Current!=null,retained=pool.Values.Count(s=>!s.Pending||s.Previous!=null),
-                    capacity=Capacity(),active=pool.Values.Count(s=>s.ActiveUntil>now),
-                    failed=review?.Session.Failure,queued=queue.Length,running=current?.Sha,
-                    currentBuild=current==null?null:Sample(current),lastBuild,
-                    items=pool.Values.Select(s=>new {
-                        sha=s.Sha,s.Number,state=s.Visible.Current!=null?"ready":s.Session.Failure!=null?"failed":
-                            s==current?"indexing":s==preparing?"preparing":"queued",
-                        position=Array.IndexOf(queue,s)+1,progress=s.Visible.Percent
-                    }).ToArray()};
+                var items=pool.Values.Select(s=>new MonitorItem(s.Sha,s.Number,
+                    s.Visible.Current!=null?"ready":s.Session.Failure!=null?"failed":
+                    s==current?"indexing":s==preparing?"preparing":"queued",
+                    Array.IndexOf(queue,s)+1,s.Visible.Percent)).ToArray();
+                return new(options.WatchPrs,status.Source,status.Checked,status.Open,status.Error,
+                    Target:review?.Sha,Building:current!=null||queue.Length>0,Progress:review?.Session.Percent,
+                    Ready:review?.Session.Current!=null,Retained:pool.Values.Count(s=>!s.Pending||s.Previous!=null),
+                    Capacity:Capacity(),Active:pool.Values.Count(s=>s.ActiveUntil>now),
+                    Failed:review?.Session.Failure,Queued:queue.Length,Running:current?.Sha,
+                    CurrentBuild:current==null?null:Sample(current),LastBuild:lastBuild,Items:items);
             }
         }
     }

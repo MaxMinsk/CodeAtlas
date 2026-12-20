@@ -14,5 +14,5 @@ export function avatar(author,id){
 
 globalThis.document?.addEventListener('load',event=>{
   const img=event.target
-  if(img.matches?.('.rv-avatar > img')&&img.naturalWidth)img.parentElement.classList.add('rv-photo')
+  if(img instanceof HTMLImageElement&&img.matches('.rv-avatar > img')&&img.naturalWidth)img.parentElement.classList.add('rv-photo')
 },true)

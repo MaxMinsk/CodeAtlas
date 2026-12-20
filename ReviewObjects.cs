@@ -23,7 +23,7 @@ sealed class ReviewObjects
         if (!ReviewHub.ValidRepository(expectedRepo)) throw new ArgumentException("Invalid GitHub repository.", nameof(expectedRepo));
         this.source = source;
         this.expectedRepo = expectedRepo;
-        var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source.Root + "\0" + expectedRepo.ToLowerInvariant())));
+        var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source.IdentityRoot + "\0" + expectedRepo.ToLowerInvariant())));
         cache = Path.GetFullPath(Path.Combine(cacheRoot, "review-objects", key));
         ObjectsDirectory = Path.Combine(cache, "objects");
     }
@@ -43,8 +43,9 @@ sealed class ReviewObjects
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
         var active = timeout.Token;
-        if (provider?.AuthMode=="anonymous") provider=null;
-        Report(new(DateTimeOffset.UtcNow,provider?.AuthMode??"origin","unknown","origin"));
+        var mode=provider==null?"origin":await provider.AuthMode(active);
+        if (mode=="anonymous") provider=null;
+        Report(new(DateTimeOffset.UtcNow,provider==null?"origin":mode,"unknown","origin"));
         try
         {
             string origin = await ReadOrigin(active);

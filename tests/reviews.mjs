@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os'
 import {delimiter, join} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
 import {avatar} from '../wwwroot/avatars.js'
+import {report} from './diagnostics-zip.mjs'
 
 const temp=mkdtempSync(join(tmpdir(),'CodeAtlas reviews '))
 const repo=join(temp,'repo')
@@ -105,6 +106,13 @@ bool newBase=File.Exists(update+".base");
 if (File.Exists(update)) sha = File.ReadAllText(update);
 string endpoint = Uri.UnescapeDataString(args[1]);
 string method = args[6];
+if (endpoint.StartsWith(repo+"/pulls/90") && int.TryParse(endpoint.Split('/').Last(),out var slow))
+{
+    File.WriteAllText(update+".waiting."+slow,"");
+    for(int i=0;i<500 && !File.Exists(update+".release");i++)Thread.Sleep(20);
+    Console.WriteLine("HTTP/2.0 502\n\nprivate-upstream-body");
+    return 1;
+}
 if (!endpoint.Contains("/comments?")) Log(method + " " + endpoint);
 var user = new { login = "octocat", id = 583231, avatar_url = "https://example.invalid/ignore-me" };
 var updated_at = "2026-12-16T12:00:00Z";
@@ -260,7 +268,7 @@ async function withServer(options, task){
         const common={repo:repository,sha:state.sha}
         return await task({
           request:(route,params,expected,init)=>request(route,{...common,...params},expected,init),
-          address,session:state.stats.serverId
+          address,session:state.stats.serverId,readLog:()=>log
         })
       }
       await pause(50)
@@ -273,6 +281,47 @@ async function withServer(options, task){
 }
 
 const readCalls=()=>readFileSync(calls,'utf8').replaceAll('\r\n','\n')
+
+async function checkReviewLimits(request,readLog,pull,address){
+  // Block actual subprocesses on a gate instead of simulating slow responses
+  // with a fixed sleep. A shared pool would leave history waiting for release.
+  const gate=env.REVIEW_FIXTURE_UPDATE
+  const started=number=>existsSync(gate+'.waiting.'+number)
+  const requests=[901,902,903,904,905].map(number=>request('pull',{
+    number,source:'github',knownDiff:'private-query-marker'
+  },502))
+  const results=Promise.allSettled(requests)
+  try{
+    const count=()=>[901,902,903,904,905].filter(started).length
+    for(let i=0;i<200&&count()<4;i++)await pause(20)
+    assert.equal(count(),4,'The GitHub pool must admit four independent requests')
+    const [history,patch,preview]=await Promise.all([
+      request('history'),
+      request('commit/file',{id:primary,path:'Game.cs'}),
+      request('pull/preview',{number:7,knownDiff:pull.diffKey})
+    ])
+    assert.equal(history[0].message,'Start')
+    assert.match(patch.patch,/public class Game/)
+    assert.deepEqual(preview.preview,pull)
+    assert.equal(count(),4,'The fifth request must stay queued until a slot is released')
+  }finally{
+    writeFileSync(gate+'.release','')
+    await results
+  }
+  for(const response of await results) {
+    if(response.status==='rejected')throw response.reason
+    assert.doesNotMatch(JSON.stringify(response.value),/private-upstream-body|private-query-marker/)
+  }
+  const warning='Review request failed with 502 (GitHub, ReviewException)'
+  for(let i=0;i<100 && !readLog().includes(warning);i++)await pause(10)
+  assert(readLog().includes(warning),'Record only the category and exception type for a 502')
+  const zip=await report(address)
+  const failures=zip.events.filter(event=>event.kind==='gitHubReviewFailed')
+  assert.equal(failures.length,5,'Exactly one diagnostic event per failed request')
+  assert(failures.every(event=>event.failure==='review'))
+  assert.doesNotMatch(readLog()+JSON.stringify(zip),/private-upstream-body|private-query-marker/)
+  console.log('PASS: slow GitHub calls leave history, local diff and cached preview available, with redacted 502 logs and ZIP')
+}
 
 async function checkPullCommits({request,address,session},source){
   const params={source,number:8,head:onDemandHead}
@@ -371,7 +420,7 @@ try{
   assert.match(avatar('DevTeam',583231),/src="\/api\/reviews\/avatar\/583231"/)
   assert.doesNotMatch(avatar('"><script>', 'https://example.invalid/'),/src=|script|example/i)
   prepareFixture()
-  await withServer([],async ({request,address,session})=>{
+  await withServer([],async ({request,address,session,readLog})=>{
     assert.match(session,/^[a-f0-9]{32}$/)
     assert.deepEqual((await request('reviews')).repositories,[repository])
     assert.equal((await request('status')).stats.githubRepository,repository)
@@ -474,6 +523,7 @@ try{
     assert.deepEqual((await preview(pull.diffKey)).preview,pull)
     assert.equal((await preview('other-account')).preview,null)
     assert.equal(readCalls(),beforePreview,'Returning to a cached review should not contact GitHub')
+    await checkReviewLimits(request,readLog,pull,address)
     const compareParams={source:'github',number:7,head,path:'Game.cs',accountId:pull.accountId}
     const beforeCompare=readCalls()
     const compared=await request('review/compare',compareParams)

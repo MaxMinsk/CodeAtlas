@@ -31,12 +31,19 @@ const raster={
 let child,closed,log=''
 try{
   git(['init','-q','-b','main'])
+  // The Git timestamp for year 10000 is outside DateTimeOffset's range.
+  write('Docs/Marker.cs','public class Marker {}\n')
+  git(['add','Docs/Marker.cs'])
+  const oddDate=git(['hash-object','-w','-t','commit','--stdin'],
+    'tree '+git(['write-tree'])+'\nauthor Legacy <test@example.invalid> 253402300800 +0000\n'+
+    'committer Fixture <test@example.invalid> 1700000000 +0000\n\nOld import\n')
+  git(['update-ref','refs/heads/main',oddDate])
   write('Docs/README.md','# Document')
   write('Docs/More.MARKDOWN','# Second document')
   write('outside.md','# Excluded by scope')
   write('outside.asmdef','{"name":"Excluded"}')
   write('Docs/Historical.asmdef','{"name":"Historical"}')
-  write('Docs/Marker.cs','public class Marker {}\n')
+  write('Docs/Marker.cs','public class Marker {}\npublic class Other {}\n')
   const picture='Docs/diagram café #1.png'
   write(picture,red)
   write('Docs/picture-dir.png/inside.png',red)
@@ -109,6 +116,21 @@ try{
       assert.match(response.headers.get('content-security-policy'),/sandbox/)
       assert.deepEqual(Buffer.from(await response.arrayBuffer()),expected)
     }else assert.equal((await response.arrayBuffer()).byteLength,0)
+  }
+  const blame=await request('blame',{sha:current,path:'Docs/Marker.cs'})
+  assert.equal(blame.status,200)
+  const [legacy,normal]=await blame.json()
+  assert.equal(legacy.fullSha,oddDate)
+  assert.equal(legacy.author,'Legacy')
+  // Some Git builds clamp the timestamp before exposing it in porcelain.
+  const rawTime=Number(git(['blame','--line-porcelain',current,'--','Docs/Marker.cs']).match(/^author-time (.*)$/m)[1])
+  const valid=rawTime>=-62135596800&&rawTime<=253402300799
+  assert.equal(legacy.authorTime,valid?rawTime:0)
+  assert.equal(Boolean(legacy.date),valid)
+  assert.equal(normal.author,'Fixture')
+  assert(normal.authorTime>0 && normal.date)
+  for(const path of ['Docs/link.png','Docs/../README.md','Docs/\\README.md','Docs//README.md','Docs/README.md\0']){
+    assert.equal((await request('file',{sha:current,path})).status,404)
   }
   await image(current,picture,200,'image/png',blue)
   for(const [name,[mime,base64]] of Object.entries(raster))await image(current,'Docs/'+name,200,mime,Buffer.from(base64,'base64'))

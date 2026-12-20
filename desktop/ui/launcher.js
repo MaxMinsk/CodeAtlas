@@ -185,7 +185,7 @@ function editor(meta,saved=null){
     note.hidden=!fields.unity.checked
     note.textContent=fields.unityRefs.value
       ?'Select the project root containing Assets and Library/Bee, a reference pack or the installed Editor version folder.'
-      :'Automatic mode checks local Bee data and the matching Unity Hub Editor. Missing DLLs can cause many Roslyn errors. Check Backend statistics after opening.'
+      :'No Library required. CodeAtlas uses Git settings, matching Editor modules and cached package DLLs when Bee is unavailable. See Backend statistics for missing dependencies.'
     fields.gitAuth.disabled=fields.offline.checked||!project.github
     fields.watchPrs.disabled=fields.offline.checked||fields.noCache.checked||!project.github
     fields.autoFetch.disabled=fields.offline.checked||!project.github

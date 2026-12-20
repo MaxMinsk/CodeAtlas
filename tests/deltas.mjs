@@ -38,11 +38,13 @@ function fixture(){
   for(const [name,references] of [['AFeature',[]],['BConsumers',['AFeature']],['CStable',[]]]){
     write('Assets/'+name+'/'+name+'.asmdef',JSON.stringify({name,references,autoReferenced:false}))
   }
-  write(changed,`namespace DeltaFixture;
+  write(changed,`using System.Linq;
+namespace DeltaFixture;
 public static class Switchboard {
     public static int Read() => Earlier();
     public static int Earlier() => 17;
     public static int Later() => 29;
+    public static string[] Names(int[] values) => values.Select(n => n.ToString()).ToArray();
 }`)
   write(anchor,`namespace DeltaFixture;
 public static class StableAnchor { public static int Run() => Switchboard.Read(); }`)
@@ -69,7 +71,8 @@ public static class ${name} {
   git('rm','Assets/CStable/Variant.cs')
   git('mv','Assets/CStable/Historical.cs','Assets/CStable/Moved.cs')
   write('Assets/CStable/AAInserted.cs','namespace DeltaFixture; public class NewFile {}')
-  write(changed,`namespace DeltaFixture;
+  write(changed,`using System.Linq;
+namespace DeltaFixture;
 public static class AddedLayout {
     public static int First() => 1;
     public static int Second() => First();
@@ -78,6 +81,7 @@ public static class Switchboard {
     public static int Read() => Later();
     public static int Earlier() => 17;
     public static int Later() => 29;
+    public static int[] Names(int[] values) => values.Select(n => n + 1).ToArray();
 }`)
   const primary=commit('Current workspace')
   return {earlier,primary,variants}
@@ -152,6 +156,13 @@ async function capture(server,status){
   const {sha,stats}=status
   const get=(route,query={})=>server.request(route,{sha,...query})
   const files=await mapRequests([...status.files].sort(),path=>get('file',{path}))
+  const assemblies=await get('assemblies')
+  const lineCounts=new Map()
+  for(const {assembly,lines} of files){
+    if(assembly)lineCounts.set(assembly,(lineCounts.get(assembly)??0)+lines.length-Number(lines.at(-1)===''))
+  }
+  for(const unit of assemblies.assemblies)
+    assert.equal(unit.lines,lineCounts.get(unit.name),'source lines for '+unit.name+' at '+sha)
   const symbols=await mapRequests(Array.from({length:stats.progress.symbols},(_,id)=>id),id=>get('symbol/'+id))
   const keys=symbols.map((symbol,id)=>{
     assert.equal(symbol.id,id,'Symbol IDs must be dense')
@@ -172,7 +183,7 @@ async function capture(server,status){
     }))
   }
   return {
-    assemblies:await get('assemblies'),
+    assemblies,
     history:await get('history'),
     files:files.map(file=>({...semantic(file),members:ordered(semantic(file.members))})),
     symbols:ordered(symbols.map(item=>({
@@ -202,6 +213,14 @@ async function readReview(primary,earlier,expected){
     assert.equal(revision.stats.review,true)
     assert.equal(revision.stats.cache.state,expected)
     assert.equal(revision.stats.cache.baseSha,primary)
+    const oldFile=await server.request('file',{sha:earlier,path:changed})
+    const row=oldFile.lines.findIndex(line=>line.includes('values.Select'))
+    const select=oldFile.tokens[row].find(t=>oldFile.lines[row].slice(t.start,t.start+t.length)==='Select')
+    const hint=oldFile.hints[select.hint-1]
+    assert.equal(hint.type,'IEnumerable<string>')
+    assert.match(hint.signature,/Select/)
+    const mainFile=await server.request('file',{sha:primary,path:changed})
+    assert.equal(mainFile.hints.find(h=>h.signature?.includes('Select'))?.type,'IEnumerable<int>')
     const before=await server.request('file',{sha:primary,path:anchor})
     const after=await server.request('file',{sha:earlier,path:anchor})
     const anchorId=file=>file.members.find(member=>member.declaration.label.includes('Run(')).declaration.id

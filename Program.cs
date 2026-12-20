@@ -195,7 +195,7 @@ async Task<List<Annotation>> Blame(string sha, string path, CancellationToken to
 
 async Task<IResult> ReviewText(string sha,string path,bool withBlame,bool blameOnly,CancellationToken token)
 {
-    if (path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase) || !options.InScope(path))
+    if (!GitSource.ValidFilePath(path) || path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase) || !options.InScope(path))
         return Results.NotFound();
     if (ForSha(sha)?.Current is { DocumentsOnly:true } docs && docs.Files.TryGetValue(path,out var document))
     {
@@ -231,6 +231,19 @@ app.MapGet("/api/assemblies", (string sha) =>
     if (data == null || sha != data.Sha) return Results.Conflict();
     return data.Unity == null ? Results.NotFound() : Results.Ok(data.Unity.Details);
 });
+app.MapPost("/api/assembly-owners", (HttpRequest request, string sha, string[] paths) =>
+{
+    if (!LocalSession.Valid(request,serverId)) return Results.StatusCode(403);
+    if (paths.Length>1000 || paths.Any(p=>string.IsNullOrEmpty(p) || !GitSource.ValidFilePath(p)))
+        return Results.BadRequest();
+    var data=ForSha(sha)?.Current;
+    if (data==null || data.Sha!=sha) return Results.Conflict();
+    if (data.Unity is not {} unity) return Results.NotFound();
+    // Ownership and dependencies must always come from the same indexed tree.
+    var owners=paths.Select(p=>data.Files.ContainsKey(p) || GitSource.IsAssemblyFile(p)
+        ? unity.Owner(p) : null).ToArray();
+    return Results.Ok(new {sha,owners});
+});
 app.MapGet("/api/file", async (string path, string sha, bool? blame, CancellationToken token) =>
 {
     var snapshot=ForSha(sha);
@@ -250,7 +263,16 @@ app.MapGet("/api/file", async (string path, string sha, bool? blame, Cancellatio
     if (data == null || sha != data.Sha) return Results.Conflict();
     if (!data.Files.TryGetValue(path, out var file)) return Results.NotFound();
     var annotations = (blame ?? options.Demo) ? await Blame(sha,path,token) : [];
-    return Results.Ok(new { file.Path,assembly=data.Unity?.Owner(path),file.Lines,tokens=data.Tokens(file),blame=annotations,
+    var tokens=data.Tokens(file);
+    var signatures=new Dictionary<int,string>();
+    foreach (var row in tokens)
+    {
+        if (row==null) continue;
+        foreach (var piece in row)
+            if (piece is { Style:"method",Hint:>0,Id:int id } && file.Hints[piece.Hint-1].Signature==null)
+                signatures.TryAdd(id,data.Symbols[id].Signature);
+    }
+    return Results.Ok(new { file.Path,assembly=data.Unity?.Owner(path),file.Lines,file.Hints,signatures,tokens,blame=annotations,
         members=data.Members(file) });
 });
 app.MapGet("/api/symbol/{id:int}", (int id, string sha) =>
@@ -281,8 +303,7 @@ app.MapGet("/api/search", async (string q, string scope, string sha,Cancellation
 });
 
 reviews.Map(app,git,sha=>ForSha(sha)?.Sha==sha,serverId,revisions,
-    sha=>ForSha(sha)?.Current?.Unity,
-    ()=>diagnostics.Record(DiagnosticReport.EventKind.AccountsChecked));
+    sha=>ForSha(sha)?.Current?.Unity,diagnostics.Record);
 
 async Task Watch(CancellationToken token)
 {

@@ -71,7 +71,7 @@ internal sealed partial class GithubReviews
             long size=asset.GetProperty("size").GetInt64();
             if (size<=0 || size>limit) throw new InvalidDataException();
             var target=Path.Combine(destination!,filename);
-            if (github.cli.Value is {} gh)
+            if (await github.Cli(token) is {} gh)
             {
                 var result=await RunCli(gh,["release","download",tag,"--repo","github.com/"+UpdatesRepo,
                     "--pattern",name,"--output",target],null,TimeSpan.FromMinutes(3),token);

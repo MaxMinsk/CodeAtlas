@@ -49,7 +49,7 @@ try{
  for(let i=0;i<300&&!base;i++){base=/CODEATLAS_READY (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1];if(!base)await pause(60)}
  if(!base)throw Error('No server')
  const first=await ready()
- console.log('main',first.elapsed,first.indexedFiles,first.managed,first.peak,first.progress.errors)
+ console.log('main',first.elapsed,first.indexedFiles,first.managed,first.peak,first.progress.errors,'bytes',first.cache.bytes,first.timings)
  headers={Origin:base,'Content-Type':'application/json','X-CodeAtlas-Session':first.serverId}
  const open=id=>req('revision',{id,sha},true)
  for(const i of assemblyEdit?[0,1,2,3]:[0,0,1,1,2,2,3,3,0,1,2,3]){

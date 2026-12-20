@@ -164,9 +164,9 @@ static void CheckSnapshots()
     }
 }
 
-if (args is ["review-profile", var files, var rounds, ..var mode] && mode is [] or ["single"])
+if (args is ["review-profile", var files, var rounds, ..var mode] && mode is [] or ["single"] or ["body"] or ["preview"])
 {
-    ReviewProbe.Run(int.Parse(files), int.Parse(rounds), mode.Length == 1);
+    ReviewProbe.Run(int.Parse(files), int.Parse(rounds), mode.Length == 1, mode is ["body"] or ["preview"], mode is ["preview"]);
     return;
 }
 if (args is ["profile", ..var profile])
@@ -311,4 +311,6 @@ CheckHintCodec();
 Console.WriteLine("PASS TypeHints and snapshot hint encoding");
 CheckSnapshots();
 ReviewProbe.Run();
+ReviewProbe.Run(32, single: true);
+ReviewProbe.Run(48, single: true, body: true, preview: true);
 Console.WriteLine("PASS SnapshotCodec and ReviewDelta");

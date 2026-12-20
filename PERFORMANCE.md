@@ -82,6 +82,29 @@ dotnet run --project tests/Unit -c Release -- review-profile 1000 6 single
 dotnet run --project tests/Unit -c Release -- review-profile 1000 6
 ```
 
+### Editing a method body
+
+This separate fixture changes a method body without changing its interface or signature. It adds a local variable, replaces a call, shifts later IDs and retains an observer in the same assembly. The assembly contains 1,000 callers plus the observer. Its dependency supplies the interface and call targets. The earlier `single` fixture also changes a class's interface list and still exercises assembly-wide binding.
+
+Windows x64, .NET 10 Release. The same preview-aware probe ran against the previous backend (`66b0382`), an intermediate implementation and the implementation using the existing compilation cache. Each variant ran in a separate process with six measured samples per worker count after warm-up. The table shows four-worker medians for `CodeIndex.Update` with Git tree and history already available in the PR preview.
+
+| Variant | Bound files | Total | Before first declaration progress | Through reference start | Remaining time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Assembly binding | 1,001 | 413 ms | 100 ms | 85 ms | 218 ms |
+| File binding, compiler inputs rebuilt | 1 | 105.5 ms | 94 ms | 2 ms | 7.5 ms |
+| File binding, cached compilation with replacement tree | 1 | 84 ms | 72 ms | 2 ms | 7 ms |
+
+The last three columns are elapsed intervals between progress callbacks. The first includes reading changed blobs and the first declaration batch. The second includes restoring edges. The last includes diagnostics, binding usages and merging results. Medians are independent. These are approximate stage boundaries, not isolated CPU timings.
+
+The measured **4.9×** applies to this warm local update only. The four-worker baseline ranged from 296 to 634 ms, the cached variant from 78 to 88 ms. With no prebuilt preview, the corresponding medians were 597.5 and 320 ms. Network access, PR queueing and rendering are outside both measurements. Every variant matched a fresh index with 6,006 references.
+
+```sh
+dotnet run --project tests/Unit -c Release -- review-profile 1000 6 preview
+dotnet run --project tests/Unit -c Release -- review-profile 1000 6 body
+```
+
+Each `REVIEW_PROBE` row reports workers, total milliseconds, bound files and the three intervals in milliseconds. The regular unit suite also checks branch updates, reopening a saved delta and a base restored without a live Roslyn compilation.
+
 ### Bounded semantic model experiment
 
 A local prototype retained Roslyn semantic models between declaration and reference passes for the first 128 or 512 eligible trees, capped at 4,194,304 source characters. Three fresh processes per setting, rotated order, four workers, 3,000 files generated with `tests/unity-scale.mjs` and `--siblings 100` or `--siblings 1000`. The table shows median full indexing times.

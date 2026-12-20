@@ -118,7 +118,7 @@ sealed class ReviewIndex
     // Detached telemetry only. A completed run must not retain a reference
     // to an evicted index, the identifier of a revision, or the client's key.
     public record BuildSample(string Mode,bool Background,bool Overlay,long ElapsedMs,long? PreviewMs,long? QueuedMs,
-        int? ChangedFiles,int? Rebuilt,int? Reused,int? ContextAssemblies,int? ApiReused,object? Timings,
+        int? ChangedFiles,int? Rebuilt,int? Reused,int? ContextAssemblies,int? ApiReused,int? ReusedFilesInAssembly,object? Timings,
         string? FullReason,int? ChangedAsmdefs,int? ChangedAsmrefs,int? ChangedConfigPaths,
         int Stage,string StageLabel,int Done,int Total,bool Partial);
     public record QueueSample(int Queued,int Enqueued,int Joined,int MemoryHits,int Cancelled,int Evicted,
@@ -144,7 +144,7 @@ sealed class ReviewIndex
         return new(mode,slot.Background,index?.IsOverlay==true,Environment.TickCount64-slot.QueuedAt,
             slot.PreviewAt-slot.QueuedAt,slot.StartedAt-slot.QueuedAt,
             changes?.ChangedFiles??(partial?update?.ChangedFiles:null),update?.Rebuilt,
-            update?.Reused,update?.ContextAssemblies,update?.ApiReused,slot.Session.Timings,
+            update?.Reused,update?.ContextAssemblies,update?.ApiReused,update?.ReusedFilesInAssembly,slot.Session.Timings,
             reason,changes?.ChangedAsmdefs,changes?.ChangedAsmrefs,changes?.ChangedConfigPaths,
             stage.Number,stage.Label,stage.Done,stage.Total,partial);
     }

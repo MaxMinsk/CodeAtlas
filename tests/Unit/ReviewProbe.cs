@@ -5,7 +5,7 @@ using System.Text.Json;
 // to borrowed members and many files writing to the same target.
 internal static class ReviewProbe
 {
-    public static void Run(int files = 105, int rounds = 0, bool single = false)
+    public static void Run(int files = 105, int rounds = 0, bool single = false, bool body = false, bool preview = false)
     {
         if (files is < 2 or > 5000 || rounds is < 0 or > 10) throw new ArgumentOutOfRangeException();
         var root = Directory.CreateTempSubdirectory("atlas-review-bind-");
@@ -48,12 +48,16 @@ internal static class ReviewProbe
                         }
                     }
                     """;
+            int edit = body ? files / 2 : 0;
+            if (body)
+                File.WriteAllText(Path.Combine(client, "Observer.cs"),
+                    $"class Observer {{ public int See(Client{edit} c) => c.Read(); }}");
             for (int i = 0; i < files; i++)
-                File.WriteAllText(Path.Combine(client, $"Client{i}.cs"), single && i != 0
-                    ? Client(i) : $"class Client{i} {{ public int Read() => Source.Previous(); }}");
+                File.WriteAllText(Path.Combine(client, $"Client{i}.cs"), single && i != edit
+                    ? Client(i) : $"class Client{i} {(body ? ": IValue" : "")} {{ public int Read() => Source.Previous(); }}");
             string basis = Commit("base");
             // New local declarations shift every retained ID, even for a one-file edit.
-            for (int i = 0; i < (single ? 1 : files); i++)
+            for (int i = edit; i < (single ? edit + 1 : files); i++)
                 File.WriteAllText(Path.Combine(client, $"Client{i}.cs"), Client(i));
             string head = Commit("head");
             Options Settings(int workers) => Options.Parse(["--repo", root.FullName, "--unity",
@@ -67,6 +71,19 @@ internal static class ReviewProbe
                 return result;
             }
             var parent = Full(basis);
+            if (body && rounds == 0)
+            {
+                var path = $"Assets/AClient/Client{edit}.cs";
+                var inputs = new[] {
+                    ("partial class C { int F() => 1; }", "partial class C { int F() => 2; }"),
+                    ("class C { int F() => 1; }", "class C { long F() => 1; }"),
+                    ("class C { int F() => 1; }", "class C { int F() => 1; int G() => 2; }"),
+                    ("class C { int F() => 1; }", "class C { int F() => ; }")
+                };
+                foreach (var (left, right) in inputs)
+                    if (AssemblyApi.MethodEdit(path, [left], [right], parent.Unity!, []) != null)
+                        throw new InvalidOperationException("Unsafe file reuse for " + right);
+            }
             parent.Profile = "review";
             parent.CacheIdentity = "basis";
             parent.PrepareReviews(parent.Unity!);
@@ -109,14 +126,28 @@ internal static class ReviewProbe
             {
                 var options = Settings(workers);
                 var graph = new UnityGraph(git, head, options, previous: review ? parent.Unity : null, changedPaths: paths);
+                var prepared = preview && review ? new IndexPreview(git, options, head, graph, parent) : null;
                 var timer = Stopwatch.StartNew();
-                var result = CodeIndex.Update(git, head, options, graph, parent, _ => {}, new ErrorSummary(), null, review,
+                long declarations = -1, references = -1;
+                int bound = 0;
+                void Progress(Stage stage)
+                {
+                    if (stage.Number == 1 && declarations < 0) declarations = timer.ElapsedMilliseconds;
+                    if (stage.Number == 2 && references < 0)
+                    {
+                        references = timer.ElapsedMilliseconds;
+                        bound = stage.Total;
+                    }
+                }
+                var result = CodeIndex.Update(git, head, options, graph, parent, Progress, new ErrorSummary(), prepared, review,
                     reason => throw new InvalidOperationException(reason), null)!;
                 timer.Stop();
                 if (result.IsOverlay != review || result.Incremental is not { Rebuilt: 1, Reused: 1 })
                     throw new InvalidOperationException("Expected exactly one rebuilt assembly");
+                if (bound != (body ? 1 : files) || result.Incremental.ReusedFilesInAssembly != (body ? files : 0))
+                    throw new InvalidOperationException($"Unexpected binding scope for {files} callers: {bound} files");
                 Verify(result);
-                if (measure) Console.WriteLine($"REVIEW_PROBE {workers} {timer.ElapsedMilliseconds}");
+                if (measure) Console.WriteLine($"REVIEW_PROBE {workers} {timer.ElapsedMilliseconds} {bound} {declarations} {references-declarations} {timer.ElapsedMilliseconds-references}");
                 if (review && rounds == 0)
                 {
                     using var bytes = new MemoryStream();
@@ -130,6 +161,20 @@ internal static class ReviewProbe
             {
                 foreach (int workers in new[] { 1, 2, 4, 8 }) Update(workers, true, false);
                 Update(4, false, false);
+                if (body)
+                {
+                    // A disk snapshot has no live Roslyn compilations.
+                    using var bytes = new MemoryStream();
+                    parent.WriteSnapshot(bytes, "review", null);
+                    bytes.Position = 0;
+                    parent = CodeIndex.ReadSnapshot(bytes, "review", basis, git, null);
+                    parent.Profile = "review";
+                    parent.CacheIdentity = "basis";
+                    parent.Unity = new UnityGraph(git, basis, Settings(4));
+                    parent.PrepareReviews(parent.Unity);
+                    before = IndexProbe.Digest(parent);
+                    Update(4, true, false);
+                }
             }
             else
             {

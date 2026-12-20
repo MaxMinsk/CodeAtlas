@@ -39,6 +39,7 @@ sealed partial class UnityGraph
 
     private readonly CompilationCache branchCache=new();
     private CompilationCache? borrow;
+    private CSharpCompilation? edited;
     private HashSet<string>? stable;
     private int cachedAssemblies,cachedFiles;
 
@@ -46,13 +47,15 @@ sealed partial class UnityGraph
     {
         stable=null;
         borrow=null;
+        edited=null;
         cachedAssemblies=cachedFiles=0;
     }
 
     // CodeIndex.Update only enters here after checking the compilation profile,
     // graph, active assembly set and changed paths. Even an API-compatible body
     // change can move a declaration, so invalidate all consumers' compilations.
-    public HashSet<string> PrepareReuse(UnityGraph? previous,HashSet<string> required,HashSet<string> affected)
+    public HashSet<string> PrepareReuse(UnityGraph? previous,HashSet<string> required,HashSet<string> affected,
+        SyntaxTree? edit=null)
     {
         PrepareFullIndex();
         var parse=new HashSet<string>(required,StringComparer.Ordinal);
@@ -60,6 +63,17 @@ sealed partial class UnityGraph
         stable=new HashSet<string>(AssemblyOrder,StringComparer.Ordinal);
         stable.ExceptWith(Dependents(affected));
         borrow=previous.branchCache;
+        // A proven method edit keeps every other input to this compilation.
+        // ReplaceSyntaxTree returns a new compilation and preserves tree order.
+        if (edit!=null && Owner(edit.FilePath) is {} name && borrow.Get(name) is {} cached &&
+            cached.SyntaxTrees.Length==FileCount(name) &&
+            cached.SyntaxTrees.FirstOrDefault(t=>t.FilePath==edit.FilePath) is {} original &&
+            original.Options.Equals(edit.Options))
+        {
+            edited=cached.ReplaceSyntaxTree(original,edit);
+            parse.Remove(name);
+            cachedFiles+=cached.SyntaxTrees.Length-1;
+        }
         foreach (var unit in compilationOrder)
         {
             if (!stable.Contains(unit.Name) || borrow.Get(unit.Name) is not {} compilation) continue;

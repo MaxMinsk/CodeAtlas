@@ -197,6 +197,20 @@ public static class SharedValue {
     assert.deepEqual(docs,first)
     assert.equal((await watch.ready(latest.sha)).stats.cache.state,'reused')
 
+    const editWorker=async (label,body,reused)=>{
+      write(workerPath,'public class Worker : IWorker { public int Run() '+body+' }')
+      const result=await compare(watch,label,commit(label),'partial',1,3)
+      assert.equal((await watch.ready(latest.sha)).stats.incremental.reusedFilesInAssembly,reused)
+      return result
+    }
+    const local=await editWorker('method calls a sibling','{ var n = Obsolete.One(); return n; }',1)
+    assert(local.symbols.some(s=>s.name==='One' && s.usages.some(hit=>hit.file===workerPath)))
+    const broken=await editWorker('body introduces a diagnostic','=> UnknownName();',1)
+    assert(broken.diagnostics.some(group=>group.code==='CS0103'))
+    assert(!broken.symbols.some(s=>s.name==='One' && s.usages.some(hit=>hit.file===workerPath)))
+    const repaired=await editWorker('recheck assembly after a diagnostic','=> SharedValue.Number() + SharedValue.Offset;',0)
+    assert.deepEqual(repaired,first)
+
     write('Assets/Leaf/Consumer.cs','public class Consumer { public int Use() => ((IWorker)new Worker()).Run() + SharedValue.Bonus(); }')
     const leaf=await compare(watch,'leaf code change',commit('leaf code'),'partial',1,3)
     assert(leaf.diagnostics.some(group=>group.code==='CS0117'))

@@ -1738,12 +1738,13 @@ function diagnosticsView(s){
 }
 function updateView(update){
   if(!update)return ''
-  const {mode,rebuilt,reused,baseSha,changedFiles,contextAssemblies,apiReused}=update
+  const {mode,rebuilt,reused,baseSha,changedFiles,contextAssemblies,apiReused,reusedFilesInAssembly}=update
   const label={full:'Full index',partial:'Incremental index',unchanged:'Code unchanged',hit:'Cached index'}[mode]
   const base=baseSha?' · from '+esc(baseSha.slice(0,7)):''
   const info=mode==='partial'?'<div>'+number(changedFiles)+' changed C# paths · '+number(contextAssemblies)+' dependencies loaded for binding</div>':''
   const avoided=apiReused?'<div>API unchanged · '+number(apiReused)+' dependent '+(apiReused===1?'assembly':'assemblies')+' skipped</div>':''
-  return '<div>'+label+base+' · '+number(rebuilt)+' rebuilt · '+number(reused)+' reused</div>'+info+avoided
+  const scope=reusedFilesInAssembly?'<div>Analyzed 1 file · '+number(reusedFilesInAssembly)+' reused in the same assembly</div>':info
+  return '<div>'+label+base+' · '+number(rebuilt)+(reusedFilesInAssembly?' assembly updated':' rebuilt')+' · '+number(reused)+' reused</div>'+scope+avoided
 }
 function rebuildView(reason,changes,label='Full index'){
   if(!reason)return ''

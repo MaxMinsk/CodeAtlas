@@ -141,6 +141,8 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         {
             string reason=build.FullReason==null?"":$" | reason {build.FullReason}";
             string changes=build.ChangedFiles==null?" | changes unknown":$" | changed C# {build.ChangedFiles}";
+            if (build.ReusedFilesInAssembly>0)
+                changes+=$" | rebound 1 file, reused {build.ReusedFilesInAssembly} in assembly";
             if (build.ChangedConfigPaths!=null)
                 changes+=$", asmdef {build.ChangedAsmdefs}, asmref {build.ChangedAsmrefs}, config total {build.ChangedConfigPaths}";
             summary.Add($"{label} | {build.Mode}{reason} | stage {build.Stage} {build.StageLabel} | {build.Done}/{build.Total}{changes} | {build.ElapsedMs} ms total | {build.QueuedMs?.ToString()??"n/a"} ms to start | {build.PreviewMs?.ToString()??"n/a"} ms to preview");
@@ -177,7 +179,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
                 skipped=data?.Skipped,errors=data?.Errors,indexedAt=data?.Indexed,indexedSeconds=data?.Seconds,
                 incremental=update==null?null:new {
                     mode=update.Mode switch { "full"=>"full", "unchanged"=>"unchanged", "partial"=>"partial", "hit"=>"hit", _=>"other" },
-                    update.Rebuilt,update.Reused,update.ChangedFiles,update.ContextAssemblies
+                    update.Rebuilt,update.Reused,update.ChangedFiles,update.ContextAssemblies,update.ReusedFilesInAssembly
                 }
             },
             unity=new {

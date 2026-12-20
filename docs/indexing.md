@@ -80,6 +80,12 @@ Bright turquoise edges point to dependencies. Dimmer purple edges come from cons
 - **Incremental index** parses changed C# files and analyzes their assemblies. Roslyn compares declarations. Changes to signatures, constants, default arguments, file membership or ambiguous inputs can invalidate direct and indirect consumers.
 - **Full index** builds the initial snapshot. Configuration, active assemblies or environment changes can require another full pass. Plain C# without Unity uses a full pass on a cache miss at a new SHA.
 
+### Method edits
+
+For a single changed C# file in a multi-file Unity assembly, CodeAtlas can rebind just that file. It checks that declarations and compiler inputs are stable and the assembly had no previous errors. Other files remain available to Roslyn for type resolution. When a compatible compilation is in memory, CodeAtlas replaces its edited syntax tree in a new compilation. A disk-only base can still reuse navigation data while rebuilding compiler inputs.
+
+**Backend statistics** shows **Analyzed 1 file** and how many files were reused inside that assembly. A changed signature, a partial type in the edited file, syntax errors, configuration edits or multiple changed C# files use the usual assembly-level checks. Consumers may still be reused when the public API is unchanged.
+
 ### Review and history deltas
 
 The base is the selected branch snapshot. Changes between it and a PR head can include work added to develop since the PR branched off. This set can be larger than the visible PR diff. The server reuses unchanged source and assembly data and updates incoming references from changed files. Assembly configuration edits require comparing ownership, dependencies, parse options and external references. Incompatible profiles, cycles or widespread changes may force a full analysis.

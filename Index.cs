@@ -143,7 +143,7 @@ sealed partial class CodeIndex(string sha)
             [CSharpCompilation.Create("CodeAtlasSnapshot",trees,
                 standard.Concat(options.Libraries).Distinct().Select(p=>MetadataReference.CreateFromFile(p)),settings)];
         var active = compilations.Where(c=>reuse==null || reuse.Rebuild.Contains(c.AssemblyName!)).ToArray();
-        Bind(active,active.Sum(c=>c.SyntaxTrees.Length),progress,diagnostics,reuse,unity,options.IndexWorkers);
+        Bind(active,reuse?.Edit!=null ? 1 : active.Sum(c=>c.SyntaxTrees.Length),progress,diagnostics,reuse,unity,options.IndexWorkers);
         Diagnostics = diagnostics.Snapshot();
     }
 
@@ -180,11 +180,15 @@ sealed partial class CodeIndex(string sha)
                 if (active!.TryGetValue(name,out var compilation)) bind(compilation,null);
                 else retain(name);
         }
-        Visit(Declare,name=>reuse!.RetainSymbols(name));
+        Visit((compilation,lane) =>
+        {
+            if (reuse?.Edit!=null) reuse.DeclareFile(compilation.AssemblyName!,()=>Declare(compilation,lane));
+            else Declare(compilation,lane);
+        },name=>reuse!.RetainSymbols(name));
         reuse?.RestoreEdges();
         void Declare(CSharpCompilation compilation,AssemblyLane? lane)
         {
-            OrderedTrees(compilation, workers, lane, (tree, _) =>
+            OrderedTrees(compilation, workers, lane, reuse?.Edit, (tree, _) =>
             {
                 var found = new List<(ISymbol,Location,string)>();
                 var model = compilation.GetSemanticModel(tree);
@@ -274,8 +278,8 @@ sealed partial class CodeIndex(string sha)
         void RecordReferences(CSharpCompilation compilation,AssemblyLane? lane)
         {
             var local = new ErrorSummary();
-            bool shared = compilation.SyntaxTrees.Length >= FileDiagnostics.SharedThreshold;
-            OrderedTrees(compilation, workers, lane, (tree, worker) =>
+            bool shared = reuse?.Edit==null && compilation.SyntaxTrees.Length >= FileDiagnostics.SharedThreshold;
+            OrderedTrees(compilation, workers, lane, reuse?.Edit, (tree, worker) =>
             {
                 var hints=hintTables[worker];
                 var edges=new List<(int Target,int? Caller,Hit Hit)>();

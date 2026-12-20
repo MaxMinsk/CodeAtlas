@@ -11,7 +11,8 @@ The desktop app is the current priority. The repository stays private until the 
 - [x] Compare independent assembly scheduling with parallelism inside assemblies under a shared worker budget. Check cross-assembly references and stable diagnostic order.
 - [x] Compare pipelined Git reads and parsing with the existing streaming pass. Retain the current stream after measuring three layouts.
 - [x] Measure bounded Roslyn model retention. Keep per-pass models after testing limits of 128 and 512. Isolate graph writes and parallelize files during incremental Unity updates. [Review measurements](PERFORMANCE.md#incremental-unity-reviews)
-- [ ] Measure the remaining cost of rebinding a large assembly after a one-file edit. Compare parsing, diagnostics, reference binding and the ordered merge on representative projects.
+- [x] Measure [a single method edit](PERFORMANCE.md#editing-a-method-body) with and without a ready PR preview. Rebind one file when declarations are unchanged. Reuse a matching compilation when available and compare with a fresh graph and a disk-restored delta.
+- [ ] Profile remaining Git, parsing, diagnostic and merge costs separately on real projects. Evaluate small groups of body-only edits across files, retaining assembly-wide checks for ambiguous cases.
 - [ ] On a production-size Apple Silicon project, measure cold, warm and recovered caches with 1, 2, 4 and 8 workers. Include search latency during indexing, concurrent PRs, memory pressure and return trips from Code to Review.
 
 ## Preparing for public access

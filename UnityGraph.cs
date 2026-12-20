@@ -372,6 +372,7 @@ sealed partial class UnityGraph
 
     private IEnumerable<Unit> Active => units.Values.Where(u=>u.Files>0);
     public IEnumerable<string> AssemblyOrder => Active.Select(unit=>unit.Name);
+    internal int FileCount(string assembly) => units[assembly].Files;
     // compilationOrder is topological. AssemblyOrder instead determines stable
     // symbol IDs, so compute depths separately and never reorder that sequence.
     internal Dictionary<string,int> CompilationDepths()
@@ -504,6 +505,13 @@ sealed partial class UnityGraph
         foreach (var unit in compilationOrder)
         {
             if (required != null && !required.Contains(unit.Name)) continue;
+            if (edited?.AssemblyName==unit.Name)
+            {
+                built.Add(unit.Name,edited);
+                if (!review) branchCache.Retain(edited);
+                edited=null;
+                continue;
+            }
             if (stable?.Contains(unit.Name)==true && borrow?.Get(unit.Name) is {} cached)
             {
                 built.Add(unit.Name,cached);

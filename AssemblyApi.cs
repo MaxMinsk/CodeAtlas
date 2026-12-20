@@ -15,11 +15,27 @@ static class AssemblyApi
         return SameDeclarations(original, changed, moves, false) || (allowHelpers && SameDeclarations(original, changed, moves, true));
     }
 
-    private static bool SameDeclarations(SyntaxNode original, SyntaxNode changed,
-        Dictionary<(int Line, int Column), (int Line, int Column)> moves, bool omitPrivateHelpers)
+    // File reuse requires a stricter proof than skipping downstream assemblies.
+    // Even a new private helper can change binding elsewhere in a partial type.
+    public static SyntaxTree? MethodEdit(string path, string[] before, string[] after, UnityGraph graph,
+        Dictionary<(int Line, int Column), (int Line, int Column)> moves)
     {
-        var oldDeclarations = new Declarations(omitPrivateHelpers);
-        var newDeclarations = new Declarations(omitPrivateHelpers);
+        if (graph.ParseOptions(path) is not { } parse) return null;
+        var original = CSharpSyntaxTree.ParseText(string.Join('\n', before), parse, path).GetRoot();
+        var tree = CSharpSyntaxTree.ParseText(string.Join('\n', after), parse, path);
+        var changed = tree.GetRoot();
+        static bool Supported(SyntaxNode root) => !root.ContainsDiagnostics &&
+            !root.DescendantNodes().Any(n => n is GlobalStatementSyntax ||
+                n is TypeDeclarationSyntax type && type.Modifiers.Any(SyntaxKind.PartialKeyword));
+        return Supported(original) && Supported(changed) &&
+            SameDeclarations(original, changed, moves, false, methodsOnly: true) ? tree : null;
+    }
+
+    private static bool SameDeclarations(SyntaxNode original, SyntaxNode changed,
+        Dictionary<(int Line, int Column), (int Line, int Column)> moves, bool omitPrivateHelpers, bool methodsOnly = false)
+    {
+        var oldDeclarations = new Declarations(omitPrivateHelpers, methodsOnly);
+        var newDeclarations = new Declarations(omitPrivateHelpers, methodsOnly);
         if (!SyntaxFactory.AreEquivalent(oldDeclarations.Visit(original), newDeclarations.Visit(changed))) return false;
 
         var oldTokens = oldDeclarations.Tokens(original);
@@ -50,7 +66,7 @@ static class AssemblyApi
         }
     }
 
-    private sealed class Declarations(bool omitPrivateHelpers) : CSharpSyntaxRewriter
+    private sealed class Declarations(bool omitPrivateHelpers, bool methodsOnly) : CSharpSyntaxRewriter
     {
         private static readonly BlockSyntax EmptyBlock = SyntaxFactory.Block();
         private static readonly ArrowExpressionClauseSyntax EmptyExpression = SyntaxFactory.ArrowExpressionClause(
@@ -65,6 +81,7 @@ static class AssemblyApi
         public override SyntaxNode? Visit(SyntaxNode? node) => node switch
         {
             {} item when omitted.Contains(Key(item)) => null,
+            {} item when methodsOnly && item is not MethodDeclarationSyntax => base.Visit(item),
             BaseMethodDeclarationSyntax method when method is not DestructorDeclarationSyntax
                 && CanIgnore(method.Modifiers, method.Body, method.ExpressionBody) =>
                 Standardize(method),

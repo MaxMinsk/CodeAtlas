@@ -4,7 +4,7 @@ sealed partial class CodeIndex
     {
         // RestoreEdges appends retained sources first. When the first fresh edge
         // follows a retained one, remember the target for a stable merge. Never
-        // rescan untouched symbols or reorder hits within a source assembly.
+        // rescan untouched symbols or reorder hits within a source file.
         private readonly HashSet<int> mixedUsages = [];
         private readonly HashSet<int> mixedImplementations = [];
 
@@ -28,7 +28,11 @@ sealed partial class CodeIndex
         {
             if (mixedUsages.Count == 0 && mixedImplementations.Count == 0) return;
             var order = graph.AssemblyOrder.Select((name, i) => (name, i)).ToDictionary(x => x.name, x => x.i);
-            int Rank(string file) => order[graph.Owner(file)!];
+            // When one file was rebound, restore its original slot inside the
+            // assembly as well. The fast path never adds, moves or drops files.
+            var positions = Edit==null ? null : previous.directory?.FileIds ??
+                previous.files.Select((f,i)=>(f.Path,i)).ToDictionary(x=>x.Path,x=>x.i);
+            (int Assembly, int File) Rank(string file) => (order[graph.Owner(file)!], positions?[file] ?? 0);
 
             foreach (int id in mixedUsages)
             {

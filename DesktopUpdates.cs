@@ -1,7 +1,5 @@
 using System.Net;
-using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 internal sealed partial class GithubReviews
 {
@@ -29,11 +27,7 @@ internal sealed partial class GithubReviews
 
     private static async Task DesktopUpdate(string platform,string? expected,string? destination,GithubAccount? account)
     {
-        string package=platform switch {
-            "macos-arm64" or "macos-x64"=>"CodeAtlas-"+platform+".app.tar.gz",
-            "windows-x64"=>"CodeAtlas-windows-x64.exe",
-            _=>throw new ArgumentException()
-        };
+        string package=DesktopRelease.PackageFor(platform);
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(4));
         var token=timeout.Token;
         var github=new GithubReviews(UpdatesRepo,account);
@@ -48,39 +42,24 @@ internal sealed partial class GithubReviews
             github=new GithubReviews(UpdatesRepo,new GithubAccount("git",""));
             release=(await github.Request(endpoint,token)).Body;
         }
-        string tag=release.GetProperty("tag_name").GetString()!;
-        if (!Regex.IsMatch(tag,@"\Av[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\z") ||
-            release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean())
-            throw new InvalidDataException();
-        var assets=release.GetProperty("assets").EnumerateArray()
-            .Where(a=>Text(a,"state")=="uploaded").ToDictionary(a=>Text(a,"name"));
-        string version=tag[1..];
-        bool signed=assets.ContainsKey(package) && assets.ContainsKey(package+".sig");
+        var latest=new DesktopRelease(release,package);
         if (expected!=null)
-        {
-            if (!signed || version!=expected || destination==null || !Path.IsPathFullyQualified(destination))
-                throw new InvalidOperationException();
-            await Download(package+".sig","signature",8192);
-            await Download(package,"package",512*1024*1024);
-        }
-        Console.WriteLine(JsonSerializer.Serialize(new {version,signed}));
+            foreach (var asset in latest.Plan(expected,destination))
+                await Download(asset);
+        Console.WriteLine(JsonSerializer.Serialize(new {version=latest.Version,signed=latest.HasPair}));
 
-        async Task Download(string name,string filename,long limit)
+        async Task Download(DesktopRelease.Asset asset)
         {
-            var asset=assets[name];
-            long size=asset.GetProperty("size").GetInt64();
-            if (size<=0 || size>limit) throw new InvalidDataException();
-            var target=Path.Combine(destination!,filename);
             if (await github.Cli(token) is {} gh)
             {
-                var result=await RunCli(gh,["release","download",tag,"--repo","github.com/"+UpdatesRepo,
-                    "--pattern",name,"--output",target],null,TimeSpan.FromMinutes(3),token);
+                var result=await RunCli(gh,["release","download",latest.Tag,"--repo","github.com/"+UpdatesRepo,
+                    "--pattern",asset.Name,"--output",asset.Target],null,TimeSpan.FromMinutes(3),token);
                 if (result.ExitCode!=0) throw new IOException();
             }
             else
             {
                 using var request=new HttpRequestMessage(HttpMethod.Get,ApiRoot+"repos/"+UpdatesRepo+
-                    "/releases/assets/"+asset.GetProperty("id").GetInt64());
+                    "/releases/assets/"+asset.Id);
                 request.Headers.UserAgent.ParseAdd("CodeAtlas/1.0");
                 request.Headers.Accept.ParseAdd("application/octet-stream");
                 await github.AuthorizeRequest(request,token);
@@ -93,19 +72,18 @@ internal sealed partial class GithubReviews
                     ? await storage.GetAsync(url,HttpCompletionOption.ResponseHeadersRead,token) : null;
                 var payload=redirected??response;
                 payload.EnsureSuccessStatusCode();
-                using var output=File.Open(target,FileMode.CreateNew,FileAccess.Write);
+                using var output=File.Open(asset.Target,FileMode.CreateNew,FileAccess.Write);
                 using var input=await payload.Content.ReadAsStreamAsync(token);
                 byte[] buffer=new byte[81920];
                 int count;
                 while ((count=await input.ReadAsync(buffer,token))>0)
                 {
-                    if (output.Length+count>size) throw new InvalidDataException();
+                    if (output.Length+count>asset.Size) throw new InvalidDataException();
                     await output.WriteAsync(buffer.AsMemory(0,count),token);
                 }
             }
-            using var file=File.OpenRead(target);
-            if (file.Length!=size || Text(asset,"digest")!="sha256:"+Convert.ToHexStringLower(SHA256.HashData(file)))
-                throw new InvalidDataException();
+            using var file=File.OpenRead(asset.Target);
+            asset.Verify(file);
         }
     }
 }

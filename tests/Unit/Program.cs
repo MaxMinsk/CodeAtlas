@@ -257,6 +257,45 @@ static async Task CheckPublicDownload()
     }
 }
 
+static void CheckReleaseAssets()
+{
+    const string windows = "CodeAtlas-windows-x64.exe";
+    const string mac = "CodeAtlas-macos-arm64.app.tar.gz";
+    const string version = "1.2.3";
+    const string digest = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    var dir = Path.GetTempPath();
+    object Entry(string name, long size = 3, string state = "uploaded", string? hash = digest) =>
+        new { name, id = 42, size, state, digest = hash };
+    DesktopRelease Parse(object[] assets, string platform = "windows-x64", string tag = "v1.2.3",
+        bool draft = false, bool prerelease = false) =>
+        new(System.Text.Json.JsonSerializer.SerializeToElement(new { tag_name = tag, draft, prerelease, assets }),
+            DesktopRelease.PackageFor(platform));
+
+    object[] both = [Entry(windows), Entry(mac), Entry(mac + ".sig"), Entry(windows + ".sig")];
+    var release = Parse(both);
+    var plan = release.Plan(version, dir);
+    Check(plan.Length == 2 && plan[0].Name == windows + ".sig" && plan[1].Name == windows &&
+        plan[1].Target == Path.Combine(dir, "package"), "Incorrect Windows update assets");
+    Check(Parse(both, "macos-arm64").Plan(version, dir)[1].Name == mac, "Incorrect Apple Silicon package");
+    plan[1].Verify(new MemoryStream("abc"u8.ToArray()));
+    Throws<InvalidDataException>(() => plan[1].Verify(new MemoryStream("abd"u8.ToArray())));
+    Throws<InvalidDataException>(() => plan[1].Verify(new MemoryStream("ab"u8.ToArray())));
+    Throws<InvalidOperationException>(() => release.Plan("1.2.2", dir));
+    Throws<InvalidOperationException>(() => release.Plan(version, "relative"));
+    Throws<InvalidDataException>(() => Parse(both, draft: true));
+    Throws<InvalidDataException>(() => Parse(both, prerelease: true));
+    Throws<InvalidDataException>(() => Parse(both, tag: "v1.2.3-rc1"));
+    Throws<InvalidDataException>(() => Parse([.. both, Entry(windows)]));
+    var incomplete = Parse([Entry(windows), Entry(mac + ".sig"), Entry(windows + ".sig", state: "new")]);
+    Check(!incomplete.HasPair, "Signature from another platform accepted");
+    Throws<InvalidOperationException>(() => incomplete.Plan(version, dir));
+    Throws<InvalidDataException>(() => Parse([Entry(windows), Entry(windows + ".sig", 8193)]).Plan(version, dir));
+    Throws<InvalidDataException>(() => Parse([Entry(windows, hash: null), Entry(windows + ".sig")]).Plan(version, dir));
+    Throws<InvalidDataException>(() => Parse([Entry(windows, 0), Entry(windows + ".sig")]).Plan(version, dir));
+    Console.WriteLine("PASS stable release selection, platform pairs, version pinning, length and digest");
+}
+
+CheckReleaseAssets();
 await CheckPublicDownload();
 CheckFileDiagnostics();
 CheckComparison();

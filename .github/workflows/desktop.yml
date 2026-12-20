@@ -75,6 +75,8 @@ jobs:
             node tests/diff-workflow.mjs .atlas/test-backend/CodeAtlas.dll
             node tests/desktop.mjs "$host" --history-resume
           else
+            lipo "$host" -verify_arch arm64
+            lipo desktop/backend/libcoreclr.dylib -verify_arch arm64
             node tests/desktop.mjs "$host"
           fi
           node tests/documents-only.mjs "$host"

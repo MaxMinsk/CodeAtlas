@@ -1,5 +1,5 @@
 export default [{
-  files:['wwwroot/*.js','desktop/ui/*.js','tests/*.mjs','frontend/*.mjs'],
+  files:['wwwroot/*.js','desktop/ui/*.js','tests/*.mjs','frontend/*.mjs','scripts/*.mjs'],
   languageOptions:{ecmaVersion:2024,sourceType:'module'},
   rules:{
     'no-const-assign':'error',

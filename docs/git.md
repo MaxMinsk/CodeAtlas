@@ -1,166 +1,94 @@
-# Git и ревью
+# Git and code review
 
-[На главную](../README.md) · [Запуск из исходников](development.md) · [Кэш ревизий](indexing.md#дельты-для-pr-и-истории)
+[Russian version](git.ru.md)
 
-## Сочетания клавиш
+[Overview](../README.md) · [Run from source](development.md) · [Revision cache](indexing.md#review-and-history-deltas)
 
-| Действие | Клавиши |
-|---|---|
-| Поиск по файлам, символам и тексту | Ctrl+K / ⌘K |
-| Найти в открытом файле (Markdown откроется в режиме Source) | Ctrl+F / ⌘F |
-| Следующее / предыдущее совпадение в файле | Enter / Shift+Enter или ↓ / ↑ |
-| Закрыть поиск в файле | Esc |
-| Поиск по тексту во всём индексе | Ctrl+Shift+F / ⇧⌘F |
-| Объявление | Ctrl+клик или Ctrl+B |
-| Использования | Alt+клик или Alt+F7 |
-| Следующий / предыдущий файл в ревью | J / K |
-| Следующая / предыдущая правка в файле | F7 / Shift+F7 |
-| Отметить файл просмотренным в PR или снять отметку | V |
-| Реализации | Ctrl+Alt+B |
-| Аннотации Git | Alt+B |
-| Назад и вперёд | Alt+← и Alt+→ |
-| Копировать ссылку на строку | Ctrl+Shift+L |
+## Which revision am I reading?
 
-## Как выбирается код
+The branch button in the shared toolbar identifies the Code snapshot. Open **Branches** to compare it with the default index and the current checkout. CodeAtlas reads committed Git objects. Local edits stay out of the snapshot and switching views leaves your checkout untouched.
 
-- CodeAtlas читает отслеживаемые файлы C# и конфигурацию сборок из выбранного коммита. Он не переключает рабочую ветку, не меняет её файлы, не запускает сборку рабочего проекта. Незакоммиченные изменения не входят в индекс.
-- Без `--ref` проверяются по порядку `origin/develop`, `develop`, `HEAD`. Для локальной ветки укажите `--ref develop`. Можно использовать тег или SHA. Для PR подойдёт уже полученная локально ссылка на его ветку.
-- Для фонового обновления ссылок с сервера в Desktop включите **Fetch origin** в настройках проекта. При запуске через `./atlas` используйте кнопку **Fetch origin** в окне веток. Флаг `--watch 60` включает проверку локальной ссылки раз в минуту. При ручном Fetch проверка запускается сразу, даже с `--watch 0`.
-- Сервер привязан к 127.0.0.1. Авторизации нет. Не открывайте его через публичный туннель. В логах могут быть пути к исходникам. Учитывайте правила студии при передаче результатов.
+Without `--ref`, CodeAtlas tries `origin/develop`, `develop` and `HEAD` in order. The first is a local record of the remote branch at the last fetch. To read the local branch, pass `--ref develop`.
 
-## Ветки и настройки
+1. **Fetch origin** updates remote-tracking refs and checks for a new revision immediately. In Desktop, enable background fetch in project settings if desired. The CLI option `--watch 60` checks the local ref once a minute. A manual fetch also triggers a check with `--watch 0`.
+2. Select a branch with the arrow keys and press Enter or **Preview** for a temporary snapshot. Search follows the selected SHA. Pin frequently used branches in this clone.
+3. **Make default** asks for confirmation, switches the main index and starts a refresh. Desktop remembers the choice for the project.
+4. **Open update** appears when the replacement snapshot is ready. You can finish reading the current diff first.
 
-У **Code**, **Pull requests** и **Commits** общая верхняя панель. Кнопка рядом с проектом показывает снимок редактора Code. У самого PR исходная и целевая ветки указаны в его описании. При переходе из диффа в Code на кнопке появятся номер PR и имя ветки или короткий SHA.
+Keep the backend on loopback. The local server has no user authentication. Logs may include repository names and paths.
 
-Нажмите название ветки, чтобы открыть **Branches**. Сверху видны открытый снимок, основной индекс CodeAtlas и ветка рабочей копии Git. В списке есть локальные ветки и известные клону ветки `origin/*`. Ищите по имени, SHA, автору или сообщению коммита. Звёздочка закрепляет избранное отдельно для каждого клона.
+## Keyboard shortcuts
 
-Выберите ветку стрелками и нажмите Enter или **Preview**. CodeAtlas проверит SHA и откроет временный снимок с собственным поиском и навигацией. Рабочая копия и настройка основной ветки сохранятся.
+Use Command and Option for the corresponding Ctrl and Alt shortcuts on macOS.
 
-- **Fetch origin** обновляет локальные ссылки `origin/*`. Рядом видно время последнего успешного Fetch из CodeAtlas. При ошибке сеть можно проверить и повторить запрос. Кнопка со стрелками у фильтра только перечитывает локальный список. В офлайн-режиме Fetch скрыт.
-- **Make default** после подтверждения меняет основную ветку CodeAtlas и запускает обновление индекса. Desktop сохраняет выбор в настройках этого проекта. При запуске через CLI выбор действует до остановки сервера. Для следующего запуска укажите `--ref`.
-- **Open update** появляется над кодом или ревью, когда новый индекс готов. Можно дочитать дифф и открыть обновлённый код позже. Сохраните или отмените незавершённый комментарий перед переходом. Сервер удерживает одну предыдущую основную версию, пока вкладка запрашивает статус. Через две минуты без запросов версия может быть освобождена.
+| Action | Shortcut |
+| --- | --- |
+| Search files, symbols and text | Ctrl+K |
+| Find in file or diff, switching Markdown to Source | Ctrl+F |
+| Next or previous match, close find | Enter or Shift+Enter, Esc |
+| Search text across the index | Ctrl+Shift+F |
+| Declaration | Ctrl+click or Ctrl+B |
+| Usages | Alt+click or Alt+F7 |
+| Implementations | Ctrl+Alt+B |
+| Toggle Blame | Alt+B |
+| Back or forward | Alt+Left or Alt+Right |
+| Copy line link | Ctrl+Shift+L |
+| Pull requests | Alt+9 |
+| Next or previous file | J or K |
+| Next or previous visible change | F7 or Shift+F7 |
+| Mark or unmark viewed | V |
+| Cycle focus between queue, file tree and diff | F6 or Shift+F6 |
 
-Нажмите шестерёнку → **Appearance**, чтобы изменить размер шрифта, включить перенос строк или Blame. В **Git & GitHub** видны версии Git, GitHub CLI и Git Credential Manager, источник авторизации, репозиторий, активный пользователь, число и объём дельт. Кнопка **Refresh** повторяет проверку соединения.
+## Accounts and repositories
 
-## История и ревью
+Choose the account in **Project settings → Git & GitHub**. GitHub CLI or Git Credential Manager can list available accounts. The desktop updater has a separate account choice. An SSH key for Git alone does not grant GitHub API access.
 
-В открытом ревью нажмите **⌘K / Ctrl+K** для поиска по выбранной ревизии или **⌘Shift+F / Ctrl+Shift+F** для поиска текста. Вверху окна указаны номер PR или коммит и короткий SHA. Во время индексации сначала доступен поиск файлов. **Esc** закрывает окно поиска и возвращает фокус в ревью.
+For CLI use, CodeAtlas checks `GH_TOKEN`, `GITHUB_TOKEN` and GitHub CLI. You can sign in with `gh auth login` before starting. To use Git's saved HTTPS account, add `--github-git-auth`. Keep tokens out of URLs. Repeat `--review-repo Studio/Shared` to add other review queues. Only the primary repository supports semantic review indexing.
 
-В поле **Author** начните вводить логин, выберите подсказку или подтвердите полный логин клавишей **Enter**. Фильтры меняют список слева. Открытый дифф, строка и черновик остаются на месте, даже если PR исчез из выдачи. Для возврата к списку без фильтров нажмите **Clear filters**.
-
-При открытии PR окно **Reading changes** показывает этап и время ожидания. Когда GitHub отдаёт файлы постранично, появляются счётчики файлов и построчных комментариев. Заполнение полосы показывает долю полученных файлов. Во время проверки ревизии полоса показывает активность без процентов.
-
-Дифф использует размер шрифта редактора. В пределах вкладки CodeAtlas запоминает **Split** для каждого PR и коммита, а **Wrap** хранит отдельно для обычного и разделённого просмотра. Настройки сохраняются при переходах между файлами и после возврата из **Open in Code**. Вкладка помнит последние 32 ревью, для которых вы меняли режим.
-
-В списке PR, обсуждениях и форме публикации видны аватары авторов. Бэкенд запрашивает фотографии по числовому идентификатору у avatars.githubusercontent.com и кэширует их на 30 минут. Без сети и для локальных коммитов вместо фотографии показаны инициалы. Имена и почта авторов локальных коммитов не отправляются на поиск.
-
-Нажмите на ветку, SHA или значок Git слева. Выбор коммита открывает изменённые файлы и diff относительно первого родителя. В **Commits** (Alt+8) есть история всего снимка и **This file** для текущего пути. Можно отфильтровать коммиты по автору и тексту сообщения. При переименовании история прежнего пути отдельно.
-
-Если граф веток занимает много места, потяните правую границу списка коммитов. Ширина сохраняется в этом окне браузера при повторном открытии. Двойной щелчок по границе возвращает стандартную ширину. С клавиатуры выберите разделитель через Tab, меняйте ширину стрелками ← и →, для сброса нажмите Enter.
-
-В **All commits** линии соединяют коммит с его прямыми родителями. Кольцо обозначает слияние, квадрат **Shallow** — границу локальной истории. **Load more** продолжает граф. При фильтрации и в **This file** линии скрываются. Открытый diff остаётся на экране, даже если коммит перестал попадать в список. **Refresh** обновляет список, **Open update** переходит к новому готовому индексу ветки. CodeAtlas сохраняет выбранный SHA и положение видимой строки, пока они доступны в истории.
-
-В Unity-проекте нажмите **Changed assemblies** над diff коммита или локально доступного PR. Карта откроется на SHA изменений. Жёлтые точки отмечают сборки с изменёнными файлами `.cs`, `.asmdef` или `.asmref`. Число в списке рядом с названием показывает количество файлов. Метка **partial** означает, что часть изменений отсутствует в этом снимке, осталась без владельца или список был усечён. Для удалений и переименований в **Commits** есть **Parent map** с путями первого родителя. Пока готовится индекс, можно продолжать чтение или отменить переход. Вернуться в тот же diff можно через **Back to diff** или Escape.
-
-**Pull requests** (Alt+9) открывает список PR. В **All** видны также уже слитые PR. Есть вкладки **Open**, **Merged**, **Closed** (закрытые без слияния), фильтр автора, поиск и выбор репозитория. Для локального примера Starfall отображаются демонстрационные ревью на основе его коммитов. Можно нажать **+** рядом со строкой и **Save demo comment**. Такие комментарии сохраняются только в текущей вкладке и очищаются кнопкой **Clear demo comments**.
-
-Для приватных PR и комментариев нужен доступ к GitHub API. Если Git уже работает с GitHub через сохранённую HTTPS-учётку, разрешите CodeAtlas использовать её для основного `origin`. Например, так можно запустить Unity-репозиторий без установки gh.
-
-```bash
-./atlas "$HOME/Work/MyGame" --ref origin/develop --unity --watch 60 --watch-prs 300 --github-git-auth
-```
-
-Без этого флага CodeAtlas проверяет `GH_TOKEN`, `GITHUB_TOKEN` и GitHub CLI. Можно выполнить `gh auth login` перед запуском. Один только SSH-ключ для Git не даёт доступа к API. Не передавайте токены в ссылках. Дополнительные очереди подключаются повторением `--review-repo Studio/Shared`.
-
-Если Git Credential Manager или [GitHub CLI](https://cli.github.com/manual/gh_auth_status) перечисляет несколько пользователей github.com, выберите нужного в **Project settings → Git & GitHub → Use account**. Обычная системная связка ключей может не предоставлять список. CodeAtlas проверяет логин и чтение PR до переключения. Выбор действует для основного репозитория во всех вкладках этого процесса до перезапуска и не меняет настройки Git или gh за пределами приложения. Чтобы сменить профиль в самом PR, нажмите **Choose review account** или **Posting as @логин**, выберите профиль и нажмите **Use account**. Если вы уже набрали комментарий, сначала нажмите **Keep draft**. Черновик останется у исходного автора. CodeAtlas заново запросит PR и проверит доступность комментариев. Если файл и версия PR не изменились, вы вернётесь к выбранной строке. В других вкладках обновите ревью перед публикацией. Право отправки проверяет GitHub при записи.
-
-### История файла
-
-В Code нажмите **History** рядом с **Blame**. В ревью кнопка **History** есть в заголовке каждого файла открытого репозитория. **Esc** или стрелка назад возвращает к месту чтения, сохраняя черновик комментария.
-
-- Слева выберите коммит. Справа появятся его изменения относительно первого родителя. Если это первый коммит в репозитории, CodeAtlas покажет добавленный файл целиком.
-- Для сравнения двух версий выберите **From** и **To**. Можно также нажать на конечную версию, а затем с зажатым **Shift** нажать на начальную. **⇄** меняет их местами.
-- Выбор **From** закрепляет пару версий. Меняйте вкладки и фильтры, пока изучаете сравнение. **Show selected** временно покажет скрытые версии, **Back to list** вернёт фильтр. **Compare with parent** снова сравнивает выбранный коммит с родительским.
-- Из ревью и из **Open in code** доступны три вкладки. **In this PR** показывает только правки этого PR, **History through SHA** открывает всю доступную историю до указанного коммита, а кнопка с именем основной ветки (например, **origin/develop**) показывает историю её опубликованного снимка. Для файла без изменений в PR первая вкладка будет пустой. В **From** и **To** можно выбирать версии из разных вкладок.
-- **Load earlier versions** загружает ещё до 50 версий. Поиск по сообщению, SHA и фильтр по автору работают по загруженной части списка. Git распознаёт переименования по сходству содержимого.
-
-Если локальная история обрывается, CodeAtlas предупреждает об этом. Для такого коммита нельзя достоверно сравнить файл с родительской версией. После догрузки старых коммитов заново откройте History.
-
-При таймауте в History обычного файла Code нажмите **Retry earlier versions** в течение 90 секунд. Сервер сохраняет до двух незавершённых страниц с лимитом в три минуты на один обход. Если вы нажали **Stop**, процесс Git завершится сразу. При следующем запросе CodeAtlas прочитает историю заново, пропустив показанные строки.
-
-История использует Git без переключения рабочей ветки и запуска индексации проекта. Если объектов PR ещё нет локально, CodeAtlas может загрузить их в кэш ревью. Для PR из дополнительной очереди откройте соответствующий репозиторий в **Projects**.
-
-### Как читать Blame
-
-Включите **Blame** (`Alt+B`). В левой колонке старые правки отмечены тёмным серо-синим цветом, свежие — более ярким синим. Наведите курсор на строку, чтобы увидеть точное время в UTC и сообщение коммита.
-
-Клик по автору открывает смерженный PR для этого коммита. CodeAtlas выбирает тот же файл и выделяет строку, если её текст встречается среди добавлений ровно один раз. Если связь с PR не найдена или ревью недоступно, откроется коммит. **Shift+клик** сразу открывает коммит без поиска PR.
-
-Правый клик в колонке **Blame** открывает меню с пунктами **Open pull request** и **Open commit**. Если выбрать **Open pull request**, а связанный PR недоступен, CodeAtlas покажет сообщение и оставит файл открытым.
-
-### Как читать PR
-
-- Выберите PR в очереди слева. На широком экране она свернётся до колонки с аватарами, номерами и цветными метками состояния. Наведите курсор на PR, чтобы увидеть название и автора. Кнопка над аватарами возвращает полную очередь и фильтры.
-- В PR с несколькими файлами по умолчанию включён **All files**. Прокручивайте диффы подряд, активный файл подсвечивается в дереве или списке. **One file** показывает выбранный файл целиком с подсветкой правок. Прокрутка заканчивается на последней строке этого файла. Для перехода к другому файлу выберите его слева или используйте J и K. CodeAtlas запоминает режим локально.
-- В ленте загружаются блоки рядом с экраном. Файлы с открытыми формами комментариев остаются доступны при прокрутке. Для навигации по коду и сравнения через Roslyn обрабатываются видимые файлы.
-
-- **Review requested from me** показывает запросы на ревью для выбранного аккаунта GitHub. Можно одновременно выбрать статус и автора, ввести текст или номер PR, например `#123`. Для фильтра нужен доступ к GitHub API. В локальных Git-ссылках нет данных о назначенном ревьюере.
-- В списке PR основного репозитория **On demand** означает, что при открытии C#-диффа CodeAtlas проверит кэш и при необходимости запустит анализ. **Queued** показывает номер в очереди, **Indexing** — прогресс, **Indexed** — готовность навигации. **Recent index** относится к последней известной версии, пока текущий SHA ещё не подтверждён.
-- Нажмите **Commits** рядом с номером PR, чтобы выбрать отдельный коммит. Дифф показывает изменения относительно первого родителя. **Open in code** и переходы по C#-символам используют SHA выбранного коммита. **All changes** возвращает к общему диффу и обсуждениям PR. Построчные комментарии публикуются только из общего диффа. Для GitHub список ограничен 250 коммитами.
-- **Files** открывает панель изменённых файлов. В PR и отдельных коммитах PR по умолчанию включён **Tree**. Нажмите папку, чтобы свернуть её, или кнопку справа от переключателя, чтобы свернуть либо раскрыть все папки. **List** возвращает плоский список. Выбор сохраняется локально в браузере для этого адреса CodeAtlas. Для одного файла панель по умолчанию скрыта.
-- Если файлов больше четырёх, доступен поиск по пути. При вводе дерево раскрывает совпадения, после очистки возвращает прежнее состояние папок. Клавиши J и K переключают файлы в порядке выбранного вида.
-- **Mark viewed** (V) или галочка рядом с файлом сохраняет отметку локально для этой версии PR и аккаунта. Отметки не отправляются в GitHub. После нового пуша CodeAtlas предупреждает о сбросе отметок. **Hide viewed** скрывает просмотренные файлы, **Next unread** открывает следующий непросмотренный.
-- Стрелка рядом с путём сворачивает весь дифф файла. Если в файле несколько блоков изменений, заголовок `@@` сворачивает отдельный блок. **Split** показывает изменения бок о бок при достаточной ширине. **Wrap** переключает перенос строк. При прокрутке описание сворачивается, **Description** снова его раскрывает.
-- Вкладка запоминает выбранный файл, прокрутку и свёрнутые блоки для последних 96 файлов с учётом версии PR и коммита. **Copy link** копирует ссылку на ревью, коммит, файл и выбранную строку для того же сервера. Переход по ссылке к строке имеет приоритет над сохранённой прокруткой. После смены версии PR предыдущая строка не выделяется.
-
-### Сравнение кода
-
-После перехода из диффа GitHub PR в **Code** нажми **Review**. Для полного PR основного репозитория CodeAtlas может сразу показать сохранённый дифф на той же строке. Вкладка запоминает идентификатор версии, а сам дифф и комментарии хранятся в памяти бэкенда до пяти минут. Пока виден статус **Cached · Checking GitHub…**, CodeAtlas проверяет обе версии, комментарии и права на публикацию. Отправка комментариев доступна после проверки. Если кэш истёк, аккаунт сменился или ты просматривал отдельный коммит PR, ревью загрузится обычным способом.
-
-В диффе цветом выделены изменённые фрагменты внутри строк. **Split** сопоставляет похожие строки, чтобы вставки не сдвигали соседние правки. В узком окне он может временно свернуть боковую панель. Для очень больших блоков используется простое построчное сравнение.
-
-- Кнопка в шапке показывает текущий режим. Нажмите **Changes only**, чтобы раскрыть файл целиком, или **Full file**, чтобы оставить только правки. Кнопка доступна после проверки исходного текста, если есть скрытые строки. При первом открытии в **One file** сразу видна первая правка. Ссылка на строку, черновик или сохранённая позиция имеют приоритет.
-- Нажмите ⌘F / Ctrl+F в диффе ревью или истории. Выберите сторону сравнения в списке рядом с запросом. Enter и Shift+Enter переключают совпадения. Если полный текст недоступен, поиск ограничен загруженным фрагментом. **Copy link** в ревью показывает выбранную строку, включая раскрытый контекст.
-- После перехода к определению внутри PR нажмите ⌥← / Alt+←, чтобы вернуться к вызову. ⌥→ / Alt+→ возвращает к определению. Фильтр по пути остаётся на месте, даже если определение в другом каталоге. **Next unread** учитывает фильтр. Когда совпадения закончатся, нажмите **Continue in all files** для обхода всего PR.
-- F6 и Shift+F6 переключают фокус между очередью, деревом и диффом. В дереве используйте стрелки и Enter. Клавиша V меняет отметку у файла под фокусом. После выбора PR можно нажать Tab и Enter, чтобы сразу перейти к диффу.
-- В **Split** для PR слева показана основа сравнения (**Base**), справа — версия PR (**Head**). В History закреплённые заголовки **From** и **To** соответствуют выбранным версиям, даже при обратном сравнении. Если строка слева без изменений есть и справа, **Open current** откроет её в Code с актуальным номером. Удаления остаются слева, вставки — справа. Штриховка обозначает отсутствие строки в этой версии. Целиком добавленные или удалённые файлы занимают всю ширину.
-- Для просмотра отдельного промежутка нажмите **unchanged lines**. Когда между двумя блоками больше нет пропуска, они получают общий заголовок. Нажмите **−** у первой раскрытой строки, чтобы снова скрыть промежуток. При частичном раскрытии используйте **Collapse**.
-- Стрелки рядом с числом изменений или F7 и Shift+F7 переходят между видимыми правками. Добавлять комментарии можно только к строкам исходного патча.
-- В PR команда **Go to Declaration** (Ctrl/⌘+клик или F12) переходит к объявлению прямо в ревью, если строка есть в новой версии диффа. В остальных случаях объявление открывается в редакторе на той же ревизии.
-- Для C# выберите метод в **Members** или под именем открытого файла в дереве. CodeAtlas раскроет контекст метода, до 1000 дополнительных строк за раз. Метка **Moved** и ссылки **To / From** связывают старое и новое положение внутри одного типа в файле.
-- **Hide formatting** скрывает изменения пробелов и переносов, **Hide comments** — правки комментариев в исходнике. Оба фильтра изначально выключены. Блоки с обсуждениями или открытой формой комментария остаются видимыми. Нажмите **Show … lines**, чтобы проверить отдельную скрытую правку.
-
-Сервер в фоне сравнивает синтаксис двух версий выбранного файла через Roslyn. Это не проверка эквивалентности поведения программы. При ошибках синтаксиса, неполном патче или несовпадении версий остаётся текстовый дифф. Если нужной версии нет локально, CodeAtlas может запросить файл у GitHub по SHA.
-
-Проверенные пары версий хранятся в памяти до пяти минут в пределах 32 МиБ на репозиторий. Сводки Roslyn сохраняются в каталоге кэша `review-comparisons` без полных текстов файлов. При периодической очистке остаётся до 64 МиБ и 2048 записей. Флаг `--no-cache` отключает запись и чтение этих сводок на диске.
-
-#### Переносы методов
-
-**Moved** сворачивает полностью перенесённый метод в одну строку. Для **Moved · Modified** в месте назначения видны правки внутри метода с одной строкой контекста. **Show original** раскрывает исходный патч, **Compare changes** возвращает сравнение, а **Fold move** сворачивает чистый перенос. Блоки с комментариями, открытой формой или соседними изменениями в парной строке Split остаются доступны.
-
-Нажмите **From / To**, чтобы перейти между местами переноса. Номера строк в сравнении открывают соответствующую сторону исходного диффа, в том числе в другом файле этого же PR или коммита. Для комментария к строке открытого файла наведите на неё курсор и нажмите **+**. Для строки из другого файла сначала нажмите её номер.
-
-Поиск между файлами использует только патчи C# текущего сравнения. CodeAtlas сопоставляет целые объявления по сигнатуре и сходству тела. Если совпадение неоднозначно, код разделён между блоками патча или объём сравнения превышает лимит, перенос может остаться обычным удалением и добавлением.
-
-### Комментарии и навигация
-
-- В diff нажмите **+** у номера строки или выберите строку и нажмите **Comment**. Проверьте сторону, номер и логин у **Posting as**. Кнопка **Publish to GitHub** или `Ctrl+Enter` сразу публикует сообщение. **Comments off** объясняет ограничения. Перед отправкой сервер сверяет учётку, версию PR и координаты строки.
-- Чужие комментарии и ответы видны под строками. Раскройте **inline comments** в заголовке PR для перехода к обсуждению. Устаревшие и файловые комментарии помечаются отдельно. **Reply** отвечает в треде через [GitHub API](https://docs.github.com/en/rest/pulls/comments#create-a-reply-for-a-review-comment). Показываются построчные обсуждения, общая лента Conversation сюда не входит.
-- **Keep draft** проверяет запись текста в `sessionStorage` вкладки и закрывает форму без публикации. При переходе через **Open in code** нажмите **Keep draft & open code**, чтобы сохранить черновики и сразу перейти в редактор. При возврате к ревью найти текст можно через **Drafts** или значок ✎ у файла. Если запись не удалась, форма остаётся открытой и **Copy text** позволяет скопировать текст.
-- Черновики разделены по репозиторию, PR, аккаунту, SHA, пути, стороне и строке или треду. При смене аккаунта GitHub они доступны только после возврата к тому же логину в рамках той же сессии сервера. После нового пуша откройте **Drafts**, сверьте прежнюю строку и перенесите текст вручную. **Discard draft** и успешная отправка очищают соответствующий черновик. При отсутствии подтверждения GitHub проверьте **Refresh** перед повторной попыткой.
-- Если API GitHub недоступен, для основного репозитория CodeAtlas пробует получить ссылки PR через Git. Режим **Git refs** доступен только для чтения, показывает до 300 PR, берёт авторов и заголовки из коммитов. Статус слияния подтверждается по истории merge-коммитов. Для squash, rebase и отсутствующих объектов возможны **Unverified** и неполный diff. Сравнение по умолчанию использует основную ветку репозитория.
-- На первой странице видимой очереди CodeAtlas проверяет изменения каждые 90 секунд. Если GitHub сообщает об обновлении выбранного PR, комментарии перечитываются без замены открытого diff. При изменении самой версии появляется предложение обновить ревью. **Refresh** повторно загружает PR и обсуждения вручную. Список и diff могут отличаться от индексируемой ветки. **Open in code** открывает выбранную строку в версии ревью. Текстовые файлы вне индекса C# (например, `.asmdef`, JSON, Markdown, Unity YAML) читаются из Git по SHA снимка с поддержкой Blame. Действуют фильтры путей и `--max-kib`. Удалённые файлы, бинарные данные и указатели Git LFS в этом режиме недоступны. Нажмите **Browse** рядом с SHA, чтобы открыть дерево и поиск по всему снимку. Кнопка **← Review** возвращает к файлу в diff.
-- При просмотре изменений C# в PR или коммите основного репозитория сервер в фоне готовит индекс выбранной версии. Когда появится **Symbols ready**, нажмите на символ в добавленной или контекстной строке. В меню доступны **Go to Declaration**, **Find Usages**, реализации и исходящие вызовы. `Ctrl+клик` или `F12` открывает объявление, `Alt+клик` или `Shift+F12` показывает использования в проекте. В Split переходы работают в колонке Current. Если версия строки не совпадает с индексом, переходы отключены. Построчные комментарии доступны в PR. В истории коммитов можно изучить изменения без отправки комментариев.
-- `--offline` отключает удалённые запросы ревью. При обычном просмотре кода GitHub API не нужен. История коммитов читается локально. Список изменений коммита ограничен 500 файлами, патч одного файла — 128 КиБ.
-
-### Фоновый мониторинг PR
-
-```bash
+```sh
 ./atlas "$HOME/Work/MyGame" --ref origin/develop --unity --watch 60 --watch-prs 180
 ```
 
-`--watch` проверяет локальную ссылку ветки, а `--watch-prs` независимо от браузера запрашивает открытые PR основного GitHub origin с указанным интервалом в секундах. Минимум 30 секунд. Из 100 недавно обновлённых PR выбираются два кандидата для фонового анализа. Сначала идут запросы на ваше ревью, затем ваши PR. Внутри группы учитываются недавние просмотры и дата обновления. Если аккаунт неизвестен, учитываются просмотры и дата. Режим Git refs ориентируется на номера и наличие merge-ссылок, поэтому PR с конфликтами могут не попасть в автоматическую обработку. Состояние монитора и последняя проверка видны в **Backend statistics**. Это периодический опрос, задержка зависит от интервала и времени анализа.
+Use `--offline` to disable remote review requests. Local commits remain available. If the API is unavailable, **Git refs** can list up to 300 PRs from the primary repository in read-only mode. Titles and authors come from commits. Merge history can leave squash merges, rebases and incomplete clones **Unverified**. For merged reviews this mode shows the merge result, while the API shows the PR head.
 
-Сборки индекса выполняются по очереди. Пока пользователь активно читает дополнительный снимок, автоматическая подготовка других PR откладывается. На диске кэш ревью отделён от кэша основной ветки. Если нужный SHA уже есть в клоне, CodeAtlas читает его локально. Иначе при открытии PR или при включённом мониторинге он получает `refs/pull/N/head` через обычный Git в отдельный bare-репозиторий в `review-objects` внутри кэша. При входе в GitHub CodeAtlas запрашивает недостающие объекты по HTTPS от имени аккаунта, с которым открыл PR. Выбрать рабочий аккаунт можно в Project settings → Git & GitHub. Нужны права на чтение кода репозитория (Contents: Read). Выбор не меняет настройки Git и активный аккаунт gh в терминале. Если загрузка прервалась, сохраните диагностический ZIP. В summary.txt и background.pr.objects будут этап операции, способ входа и категория ошибки без вывода Git и учётных данных. Ветка, файлы и ссылки рабочего клона сохраняются. Каталог `--cache-dir` для загрузки объектов должен быть вне рабочего клона. В режиме `--no-cache` доступны только имеющиеся локально объекты.
+## Commits and file history
 
-Для слитого PR в режиме Git refs открывается результат слияния. Для GitHub API используется head PR. Семантический индекс доступен только для основного репозитория. Очереди из `--review-repo` поддерживают просмотр изменений и комментарии. При переключении снимков ссылка на выгруженную версию предлагает повторно открыть её из ревью.
+**All commits** connects each commit to its parents. A ring marks a merge and a square marks a shallow boundary. Drag the right edge of the list to make more room for the graph. Select a commit to compare it with its first parent. **Changed assemblies** opens the Unity graph at the selected revision for commits and locally available reviews.
+
+Choose **History** next to Blame in Code or in a review file header. History reads Git directly and can fetch missing PR objects. It does not need a full project reindex.
+
+- Select a version to see its change. A newly created file compares against an empty file. A missing parent in a shallow clone can prevent a reliable comparison.
+- Choose **To**, then Shift+click another version to set **From**, or use the two dropdowns. **Show selected** brings the selected versions back into view after filtering.
+- From a PR or **Open in code**, narrow the list to **In this PR**, follow history through the selected SHA or browse the main branch.
+- **Load earlier versions** reads up to 50 more entries. Author, SHA and message filters apply to loaded entries. If a Code history request times out, use **Retry earlier versions** within 90 seconds to reuse the saved progress.
+
+In **Blame**, older lines are darker and newer lines brighter. Click the author to open the associated merged PR when available, with a commit fallback. Right-click to choose **Open pull request** or **Open commit** explicitly.
+
+## Reviewing changes
+
+Filter **Pull requests** by repository, state or author. Pick a suggested login or press Enter after entering the full login. **Closed** excludes merged PRs. Combine **Review requested from me** with the other filters. The compact queue can expand again after you pick a PR. **Reading changes** shows the current stage and elapsed time.
+
+- Use **Commits** next to the PR number to review one commit against its first parent. Switch back to the whole PR for the cumulative diff.
+- **All files** follows the active file as you scroll. **One file** keeps only the selected file open. **Files** switches between the default **Tree** and a flat list. With more than four files you can filter by path.
+- **Mark viewed** is local to the account and PR revision. The tab remembers scroll positions and collapsed sections for up to 96 recent file views. Return from Code using **Review** to reuse the current review when available.
+- On the primary repository, opening a C# diff marked **On demand** checks for a cached index and queues the selected revision if needed. You can read the diff while symbols load. Search and navigation use the selected revision. A link to an evicted revision may ask you to reopen the review.
+
+### Reading a diff
+
+**Split** shows the PR base on the left and head on the right. **Wrap** controls long lines. **Changes only** expands to **Full file** and back. Expand **unchanged lines** to fill a gap and join adjacent hunks. Collapse a hunk with its `@@` header. Use Ctrl+F and pick which side to search.
+
+Ctrl+click or F12 jumps to a declaration inside the review when possible. Use Alt+Left to return. **Members** expands the relevant C# method, up to 1,000 additional lines at a time. **Hide formatting** and **Hide comments** filter whitespace and source comments. Roslyn compares syntax and cannot establish behavioral equivalence.
+
+**Moved** folds an unchanged method. **Moved · Modified** shows edits at the destination. Use **From** and **To** to jump between locations. Cross-file detection only sees complete declarations in the C# patches of this comparison. Ambiguous or incomplete matches may remain ordinary additions and removals.
+
+### Comments and drafts
+
+Click **+** next to a line or select it and choose **Comment**. Check the side, line and **Posting as** account. **Publish to GitHub** or Ctrl+Enter posts immediately. The server checks the account, revision and coordinates. **Comments off** explains any restrictions. Expand **inline comments** to jump to existing threads.
+
+**Keep draft** saves text in the current tab's `sessionStorage`. Drafts are scoped to repository, PR, account, SHA, path and side plus line or thread. Changing accounts or revisions can hide a draft. Avoid closing the tab with unsent work. In Starfall, **Save demo comment** stays in the tab and **Clear demo comments** removes those comments.
+
+## Background monitoring
+
+The visible queue checks its first page every 90 seconds. Independently, `--watch-prs 180` polls open PRs on the primary GitHub origin every three minutes, even with the browser closed while the backend runs. The minimum interval is 30 seconds. **Backend statistics** shows the latest check.
+
+The monitor considers two candidates among the 100 recently updated PRs. Requested reviews and your own PRs have priority, followed by recent views and updates. Git refs mode may miss conflicting reviews. Index builds run in sequence and active reading can defer background work. The poll interval and build time both affect freshness.

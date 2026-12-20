@@ -53,4 +53,4 @@ dotnet run -c Release --no-launch-profile -- --repo "/path/to/game" --ref HEAD -
 
 For troubleshooting choose **Save diagnostics ZIP…** in Project or Desktop settings before exiting. The archive is saved locally. Review `summary.txt` before sharing any excerpt.
 
-Detailed guides in Russian cover [desktop settings](docs/desktop.md), [Git and code review](docs/git.md), [Unity and caching](docs/indexing.md), [developer tooling](docs/development.md), [distribution](desktop/DISTRIBUTION.md) and [a future team service](STUDIO.md).
+Explore [desktop settings](docs/desktop.md), [Git and code review](docs/git.md), [Unity and caching](docs/indexing.md), [developer tooling](docs/development.md), [distribution](desktop/DISTRIBUTION.md) and [the team service proposal](STUDIO.md). Each guide links to a Russian edition.

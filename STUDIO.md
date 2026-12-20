@@ -1,44 +1,44 @@
-# CodeAtlas для студии
+# CodeAtlas as a shared studio service
 
-Это план перехода от локального прототипа к общему веб-сервису. Сейчас сервер привязан к loopback, локальный процесс обслуживает одну учётную запись для origin. Идентификатор процесса в X-CodeAtlas-Session нужен для проверки запросов локальной страницы. Он не подтверждает личность сотрудника. Публиковать текущий процесс через прокси нельзя.
+[Russian version](STUDIO.ru.md)
 
-## Что увидит разработчик
+This is a design proposal. Today's backend runs on loopback for one local user. Desktop account selection is process state and cannot isolate multiple users. Keep the current backend local.
 
-1. На рабочем компьютере сотрудник открывает внутреннюю ссылку и входит через GitHub. После входа возвращается к выбранным репозиторию, PR, версии и строке.
-2. В списке видны только разрешённые репозитории. По умолчанию открывается последняя готовая версия develop. При обновлении можно дочитать старую версию и перейти на новую вручную.
-3. В PR сразу открывается diff. Если индекс этого SHA ещё строится, виден прогресс. Просмотр текста и обсуждения работают независимо от готовности символов.
-4. На форме комментария указан автор. Публикация происходит по его нажатию. Смена версии требует проверки привязки строки к новому diff.
+## Developer workflow
 
-## Разделение прав
+1. Open an internal link and sign in with GitHub. Return to the requested repository, PR, revision and line after authorization.
+2. Show only accessible repositories. Open the last ready develop snapshot by default and allow readers to finish a diff while its replacement builds.
+3. Load Git text and discussions immediately. Show progress when the selected SHA still needs a semantic index.
+4. Show the posting account on each draft. Require an explicit action to publish and recheck the line if the head changes.
 
-| Контекст | Доступ | Срок жизни |
+## Access boundaries
+
+| Component | Responsibility | Lifetime |
 | --- | --- | --- |
-| Браузер | Сессионная cookie, текущий интерфейс и черновики вкладки | До выхода или истечения сессии |
-| Веб-приложение | Проверка входа и прав на конкретный репозиторий, запросы ревью от лица сотрудника | На запрос |
-| Фоновый процесс | Получение разрешённых Git-объектов и метаданных PR с правами чтения | На задание |
-| Хранилище индексов | Внутренний доступ по идентификатору установки, репозитория, профиля и SHA | До вытеснения или отзыва доступа |
+| Browser | Session cookie, view state and tab drafts | Until sign-out or expiration |
+| Web app | Check membership and repository access, act for the signed-in reviewer | Per request |
+| Worker | Read authorized Git objects and PR metadata | Per job |
+| Index storage | Partition by installation, repository, analysis profile and SHA | Until eviction or revocation |
 
-Использовать GitHub App. Для фоновых заданий запрашивать [installation access token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation) с ограничением на нужный репозиторий и чтение Contents и Pull requests. Для входа сотрудника использовать [пользовательский поток GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) со state и PKCE S256. Обмен кода на токен выполняется сервером. Доступ от имени пользователя ограничен правами приложения и самого пользователя.
+Use a GitHub App. Workers should use read-only installation access for permitted repositories. Comments require user authorization with pull request write access. Check the actor, repository, head and target before sending. Keep user identity keyed by stable GitHub user ID.
 
-- Личность хранить по постоянному GitHub user ID. При каждом запросе проверять допуск сотрудника и доступ к репозиторию до обращения к индексу или кэшу. Это относится и к поиску, статистике, истории, Blame, ссылкам на SHA и событиям прогресса. При невозможности подтвердить доступ закрывать его.
-- Ограничить доступные ревизии ссылками разрешённого репозитория и PR. После удаления ветки или отзыва установки пересмотреть доступ к прежним ссылкам и заданиям. Прямой ввод известного SHA не должен открывать чужой код.
-- Для публикации нужен пользовательский токен с доступом к записи в Pull requests. Перед записью проверять пользователя, репозиторий, актуальный head и адресата. Исключить автоматический повтор POST при потере ответа. При ошибке предложить перечитать обсуждение.
-- Использовать HTTPS и защищённые серверные сессии с HttpOnly, Secure, SameSite и защитой от CSRF. Секреты хранить на сервере с ограниченным доступом. Не помещать их в URL, журналы, локальное хранилище браузера и снимки. При выходе инвалидировать сессию и очищать локальные данные пользователя.
-- В сетевом режиме исключить локальные механизмы выбора учётной записи, запуск gh от лица пользователя и доступ к системной связке ключей. Состояние LocalReviewAccounts относится только к локальному режиму. Для веба выбирать пользователя из аутентифицированного запроса. Настройки инструментов и пути сервера доступны лишь администратору.
+Check permissions before every cache lookup, including search, blame and diagnostics. Limit revisions to permitted refs and PRs. Reevaluate old links and queued jobs on branch deletion or installation removal. Knowing a SHA should never grant access.
 
-## Обновление общего индекса
+Use HTTPS, server-managed sessions, Secure, HttpOnly and SameSite cookies and CSRF protection. Keep credentials on the server and out of URLs and logs. Exclude local account selection, shell-based user login and keychain access from the network deployment. Keep `LocalReviewAccounts` confined to local mode.
 
-Сначала достаточно одного ASP.NET Core приложения с фоновыми заданиями, постоянной очередью и отдельным каталогом зеркал Git. В браузере остаётся интерфейс. Промежуточные данные Roslyn, графы сборок, поисковые индексы и Git-объекты хранятся на бэкенде.
+## Shared index lifecycle
 
-1. Принимать подписанные события push для основной ветки и pull_request для открытия, повторного открытия, обновления и закрытия PR. Проверять подпись по исходному телу запроса и исключать повторную обработку одного delivery ID. Периодически сверять ветки и открытые PR для восстановления после пропущенных событий.
-2. Обновлять выделенное зеркало Git. Проверять фактический SHA после fetch. Не запускать код репозитория, скрипты сборки и сторонние анализаторы. Для Unity использовать утверждённый профиль DLL и defines.
-3. Объединять задания по ключу установки, репозитория, SHA и профиля анализа. Для записи дельты учитывать также идентификатор базового снимка. Повторные запросы одного SHA подписываются на готовое или уже запущенное задание. В очереди сохранять последнее состояние каждой ветки и PR. Ограничивать параллельность с учётом памяти.
-4. При смене develop переиспользовать неизменённые сборки. Для PR и истории хранить дельту непосредственно к базе. Во время пересборки сохранять читаемую пару из старой базы и дельты. Удалять старую базу после завершения зависимых запросов.
-5. Атомарно обновлять указатель готовой версии, только если результат ещё актуален. Иначе он может обслужить ссылку на конкретный SHA, но не заменяет новую версию ветки. Поиск, текст и граф в рамках просмотра должны ссылаться на один SHA.
+Start with one ASP.NET Core application, a durable job queue and separate Git mirrors. Keep partial results private until ready.
 
-## Порядок внедрения и проверки
+1. Validate signed push and PR events using the original request body. Deduplicate deliveries and reconcile periodically to catch missed events.
+2. Fetch into a dedicated mirror and verify the resulting SHA. Avoid executing repository code, build scripts or third-party analyzers. Use approved reference packs for Unity.
+3. Coalesce requests by installation, repository, SHA and profile. Include the base snapshot ID in the key for a delta.
+4. Reuse unchanged assemblies on develop. Store each review delta directly against its base. Keep the previous readable base and delta together during replacement.
+5. Publish the ready pointer atomically only while its target still matches. A late result may serve an authorized pinned SHA without replacing a newer branch revision.
 
-1. **Внутренний пилот на чтение.** Один репозиторий, два пользователя с разными правами, отдельная конфигурация сетевого запуска. Проверить запрет прямой ссылки без доступа, отзыв прав во время активной сессии, потерю связи с GitHub и отсутствие чужих результатов в поиске.
-2. **Обновления.** Проверить дубликат события, события в обратном порядке, пропущенный push, force-push в PR и перезапуск во время работы. Открытие одного PR из десяти вкладок должно инициировать максимум одну сборку для одинакового ключа.
-3. **Персональные комментарии.** Разрешить запись только после проверки двух независимых аккаунтов. Проверить автора в GitHub, устаревшую форму после нового push, отозванное разрешение и отсутствие повторной отправки после таймаута.
-4. **Масштабирование.** Измерять возраст очереди, задержку до готовности develop и PR, долю повторного использования сборок, объём кэша, память и задержки запросов. В журнале аудита фиксировать пользователя, репозиторий, SHA, действие и результат без текста кода, комментариев и токенов. Выносить индексатор в отдельные процессы по результатам замеров.
+## Pilot and acceptance tests
+
+1. **Read-only pilot** with one repository and two users with different access. Test direct links, cached search and revocation.
+2. **Updates** with duplicate, missing or reordered events, a PR force-push and restart during indexing. Ten readers of the same PR should share one build.
+3. **Comments** with two independent accounts. Verify attribution, stale drafts after a push and revoked access before enabling writes more widely.
+4. **Scale** by measuring queue age, time to ready for develop and PRs, assembly reuse, storage, memory and request latency. Keep source and personal data out of telemetry.

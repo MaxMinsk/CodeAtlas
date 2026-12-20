@@ -1,88 +1,72 @@
-# Запуск и разработка
+# Running and developing CodeAtlas
 
-[На главную](../README.md) · [Сборка Desktop](../desktop/DISTRIBUTION.md) · [Параметры Git](git.md) · [Индексация Unity](indexing.md)
+[Russian version](development.ru.md)
 
-## Запуск из исходников на macOS
+[Overview](../README.md) · [Desktop builds](../desktop/DISTRIBUTION.md) · [Git options](git.md) · [Unity indexing](indexing.md)
 
-Понадобятся Git, доступ к приватному репозиторию и [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) версии 10.0.401 или более нового исправления серии 10.0.4xx. Выберите Arm64 для Apple Silicon. Node.js, Docker и база данных для запуска не нужны.
+## Start from source
 
-```bash
-git clone https://github.com/MaxMinsk/CodeAtlas.git
-cd CodeAtlas
+Install Git and the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) compatible with [global.json](../global.json). Keep CodeAtlas and the project you want to browse in separate directories. Run from the CodeAtlas root.
+
+```sh
 dotnet --version
-REPO="$HOME/Work/MyGame"
-git -C "$REPO" fetch origin
-./atlas "$REPO" --ref origin/develop --unity --watch 60
+dotnet run -c Release --no-launch-profile
 ```
 
-Замените `$HOME/Work/MyGame` путём к уже клонированному рабочему репозиторию. Держите два клона в отдельных каталогах. Откройте [http://127.0.0.1:5187/](http://127.0.0.1:5187/) сразу после появления адреса в терминале. Для остановки нажмите Ctrl+C. Если порт занят, добавьте `--port 5190`.
+Open [the local app](http://127.0.0.1:5187/). Stop it with Ctrl+C. To read a Unity project on macOS, use the launcher with the path of an existing clone.
 
-Для запуска без рабочего клона выполните `./atlas` из папки CodeAtlas. Откроется демопроект Starfall по тому же адресу. Для обычного C#-проекта уберите `--unity`. Если клон CodeAtlas уже есть, перед запуском выполните `git pull --ff-only` в его папке. Если в рабочем репозитории нет `origin/develop`, укажите `--ref origin/main` или `--ref HEAD`.
+```sh
+REPO="$HOME/Work/MyGame"
+git -C "$REPO" fetch origin
+./atlas "$REPO" --ref origin/develop --unity-auto --watch 60
+```
 
-Если вы уже находитесь в корне рабочего клона, можно запустить `/путь/к/CodeAtlas/atlas . --ref HEAD`. На Windows из каталога CodeAtlas используйте `dotnet run -c Release -- --repo "C:\Work\MyGame" --ref origin/develop`.
+On Windows use PowerShell.
 
-## Встроенный пример
+```powershell
+dotnet run -c Release --no-launch-profile -- --repo "C:\Work\MyGame" --ref origin/develop --unity-auto --watch 60
+```
 
-Запустите `./atlas` без параметров или `dotnet run` в каталоге CodeAtlas. В комплекте 13 файлов C# и четыре демонстрационных коммита с вымышленными авторами.
+Use `--ref HEAD` for the current commit and omit `--unity-auto` for plain C#. The watch interval checks the local ref. [How fetching works](git.md#which-revision-am-i-reading)
 
-При первом запуске приложение копирует исходники из `Sample` в `.atlas/Starfall` и создаёт там отдельный Git-репозиторий. Дальше индекс строится по коммитам его локальной ветки `develop`. Изменения шаблона или незакоммиченные правки в индексе не появятся.
+## Explore Starfall
 
-### Что попробовать в Starfall
+Without a project path, the first run copies [Sample](../Sample) into `.atlas/Starfall` and creates an independent Git demo with fictional commits.
 
-1. На стартовом экране открыт `DamageService.cs`. Нажмите на строку с `Fireball.cs` в Find Usages, затем Ctrl+B. Откроется объявление перегрузки с целочисленным уроном.
-2. Сравните счётчики над двумя методами `ApplyDamage`. У варианта с числом четыре использования, у варианта с оружием одно. Щелчок по счётчику открывает список.
-3. Щёлкните по имени метода и выберите Call Hierarchy. Слева видны места, откуда его вызывают, справа — что вызывает он сам. Узлы открывают соответствующие строки.
-4. Включите Blame, если аннотации скрыты. Щелчок по полю автора слева от номера строки открывает историю с выделенным коммитом.
-5. Откройте `IDamageService.cs` и нажмите на счётчик реализаций. Для поиска по всему решению используйте Ctrl+K.
+1. Start in `DamageService.cs`. Open a usage in `Fireball.cs` and press Ctrl+B to return to its declaration.
+2. Compare the usage counts above the two `ApplyDamage` overloads. The numeric overload has four usages and the weapon overload has one.
+3. Choose **Call Hierarchy** to explore callers and callees. In `IDamageService.cs` open the implementation count.
+4. Enable **Blame** and click the author next to a line. Try a demo review without publishing anything to GitHub.
 
-[Все сочетания клавиш](git.md#сочетания-клавиш)
+[Keyboard shortcuts](git.md#keyboard-shortcuts)
 
-## Как устроен прототип
+## Architecture
 
-ASP.NET Core отдаёт файлы и результаты запросов. Roslyn из установленного SDK связывает символы и формирует граф в памяти сервера. Поиск по тексту использует индекс трёхсимвольных фрагментов. Клиент на JavaScript отображает строки и готовую семантическую разметку. Шрифт JetBrains Mono и значки Lucide лежат в `wwwroot` вместе с лицензиями.
+ASP.NET Core serves the UI, source and queries. The backend builds a Roslyn symbol graph per revision and keeps the previous ready snapshot available while updating. The browser can display Git text before the graph is ready. The project references the compiler under `Roslyn/bincore` in the selected SDK. SDK upgrades may change binding and require cache compatibility checks.
 
-Снимки привязаны к SHA. В демо локальная ветка проверяется каждые 15 секунд. Если построение нового индекса завершится исключением, сервер продолжит отдавать предыдущий. Диагностика отдельных исходников допускает публикацию частичного индекса. Запросы к устаревшему SHA получают HTTP 409. Git Blame рассчитывается по запросу для конкретного файла и кешируется с ограничением по количеству строк.
+## Verification
 
-## Проверки
+Start with [local checks](../CONTRIBUTING.md#local-checks) using Node.js 24. [CI](../.github/workflows/checks.yml) runs on pull requests and pushes to main. Build the backend first with `dotnet build -c Release`. Run individual scripts with `node tests/<name>.mjs`.
 
-`CodeAtlas.csproj` использует Roslyn из `Roslyn/bincore` выбранного SDK. Обновление SDK может изменить привязку символов и формат результатов. Поэтому `global.json` ограничивает выбор серией 10.0.4xx, а при смене компилятора ключ кэша меняется. После перехода на следующую серию проверьте снимки, дельты и [сравнение с Bee](../PERFORMANCE.md).
+| Area | Tests |
+| --- | --- |
+| Cache persistence, concurrent cleanup and restart | `cache`, `cache-robustness`, `soak` |
+| Unity ownership, GUIDs, cycles, packs and full-index parity | `unity`, `incremental` |
+| Branch changes, Git history and queued revisions | `branches`, `commits`, `revision-pool` |
+| Review filters, account selection, PR monitoring and delta recovery | `reviews`, `deltas` |
+| Diff alignment, syntax comparison and moved methods | `diff-pairing`, `semantic-comparer` |
+| Browser scrolling, drafts and returning to reviews with Playwright | `review-stream`, `review-context`, `review-switch` |
 
-В [CodeAtlas checks](../.github/workflows/checks.yml) на PR и push в main сначала выполняются проверки интерфейса, затем сборка backend и тесты на локальных репозиториях с имитацией GitHub. Завершающий этап проверяет Tauri с подготовленным backend. Workflow не публикует релизы.
+- Build the sample with `dotnet build Sample/Starfall.slnx`. Run `node verify.mjs` against the original running demo.
+- For disk compatibility, run `node tests/deltas.mjs <new-CodeAtlas.dll> <previous-CodeAtlas.dll>`. Test history resumption with `node tests/desktop.mjs path/to/published/CodeAtlas.dll --history-resume`. The latter deliberately waits for a timeout.
+- For a large synthetic review run `node tests/review-performance.mjs bin/Release/net10.0/CodeAtlas.dll --preview`. See [measurements](../PERFORMANCE.md) for worker and cache comparisons. Set `CODEATLAS_REVIEW_CAPACITY` to 1 or 2 to limit ready reviews in memory.
+- Regenerate fonts and icons with `node assets.mjs` after `npm ci`. Use `npm run assets:markdown` for Markdown libraries and `npm run assets:icons` after changing [the logo](../wwwroot/atlas.svg).
 
-Для проверки UI локально выполните `npm ci`, `npm run lint` и `npm run test:quick` с Node.js 24. ESLint проверяет собственные скрипты. Список модулей с проверкой типов через TypeScript находится в `jsconfig.json`. Для запуска тестов Desktop нужны [зависимости сборки](../desktop/DISTRIBUTION.md).
+### Test a generated clone
 
-- `node tests/cache-robustness.mjs` проверяет параллельную запись и очистку кэша. `node tests/reviews.mjs` проверяет доступность локальной истории при медленном GitHub и диагностику 502 вместе с `node tests/diagnostics.mjs`.
-
-- `dotnet run --project tests/Unit -c Release` проверяет подсказки типов, сравнение C#, сохранение индекса и восстановление дельты со сменой ID символов. Нужны Git и .NET SDK. Тесты создают отдельный временный репозиторий.
-- `node tests/index-performance.mjs --repo /path/to/repo --ref HEAD --unity` сравнивает холодную индексацию с одним и четырьмя потоками. Можно задать `INDEX_WORKERS=1,2,4,8` и `INDEX_ROUNDS=3` в окружении. Скрипт останавливается при расхождении результатов. Для сравнения используйте один и тот же SHA, одну машину и одинаковые входные данные Unity.
-- `node tests/review-performance.mjs bin/Release/net10.0/CodeAtlas.dll --preview` измеряет время до чтения файла через локальный API и переключения ревизий на синтетическом проекте из 42 000 файлов.
-- Для проверки совместимости кэша выполните `node tests/deltas.mjs <новый-CodeAtlas.dll> <предыдущий-CodeAtlas.dll>`. Предыдущая сборка записывает индекс и дельту. Новая должна прочитать их из кэша и получить те же связи, что и при полном анализе. Для сравнения нужны одинаковые версии SDK, среды выполнения и схемы кэша.
-- `dotnet build Sample/Starfall.slnx` собирает тестовое решение.
-- `dotnet build -c Release` и затем `node tests/cache.mjs` проверяют кэш, восстановление, прогресс и диагностику на временном клоне.
-- `node tests/diff-pairing.mjs` проверяет выравнивание строк и подсветку. `node tests/semantic-comparer.mjs` проверяет разбор C# и переносы методов. Браузерные тесты `node tests/smart-diff.mjs` и `node tests/diff-folding.mjs` проверяют контекст, кэш, фильтры и комментарии. Настройка Playwright описана в `tests/review-switch.mjs`.
-- `node tests/review-stream.mjs` проверяет прокрутку PR из 120 файлов, компактную очередь, синхронизацию с деревом и списком, фильтры, черновики и переключение режимов.
-- `node tests/unity.mjs` проверяет сборки, GUID, циклы, кэш и переносимый пакет без установленной Unity. `node tests/incremental.mjs` сравнивает обновления по сборкам с полным анализом. `node tests/preview.mjs` проверяет доступ к файлам во время индексации.
-- Для замера на множестве коротких файлов выполните `./atlas "$(node tests/unity-scale.mjs 42123)" --unity --benchmark`. Генератор создаёт временный Git-репозиторий без распаковки файлов.
-- `node tests/branches.mjs` проверяет выбор ветки и случай, когда ссылка сдвинулась. `node tests/revision-pool.mjs` проверяет параллельное чтение, вытеснение и смену базы. `node --test tests/drafts.mjs tests/review-navigation.mjs` проверяет изоляцию черновиков и навигации между версиями.
-- `node tests/commits.mjs` проверяет историю и diff. `node tests/reviews.mjs` проверяет очереди, фильтры, мониторинг PR, настройки учётных записей, отправку комментария и ответа через имитацию GitHub CLI без реальных публикаций. `node tests/reviews.mjs --follow` дополнительно имитирует новый коммит в PR во время другого ревью и проверяет два-три цикла мониторинга. `node tests/revisions.mjs` проверяет изоляцию исторического индекса и рабочего клона.
-- `node tests/deltas.mjs` сравнивает ревью с полным индексом, проверяет перезапуск, повреждение дельты и смену базовой ветки. Команда `node tests/soak.mjs 42123 1 0 --shared` меняет реализацию в общей зависимости на синтетическом проекте.
-- `node tests/soak.mjs` проверяет параллельное чтение двух версий, обновления ветки и восстановление кэша после перезапуска. Для длительного прогона задайте число коротких C#-файлов, количество обновлений и паузу между ними в секундах, например `node tests/soak.mjs 42123 5 120`. Тест работает с отдельным временным Git-репозиторием и удаляет его после завершения.
-- `node verify.mjs` проверяет API запущенного сервера на исходной версии демо. Для этой проверки нужен Node.js 20+.
-- `npm ci` и `node assets.mjs` нужны только для повторной подготовки шрифта и значков.
-- Для пересборки библиотек просмотра Markdown выполните `npm ci` и `npm run assets:markdown`. Готовые библиотеки уже включены в репозиторий.
-- Исходник знака CodeAtlas хранится в `wwwroot/atlas.svg`. После изменения выполните `npm run assets:icons`, чтобы пересобрать PNG, ICO и ICNS в `desktop/icons`.
-
-Для теста без рабочих исходников выполните следующие команды. Тест создаёт временный репозиторий с веткой develop, другой активной веткой и изменённым файлом в рабочем дереве. Уменьшите число 3000 для быстрого прогона.
-
-```bash
+```sh
 FIXTURE=$(node tests/fixture.mjs 3000)
 ./atlas "$FIXTURE" --exclude Excluded.cs --port 5191
 ```
 
-После индексации запустите во втором терминале в CodeAtlas `node tests/repository.mjs 5191`. Временный клон можно удалить после теста.
-
-Для проверки возобновления истории запустите `node tests/desktop.mjs path/to/published/CodeAtlas.dll --history-resume` после локальной публикации бэкенда, указав путь к опубликованной DLL. Тест ждёт реальный таймаут в 60 секунд. Браузерный тест `node tests/review-context.mjs` проверяет фильтр автора, поиск по SHA, черновик и возврат в ревью. Он использует тот же Playwright, что и `tests/review-switch.mjs`.
-
-Переменная окружения `CODEATLAS_REVIEW_CAPACITY` позволяет понизить верхнюю границу количества готовых индексов ревью в памяти до 1 или 2. По умолчанию сервер сам выбирает лимит с учётом размера проекта и памяти.
-
-[Замеры и проверка графа ревизий](../PERFORMANCE.md) включают сравнение с полным индексом. Для проверки очереди используйте `node tests/review-queue.mjs bin/Release/net10.0/CodeAtlas.dll`. После сборки Tauri запустите `node tests/launcher-acl.mjs`, чтобы проверить права команд стартового окна.
+Once indexed, run `node tests/repository.mjs 5191` in a second terminal from the CodeAtlas directory. The fixture has a develop branch and a different active branch so the test can detect accidental checkout dependencies.

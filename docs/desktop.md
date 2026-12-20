@@ -1,60 +1,54 @@
 # CodeAtlas Desktop
 
-[На главную](../README.md) · [Установка и проверка пакета](../desktop/DISTRIBUTION.md) · [Работа с Git и PR](git.md) · [Индексация](indexing.md)
+[Russian version](desktop.ru.md)
 
-## Открытие проекта
+[Home](../README.md) · [Installation](../desktop/DISTRIBUTION.md) · [Branches and reviews](git.md) · [Unity and caching](indexing.md)
 
-1. В **Projects** нажмите **Open folder** и выберите корень локального Git-репозитория. Для **Clone from GitHub** укажите HTTPS-ссылку или `owner/repository` и папку назначения. Для приватного проекта заранее настройте доступ по HTTPS в Git.
-2. Проверьте **Branch or ref**. CodeAtlas предпочитает `origin/develop`, анализирует коммиты и игнорирует незакоммиченные правки.
-3. Для Unity проверьте **Unity project** и **Unity references folder**. Граф собирается из `.asmdef`. Для точного разрешения внешних типов можно указать папку проекта с уже созданными Unity файлами `Library/Bee` или пакет с `unity-references.json`. Без них некоторые связи могут отсутствовать.
-4. Нажмите **Open project**. Пока идёт индексация, можно читать файлы. При закрытии окна проекта его локальный сервер останавливается. Удаление проекта из списка недавних сохраняет папку на диске.
+## Open a project
 
-По умолчанию CodeAtlas отслеживает изменения локальной ссылки Git. В **Git and indexing options** можно отдельно включить обновление `origin` через **Fetch origin**, периодическую проверку PR через **Poll GitHub PRs** и доступ к GitHub API через сохранённую в Git учётную запись. Fetch обновляет удалённые ссылки без переключения текущей ветки. Для работы без сетевых запросов к GitHub включите **Offline mode**.
+1. Install Git. In **Projects**, choose **Open folder** and select the root of an existing clone. To start from GitHub, choose **Clone from GitHub**, supply an HTTPS URL or `owner/repository` and select a destination. Set up Git HTTPS access first for private repositories.
+2. Check **Branch or ref**. CodeAtlas reads the committed snapshot. For instance, `origin/develop` refers to the latest version of that branch fetched into this clone. Changes in your working tree remain invisible until committed.
+3. Enable **Unity project** for a Unity repository. Leave **Unity references folder** empty for detection, or point it at a matching local Unity project with `Library/Bee` or an exported references folder containing `unity-references.json`. [How references work](indexing.md#external-dependencies)
+4. Choose **Open project**. You can read text while indexing continues. Select the status at the top to see progress. Closing the project window stops its backend. Removing a recent project keeps the clone on disk.
 
-### Быстрое переключение проектов
+**Git and indexing options** controls when to fetch from `origin`, poll GitHub PRs and use the disk cache. A local branch check alone cannot see new commits on a remote server. Enable **Fetch origin** to update remote-tracking refs or fetch from your usual Git client.
 
-В Desktop нажмите на имя проекта слева вверху или **⌘O** на Mac / **Ctrl+O** на Windows. Введите часть имени или ветки, выберите проект стрелками и нажмите Enter. Пункт **Open folder** добавляет локальный клон, **Clone from GitHub** принимает адрес HTTPS или `owner/repository`. Через **Manage projects** можно вернуться к списку проектов и изменить настройки.
+## Switch projects
 
-Пометка **Open** означает, что проект уже открыт. При выборе CodeAtlas активирует его окно. Окна других репозиториев и черновики ревью остаются открытыми. Каждый проект запускает свой процесс индексации. Если для больших репозиториев мало памяти, закрывайте ненужные окна. Для запуска через `./atlas` каждый сервер по-прежнему обслуживает один клон.
+Click the project name or press Ctrl+O on Windows or ⌘O on Mac. Search by name or branch, use the arrow keys and press Enter. **Open** means an existing window will receive focus. Switching retains other windows and their review drafts. Each open project has a separate backend, so closing unused windows frees memory.
 
-### Документация Markdown
+If the backend stops unexpectedly, copy unsent comments before closing the affected window. Save a diagnostic archive from the launcher and reopen the project. Use **Retry** for a startup failure or **Back to Projects** to leave the failed project.
 
-Если в выбранных путях нет C#, CodeAtlas автоматически индексирует текст `.md`, `.markdown`, `.asmdef` и `.asmref` без запуска Roslyn. Сначала открывается корневой README, если он есть. **Ctrl+Shift+F / ⌘⇧F** ищет текст во всех проиндексированных документах и открывает исходник на найденной строке. В смешанных проектах глобальный поиск по тексту охватывает C#, а документы можно найти по имени. Для поиска внутри открытого файла нажмите **Ctrl+F / ⌘F**.
+## Markdown and documentation repositories
 
-Если при запуске произошла ошибка, **Retry** повторяет попытку. В настольном приложении **Back to Projects** возвращает к списку проектов и закрывает это окно.
+When the selected paths contain no C#, CodeAtlas indexes Markdown and assembly definition or reference files as text and skips Roslyn. A root README takes priority when present. Ctrl/⌘+Shift+F searches indexed text.
 
-Откройте файл `.md` или `.markdown` из **Solution** или найдите его по имени в **Search Everywhere**. В PR нажмите **Open in Code**. Режим **Preview** показывает таблицы, списки задач, подсветку блоков кода, диаграммы Mermaid и локальные изображения PNG, JPEG, GIF и WebP. **Source** показывает исходник с нумерацией строк и Git Blame. Построчные комментарии добавляются в diff ревью.
+Open a document from **Solution**, **Search Everywhere** or **Open in code** in a PR. **Preview** supports tables, task lists, fenced code, Mermaid diagrams and repository images. Hover a link to inspect its destination. Ctrl/⌘+F searches **Source**.
 
-Относительные ссылки и картинки относятся к открытому снимку Git. Ссылка вида `[Type](src/Type.cs#L42)` открывает строку 42 в этом снимке. Для изображений действуют фильтры проекта, ограничение размера файла и верхний предел 8 МиБ. Встроенный HTML и SVG из репозитория не исполняются. Внешние картинки отображаются ссылками. Диаграммы Mermaid обрабатываются локально, без сетевых запросов из схемы.
+Relative links resolve from the document in the selected revision. For example, `[Type](src/Type.cs#L42)` opens line 42 there. Project filters and file-size limits apply, with an 8 MiB ceiling for images. Remote images appear as links. The renderer does not execute embedded HTML or repository SVG. Mermaid renders locally.
 
+## Appearance
 
-## Цветовая тема
+Choose **Indigo** (default), **Graphite** or **Rider** under **Desktop settings → Color theme** or **Project settings → Appearance**. Other desktop windows read the saved choice on focus. Browser preferences are local to the origin. Font size, wrapping and blame visibility are editor settings.
 
-В **Desktop settings → Color theme** или **Project settings → Appearance** выберите **Indigo** (по умолчанию), **Graphite** или **Rider**. Тема сразу меняется в текущем окне. Другие окна подхватят выбор при переключении на них. В браузере настройка сохраняется отдельно для каждого адреса сервера. В Graphite карта сборок использует матовые узлы на однотонном фоне.
+## Updates
 
-## Обновления
+1. Open **Desktop settings → Updates**. If the repository is private, select a profile with release access under **GitHub account for updates**. The app stores the login and authentication method locally. Project review identities are independent.
+2. Select **Check for updates**. An optional startup check reads published stable release metadata. A draft is invisible to this check.
+3. Close all project windows and select **Update to … and restart**. The launcher downloads the matching installer or Mac app archive and its signature. It checks the expected version and file digest, then verifies the update signature before installing. Keep the Mac app in Applications.
 
-С версии 0.1.5 стартовое окно проверяет опубликованные стабильные выпуски в приватном репозитории. Для доступа нужен вход в GitHub CLI или Git по HTTPS с правами на MaxMinsk/CodeAtlas. Проверка работает отдельно от настроек проекта. Отключить её можно в **Desktop settings → Updates → Check at startup**.
+If the account list is empty, check `gh auth status` and Git HTTPS access. A browser login alone may be unavailable to the app. For the legacy 0.1.11 ACL error, use the installer from [Releases](https://github.com/MaxMinsk/CodeAtlas/releases) with the correct account. See [distribution and verification](../desktop/DISTRIBUTION.md).
 
-В 0.2.0 и новее в стартовом окне откройте **Desktop settings → Updates → GitHub account for updates** и выберите профиль с доступом к MaxMinsk/CodeAtlas. CodeAtlas сохранит только логин и способ входа на этом компьютере и сразу проверит обновления. Проверка и скачивание используют выбранный профиль и после перезапуска. Кнопка **Check for updates** находится рядом с установленной версией. Аккаунты открытых проектов и активный профиль gh в терминале сохраняются. После добавления аккаунта в GitHub CLI или Git Credential Manager нажмите **Refresh**. **Automatic** возвращает автоматический выбор. Если сохранённый профиль недоступен, войдите снова или выберите другой.
+## Diagnostics
 
-Если в 0.1.11 отображается `Command update_accounts not allowed by ACL`, список аккаунтов заблокирован в этой версии. В терминале выполните `gh auth switch -h github.com`, выберите профиль с доступом к MaxMinsk/CodeAtlas и повторите проверку в приложении. После перезапуска сохраните профиль в **Desktop settings → Updates**. Затем можно вернуть рабочий профиль тем же вызовом `gh auth switch`.
+Before quitting, choose **Save diagnostics ZIP…** in **Project settings**, **Backend statistics** or **Desktop settings**. The launcher prioritizes the last startup failure or backend exit in the current session. The project window reports that project. Nothing is sent automatically.
 
-В версиях 0.1.5–0.1.7 при использовании gh для обновлений нужен активный аккаунт с доступом к репозиторию. На Mac при ошибке проверки полностью завершите CodeAtlas, откройте Терминал и запустите приложение из его каталога командой `cd /Applications/CodeAtlas.app/Contents/MacOS && ./codeatlas-desktop`. Затем в **Settings → Updates** нажмите **Check for updates**.
+| Symptom | First check |
+| --- | --- |
+| Missing methods or Unity types | Read `summary.txt`. In `diagnostics.json` inspect `unity.health` for the editor version, Bee folders, matched profiles, defines and missing DLLs. |
+| Many Roslyn errors | Check `roslyn.byProfile` for `matchedWithCore`, `matchedWithoutCore` or `fallback`. Use the missing assembly categories to distinguish SDK, package and source references. |
+| An old result survives reinstall | Check snapshot age and cache state. Try one run with **Disable disk cache** and restore the setting afterwards. |
+| Cannot see a work account | Run **Project settings → Git & GitHub → Refresh**, wait for completion and export. The accounts section records profile counts and access results. |
+| Unexpected exit or blank window | Check `desktop.json` for app, WebView, Git and CLI versions, process exits, startup events and UI error counters. |
 
-Когда появится новая версия, закройте окна проектов и нажмите **Update to … and restart**. Загрузится пакет для текущей архитектуры. После проверки контрольной суммы, подписи и версии CodeAtlas обновится на месте. На Mac достаточно один раз установить эту версию из DMG в «Программы». На Windows приложение запускает установщик обновления автоматически. Инструкции для выпуска находятся в [DISTRIBUTION.md](../desktop/DISTRIBUTION.md).
-
-## Диагностика
-
-Сразу после сбоя нажмите **Project settings → Save diagnostics ZIP…** в окне проекта или **Backend statistics → Save diagnostics ZIP…**. Если проект не открывается, перейдите в **Desktop settings** стартового окна и нажмите ту же кнопку до выхода из приложения. Выберите новое имя файла и сохраните архив локально.
-
-- Начните с `summary.txt`. Он показывает источник ссылок Unity, наличие UnityEngine.CoreModule, частые коды Roslyn, подсказки и результат проверки GitHub.
-- При `cache hit` проверьте время создания индекса. Переустановка приложения может сохранить снимки. Для контрольного запуска без чтения и записи кэша включите **Git and indexing options → Disable disk cache** в настройках проекта. После проверки верните прежнее значение.
-- В `roslyn.byProfile` ошибки сгруппированы по настройкам сборки. `matchedWithCore` и `matchedWithoutCore` означают совпавший профиль с UnityEngine.CoreModule и без него, `fallback` означает резервные настройки. В `roslyn.missingAssemblyKinds` для CS0012 указано число ошибок по типу требуемой сборки. Имена сборок проекта и тексты сообщений в архив не попадают.
-- `desktop.json` содержит версии приложения, WebView, Git и GitHub CLI, события запуска, коды завершения процессов и счётчики ошибок интерфейса.
-- В `diagnostics.json` раздел `unity.health` показывает версию Unity из Git, найденные каталоги Bee, файлы ответов компилятора, совпадения сборок, наличие UNITY_EDITOR и пропавшие DLL. В `roslyn` есть частоты до 100 кодов и распознанные имена из фиксированного списка общедоступных типов.
-- Для проверки аккаунтов откройте **Project settings → Git & GitHub → Refresh** и дождитесь результата перед экспортом. В `accounts` появятся число профилей и результат проверки доступа. Если рабочий аккаунт есть только в браузере или SSH, добавьте его через `gh auth login --hostname github.com --web`, затем нажмите **Refresh** и **Use account**. Вход через CLI может поменять активную учётную запись gh. Выбор в CodeAtlas действует только до перезапуска. Поддерживается github.com.
-- `diagnostics.json` содержит версии .NET и Roslyn, параметры и этапы индексации, статистику памяти, Unity, кэша, фоновых проверок Git и PR, категории ошибок. Данные обновляются каждые четыре секунды и при смене состояния. В разделе `background.fileHistory` указаны количество запросов, попаданий в кэш и продолжений после таймаута, время до первой записи и результат последнего чтения. Пути и сообщения коммитов в эти счётчики не входят. Если сервер не успел передать отчёт, доступен только `desktop.json`.
-- В окне проекта отчёт относится к этому проекту. В стартовом окне приоритет имеет последний сбой запуска или остановка сервера, иначе используется последний отчёт за текущий сеанс. После выхода из приложения история очищается. В браузере доступен только отчёт работающего сервера.
-
-Код, пути, названия проектов, тексты комментариев и токены в пакет не включаются. Автоматической отправки нет. Проверьте содержимое перед передачей. К архиву полезно приложить описание последнего действия и ожидаемого результата.
+Reports also include indexing stages, memory, cache statistics and background Git and PR checks. Review the archive before sharing any part of it. Include the last action and expected result. See [reporting guidance](../SECURITY.md).

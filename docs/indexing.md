@@ -1,157 +1,104 @@
-# Индексация и кэш
+# Indexing and caching
 
-[На главную](../README.md) · [Запуск из исходников](development.md) · [Замеры производительности](../PERFORMANCE.md)
+[Russian version](indexing.ru.md)
 
-Примеры команд выполняются из корня CodeAtlas. Для запуска из исходников нужен .NET 10 SDK. В Desktop среда .NET уже включена.
+[Overview](../README.md) · [Development](development.md) · [Benchmarks](../PERFORMANCE.md)
 
-## Параллельный анализ C#
+## First run
 
-При полной индексации соседние независимые сборки до 12 файлов могут обрабатываться одновременно. Для сборок от 2 000 файлов сначала публикуется подсветка, затем Roslyn проверяет ошибки за один проход по сборке. В статистике этот этап обозначен **Checking diagnostics**. Показатель **First semantic file** отсчитывается от начала индексации до первого файла с семантической подсветкой.
+Start at the Git root, even if the Unity project is nested. Keep packages and tests in scope to resolve their connections.
 
-При полной индексации CodeAtlas обрабатывает файлы внутри каждой сборки небольшими группами. По умолчанию используется половина логических процессоров, минимум один и максимум четыре. Параметр `--index-workers N` задаёт предел от 1 до 16 для одного индекса. Например, `./atlas /path/to/repo --unity --index-workers 2` оставляет больше ресурсов другим приложениям.
-
-Результаты объединяются в порядке файлов. Параметр не меняет формат кэша и не влияет на уже сохранённые индексы. Для дельт PR с повторным использованием графа сохраняется последовательная обработка. [Методика и результаты](../PERFORMANCE.md).
-
-## Unity без запуска Editor
-
-Указывайте корень репозитория, даже если Unity-проект вложенный. Оставьте в индексе все каталоги, чтобы видеть связи с локальными пакетами и тестами.
-
-Файлы `.asmdef` и `.asmref` видны в дереве **Solution** и в **Search Everywhere → Files**, в том числе во время индексации. Они открываются как JSON из выбранного коммита или PR с исходными номерами строк и Git Blame. В графе сборок нажмите **Open …asmdef** под именем сборки, чтобы перейти к её определению.
-
-```bash
+```sh
 REPO="$HOME/Work/MyGame"
 ./atlas "$REPO" --ref origin/develop --unity-auto --watch 30
 ```
 
-Режим `--unity` строит граф из `.asmdef`, `.asmdef.meta` и `.asmref` на выбранном SHA. Ссылки разрешаются по имени и GUID. Ближайшая папка с определением или ссылкой на сборку задаёт владельца файла. Для обычных скриптов в Assets есть Assembly-CSharp и Assembly-CSharp-Editor. Учитывается autoReferenced. Для каждой сборки создаётся отдельная компиляция Roslyn, которая ссылается на другие сборки с исходниками. Файлы вне этих областей остаются доступны для чтения, поиска по тексту и Blame.
+The server reads the Git tree, gathers declarations and resolves references. You can browse files, use Blame and search filenames before semantic analysis finishes. Each stage has its own counters. Open **Backend statistics** for the revision, time, memory, cache status and per-stage progress. Filter the browser console by `[CodeAtlas]` for progress observed while the page is open.
 
-### Карта сборок
+One missing reference can produce thousands of errors. Open **Roslyn diagnostics** to inspect a group and its example locations. Check **Backend statistics → Unity** for the source of references, DLL count and unresolved dependencies before investigating individual errors.
 
-Откройте **Assemblies** после **Commits** (`Alt+6`), нажмите имя сборки рядом с **Blame** или выберите **Solution → Assembly graph**. Карта показывает снимок из **Code**, его SHA виден внизу. Для просмотра зависимостей конкретного PR или коммита нажмите [**Changed assemblies** над diff](git.md#история-и-ревью).
+## How Unity assemblies are built
 
-- **All** показывает отдельные сборки. Чем больше в сборке строк C#, тем крупнее узел. Нажмите `/` для поиска. Справа можно перейти к зависимости, потребителю или исходному файлу `.asmdef`.
-- **Constellations** объединяет сборки по каталогам фич и общим частям имён. Например, сборки из `Assets/Features/Chat` образуют **Features.Chat**. Одиночные сборки остаются видны отдельно. Двойной щелчок по созвездию раскрывает его участников и ближайшие связи. **All constellations** возвращает обзор.
-- **Neighbors** оставляет выбранный узел и его прямые связи. Фильтры **Runtime**, **Editor** и **Tests** определяют тип по имени и пути сборки.
-- **Ignore Common +2** внизу карты скрывает сборки с префиксами `Common.`, `Zenject` и `UniTask`. В **Project settings → Assemblies** можно менять список для проекта. Регистр и точки учитываются. Пустой список отключает фильтрацию, **Reset defaults** возвращает три исходных префикса. Фильтр действует только на карту. Поиск и прямые ссылки показывают одну скрытую сборку вместе с видимыми соседями. Следующий выбор скрытой сборки заменяет предыдущую.
+CodeAtlas reads `.asmdef`, `.asmdef.meta` and `.asmref` at the selected SHA. References can use names or GUIDs. The nearest assembly definition or reference assigns files to an assembly. Open these files as JSON from **Solution** or **Search Everywhere → Files** during indexing.
 
-Яркие бирюзовые линии ведут от выбранной сборки к её зависимостям (**Depends on**). Приглушённые фиолетовые линии идут от сборок, которые её используют (**Used by**). Стрелки показывают направление ссылки. Перетащите узел, чтобы раздвинуть граф. Соседние узлы сдвинутся вслед за ним, а после отпускания граф плавно остановится. Перетаскивание пустого места перемещает всю карту.
+### External dependencies
 
-Пример прямой ссылки на сборку в текущем снимке — `http://127.0.0.1:5187/#assemblies=Game.Runtime`.
+In Desktop enable **Unity project** and leave **Unity references folder** empty for automatic detection. The CLI equivalent is `--unity-auto`.
 
-### Внешние зависимости
-
-В Desktop включите **Unity project**, оставьте **Unity references folder** пустым и откройте клон. В CLI так же работает `--unity-auto`. CodeAtlas ничего не скачивает и не запускает Unity.
-
-| Доступные данные | Как строится индекс |
+| Available inputs | How CodeAtlas resolves symbols |
 | --- | --- |
-| Подходящие данные Bee | CodeAtlas читает параметры компиляции Editor из локальных файлов ответов. |
-| Нет Bee | Восстанавливает настройки из Git, ищет модули установленной версии Editor, совместимые DLL пакетов в кэше CodeAtlas, локальных каталогах пакетов и шаблонах Editor. |
-| Только Git, флаг `--unity` | Использует исходники, DLL из Git и стандартные сборки .NET. Без определений UnityEngine и внешних пакетов часть переходов будет недоступна. |
+| Matching Bee data | Read compiler options and references from local Editor response files. |
+| Automatic mode without Bee | Reconstruct settings from Git. Look for matching Editor modules, cached package DLLs, local packages and Editor templates. |
+| Git-only mode with `--unity` | Use source, tracked DLLs and standard .NET references. Unity and package types may remain unresolved. |
 
-Без Bee моделируется Editor с целью Standalone на текущей ОС. Учитываются `ProjectSettings.asset`, версия Editor, `manifest.json`, `packages-lock.json`, версии встроенных пакетов из `package.json`, ограничения платформ, `defineConstraints`, `versionDefines`, `overrideReferences` и `precompiledReferences`. Сборки вне активной платформы доступны как текст. Профиль может отличаться от конкретной сборки Player.
+Without Bee the approximation targets the Editor and Standalone on the host OS. Project settings, the Editor version and the package manifest and lockfile inform the profile. A manifest alone cannot supply missing compiled types. Platform selection, constraints, version defines, generated code and import rules can differ from a real Unity build.
 
-**Как подготовить кэш.** Один раз откройте в CodeAtlas доверенную копию с готовыми `Library/ScriptAssemblies` и `Library/PackageCache` и совпадающим файлом блокировки. В автоматическом режиме CodeAtlas сохранит найденные внешние DLL отдельно от индекса в `unity-packages`. Другой клон с той же версией Editor, платформой и теми же манифестами и файлами блокировки сможет их использовать. Сборки с исходниками в Git остаются за Roslyn. Флаг `--no-cache` отключает чтение и запись этого кэша. Для другой машины можно подготовить [переносимый пакет](#один-пакет-для-бэкенда).
+To prime the external dependency cache, open a trusted imported copy with matching lockfiles, `Library/ScriptAssemblies` and `Library/PackageCache` in automatic mode. Compatible clones can reuse DLLs in `unity-packages` when Editor version, platform and package inputs match. `--no-cache` disables this cache. Project sources in Git take precedence over compiled copies.
 
-В **Backend statistics → Unity** проверьте источник, число DLL и неразрешённых зависимостей. В графе выберите сборку, чтобы увидеть недостающие имена. Наличие пакета в манифесте само по себе не даёт его скомпилированных типов.
+To select a local profile explicitly, point at the directory containing Assets, ProjectSettings and Library.
 
-Чтобы явно выбрать данные **доверенной** локальной сборки Editor, в `PROJECT` укажите папку с Assets, ProjectSettings и Library.
-
-```bash
-PROJECT="$REPO"  # для вложенного проекта, например, "$REPO/Game"
+```sh
+PROJECT="$REPO"  # or "$REPO/Game" for a nested project
 ./atlas "$REPO" --ref HEAD --unity-refs "$PROJECT"
 ```
 
-Флаг `--unity-refs` включает `--unity` автоматически. Unity создаёт [локальный кэш Bee](https://docs.unity3d.com/6000.0/Documentation/Manual/build-cache-location-reference.html) при сборке. CodeAtlas читает параметры препроцессора и ссылки на DLL из файлов `.rsp` в `Library/Bee/artifacts`. Поддерживаются каталоги Editor с окончаниями `E.dag`, `EDbg.dag` и `ERel.dag`. Служебные `.dll.mvfrm.rsp` пропускаются. Суффикс выбранного каталога виден в **Backend statistics → Unity** и в `summary.txt` диагностического архива. Исходники и внутренние связи берутся из Git. CodeAtlas не запускает Unity, анализаторы и генераторы. Проверено с Unity 6000.6.4f1 на Windows.
+Unity creates its Bee cache during builds. CodeAtlas reads defines and DLL references from `.rsp` files under `Library/Bee/artifacts` in Editor directories ending in `E.dag`, `EDbg.dag` or `ERel.dag`. It skips `.dll.mvfrm.rsp`. Check the selected suffix in Unity statistics or `summary.txt` in a diagnostics ZIP. These options may be stale if the local build used a different branch. For missing UnityEngine symbols, compare the installed Editor with `ProjectSettings/ProjectVersion.txt`. Automatic detection checks standard Unity Hub locations. CodeAtlas does not launch Unity, analyzers or source generators.
 
-Если Roslyn не видит `UnityEngine`, проверьте версию в `ProjectSettings/ProjectVersion.txt`. Автопоиск проверяет стандартный каталог Unity Hub и требует точного совпадения версии. При нестандартном расположении укажите каталог версии вручную через шестерёнку проекта в **Unity references folder**. Если в репозитории несколько проектов с Bee, выберите корень нужного импортированного проекта.
+### Portable reference pack
 
-Для каждой сборки с профилем CodeAtlas учитывает внешние `.ref.dll` из её `.rsp`, включая пакеты, добавленные Unity без явного имени в `.asmdef`. При наличии исходников сборки в Git приоритет имеет граф проекта. Внешние ссылки могут отличаться от ожидаемых, если локальные файлы Bee собраны для другой ветки. После изменения правил импорта CodeAtlas один раз перестроит индекс Bee или переносимого пакета.
+On a trusted machine with an imported project, export to a **new directory outside the repository**. Export exits without starting the server.
 
-### Один пакет для бэкенда
-
-Подготовьте пакет в **новом каталоге вне репозитория** на машине, где уже импортирован соответствующий проект. Экспорт завершается без запуска сервера.
-
-```bash
+```sh
 PACK="$HOME/Library/Caches/CodeAtlas/MyGame-refs-v1"
 ./atlas "$REPO" --ref HEAD --unity-refs "$PROJECT" --export-unity-refs "$PACK"
 ```
 
-На сервере укажите путь к каталогу пакета. Unity и Library там не требуются.
+Copy the folder privately to the backend host if redistribution is permitted. Set `PACK` to the destination there. The host can run without Unity or Library.
 
-```bash
+```sh
 ./atlas "$REPO" --ref origin/develop --unity-refs "$PACK" --watch 30
 ```
 
-Пакет содержит манифест `unity-references.json` с именами сборок, символами и ссылками, а также копии внешних управляемых DLL. При чтении проверяется SHA-256 каждой DLL. Храните пакет приватно, учитывайте лицензии зависимостей. Используйте только доверенные пакеты, манифест не подписан. Обновляйте пакет при смене Unity, платформы, пакетов и настроек компиляции. Если для новой сборки ещё нет профиля, используются резервные настройки с предупреждением. При смене пакета перезапустите сервер.
+The pack contains `unity-references.json` and external managed DLLs. CodeAtlas checks each DLL's SHA-256 against the unsigned manifest. Use only trusted packs. New assemblies without a profile fall back with a warning. Regenerate after changing Unity, platform, packages or compile settings and restart the backend.
 
-**Ограничения.** Режим нацелен на просмотр всех сборок в одном проекте. Он не воспроизводит в точности отбор платформ, defineConstraints, versionDefines, настройки плагинов, legacy firstpass и генерацию кода. Для отсутствующих в Git пакетов связи по GUID могут остаться неразрешёнными. При дублирующихся именах сборок или невалидном JSON возможна ошибка построения. При цикле CodeAtlas пропускает обратную связь с предупреждением. Диагностика Roslyn характеризует текущий анализ, успешную сборку игры она не гарантирует.
+### Assembly map
 
-## Обновление индекса Unity
+Open **Assemblies** (Alt+6), click an assembly beside Blame or choose **Solution → Assembly graph**. The map follows the active snapshot.
 
-`--watch 30` проверяет локальную ссылку Git каждые 30 секунд. Для `origin/develop` нужен отдельный fetch. Для сравнения двух коммитов можно дважды запустить `--benchmark` с разными `--ref` при одинаковом профиле.
+- **All** sizes nodes by C# line count. Press / to search. Select a node to inspect missing dependencies or open its definition.
+- **Constellations** groups feature paths and shared names. For example, `Assets/Features/Chat` becomes **Features.Chat**.
+- **Neighbors** shows direct connections. **Runtime**, **Editor** and **Tests** classify by name and path.
+- **Ignore Common +2** hides `Common.`, `Zenject` and `UniTask` prefixes by default. Edit them in **Project settings → Assemblies**. Search can reveal a hidden assembly.
 
-- **Full index** строит первый снимок. Для основной ветки смена конфигурации, набора активных сборок или зависимостей среды приводит к полному проходу. У ревизий PR и истории есть дополнительная проверка графа.
-- **Code unchanged** обновляет SHA и историю без повторного анализа кода и записи дубликата снимка, например для правок сцен и документации.
-- **Incremental index** читает новые и изменённые C#-файлы и пересчитывает их сборки. CodeAtlas сравнивает объявления через синтаксические деревья Roslyn с настройками сборки. При изменениях только в теле метода или аксессора и в ряде случаев с приватными методами он сохраняет индекс потребителей и перепривязывает ссылки к новым координатам. Для разрешения типов Roslyn также разбирает исходники необходимых зависимостей.
-- При изменении сигнатур, констант, значений параметров по умолчанию, добавлении или удалении файлов и в спорных случаях пересчитываются также прямые и косвенные потребители. Проверка консервативная, поэтому некоторые внутренние правки тоже могут вызвать пересчёт.
-- Пропущенные из-за лимита размера, Git LFS и бинарного содержимого файлы учитываются отдельно. Изменение только пропущенных файлов обновляет счётчик. Если файл стал доступен или превысил лимит, пересчитываются затронутые сборки.
-- **Cached index** восстанавливает готовый снимок для того же SHA. Для нового SHA базой может служить индекс в памяти или предыдущий совместимый снимок с диска.
+Bright turquoise edges point to dependencies. Dimmer purple edges come from consumers.
 
-### Дельты для PR и истории
+## Updating the index
 
-Базой служит снимок выбранной ветки. Для разработки на develop укажите `--ref origin/develop`. В каталоге `review-deltas` хранится разница между индексом ревью и этой базой, включая изменения ссылок в файлах без правок. Каждый PR и исторический коммит ссылаются прямо на базу. При чтении проверяются SHA, профиль анализа и контрольная сумма базового снимка. При смене базы или повреждении кэша дельта строится заново.
+`--watch 30` checks the local ref every 30 seconds. Remote-tracking refs need a fetch. [Branch controls](git.md#which-revision-am-i-reading)
 
-Сервер показывает текст из Git до окончания анализа Roslyn. Если уйти из диффа PR, уже начатая индексация продолжится в фоне до завершения, пока открыт проект. При возврате к тому же SHA виден текущий прогресс. После нового коммита в PR нужен индекс новой версии.
+- **Cached index** restores a compatible snapshot. **Code unchanged** updates history and SHA without analyzing the same source again.
+- **Incremental index** parses changed C# files and analyzes their assemblies. Roslyn compares declarations. Changes to signatures, constants, default arguments, file membership or ambiguous inputs can invalidate direct and indirect consumers.
+- **Full index** builds the initial snapshot. Configuration, active assemblies or environment changes can require another full pass. Plain C# without Unity uses a full pass on a cache miss at a new SHA.
 
-Одновременно в работе до четырёх ревизий. Roslyn анализирует их по очереди. Выбранный PR получает приоритет среди ожидающих, а при переполнении очереди первыми выбывают давно закрытые диффы, для которых анализ ещё не начался. Предварительная загрузка объектов Git до постановки в очередь может быть отменена. При выходе из истории коммитов предварительный анализ по-прежнему отменяется, если его больше никто не смотрит. Явное открытие через **Open in Code** сохраняет задачу.
+### Review and history deltas
 
-Сервер удерживает основной индекс и до трёх готовых ревизий. При нехватке памяти он уменьшает лимит и может сохранить ещё один исходный снимок для активного ревью. В **Backend statistics** видны очередь, этапы, чтение Git-объектов и размер дельты. Число локально прочитанных байтов относится к распакованным объектам Git. Объём сетевого трафика может отличаться.
+The base is the selected branch snapshot. Changes between it and a PR head can include work added to develop since the PR branched off. This set can be larger than the visible PR diff. The server reuses unchanged source and assembly data and updates incoming references from changed files. Assembly configuration edits require comparing ownership, dependencies, parse options and external references. Incompatible profiles, cycles or widespread changes may force a full analysis.
 
-Список изменений для индекса считается от текущего снимка выбранной ветки до SHA ревизии. В него могут попасть изменения, которые уже есть в develop и отсутствуют в PR. Поэтому счётчики могут отличаться от GitHub **Files changed**.
+Opening a revision shows Git text first. Leaving a diff keeps started work running while the project remains open. Up to four revisions can be in progress, with one Roslyn build at a time and priority for the selected waiting review. The server normally keeps the base and up to three ready revisions in memory. Memory pressure can reduce this limit. The tab separately caches up to 12 recent PR diffs for up to five minutes, scoped to project and account.
 
-При изменении `.asmdef`, `.asmref` или настроек Unity сервер сравнивает владельцев файлов, активные зависимости, параметры разбора и внешние ссылки сборок с базовым графом. Для перенесённого файла проверяются обе сборки. Пересчитываются затронутые сборки и их потребители. Изменение метаданных без изменения входных данных Roslyn не требует повторного анализа.
+**Backend statistics → Review delta** shows the base SHA and delta size. `review-deltas` has a shared **5 GB** budget (5,000,000,000 bytes) for `.delta` files across repositories and profiles in the same cache. Older deltas are evicted on write. Full snapshots, temporary files, external packages and `review-objects` use additional space.
 
-При несовместимости профилей, циклах или изменениях во всём графе может потребоваться полный анализ. Даже тогда сервер берёт текст неизменённых C#-файлов из базового снимка при совпадении пути и Git Object ID. **Backend statistics** и диагностический ZIP показывают причину полного прохода. В `diagnostics.json` смотрите `background.pr.currentBuild` и `lastBuild` для текущей и последней завершённой ревизий. Поле `fullReason` содержит причину, `timings.sourceFiles` считает чтения C#-объектов из локального Git.
+## Large repositories and worker limits
 
-В режиме Unity неизменённые сборки используют объекты основного индекса. Для изменённых ссылок обновляются входящие связи с учётом файла, где ссылка возникла. Ссылки внутри общих объектов сохраняют номера базового снимка. Публичные ID API относятся к конкретному SHA. Roslyn переиспользует компиляции зависимостей в пределах бюджета памяти. Формат дельт 0.2.0 отделён от старого, готовый кэш основной ветки совместим. Флаг `--no-cache` отключает запись на диск.
+Full indexing shares a worker budget across small independent assemblies of up to 12 files and batches within assemblies. The default is half the logical CPUs, clamped to 1–4. Use `--index-workers N` (1–16) per index. Results merge in file order. From 2,000 files, an assembly can publish highlighting before whole-compilation diagnostics. Changing worker count does not invalidate a cache.
 
-При возврате в GitHub PR вкладка немедленно показывает сохранённый дифф при совпадении проекта и аккаунта. Срок хранения до пяти минут, максимум 12 PR в пределах лимита объёма. В фоне CodeAtlas проверяет SHA обеих веток, комментарии и права. При смене версии или аккаунта комментирование старого диффа блокируется.
+- Use `--text-only` for text, tree and Blame or `--benchmark` to measure without serving the UI.
+- Repeat `--include` and `--exclude` for case-sensitive paths relative to the Git root. Filtering may drop dependencies.
+- Binary files, LFS pointers and files over 1,024 KiB are skipped. Adjust with `--max-kib 2048`. Submodules are not traversed.
+- Plain C# treats the selection as one assembly without evaluating MSBuild or restoring packages. Pass `--define A,B` and repeat `--dll /path/to/Library.dll` for extra references. Inactive regions remain searchable as text.
 
-Для файлов `.delta` действует общий бюджет **5 ГБ (5 000 000 000 байт)** по всем репозиториям и профилям одного каталога кэша. При записи сервер удаляет давно не использованные дельты до достижения лимита. Основные снимки `.atlas`, временные файлы, наборы DLL и Git-объекты `review-objects` учитываются отдельно. Полный каталог может занимать больше 5 ГБ.
+## Storage and privacy
 
-В **Backend statistics** строка **Review delta** показывает размер дельты и базовый SHA. В статистике и консоли браузера видны число пересчитанных и переиспользованных сборок, базовый коммит и количество изменённых путей. Старый снимок остаётся доступен до публикации нового. Если сборка нового снимка не удалась, причина видна в статистике.
+**Snapshots contain source, paths, diagnostics and relationships.** Keep caches private. The default root is `~/Library/Caches/CodeAtlas` on macOS and `%LOCALAPPDATA%\CodeAtlas` on Windows. Override with `--cache-dir` or disable with `--no-cache`.
 
-## Тяжёлые репозитории
-
-Для первого запуска можно ограничить объём анализа. Пути задаются от корня Git с учётом регистра. Параметры `--include`, `--exclude`, `--dll` допускают повторение.
-
-```bash
-REPO="$HOME/Work/MyGame"
-./atlas "$REPO" --include Assets/Scripts --exclude Assets/Scripts/Generated
-```
-
-Если нужны только текст, дерево и Git Blame, запустите `./atlas "$REPO" --text-only`. Для сравнения времени и памяти без запуска сервера используйте `./atlas "$REPO" --benchmark`. Все параметры доступны через `./atlas --help`.
-
-**Обычный C# без `--unity`.** Roslyn рассматривает выбранные файлы как одну сборку. CodeAtlas не загружает граф MSBuild, генераторы и зависимости из NuGet. Код под неактивными `#if` доступен в поиске по тексту. Можно передать символы препроцессора через `--define A,B` и дополнительные сборки через `--dll "/путь/к/Library.dll"`.
-
-По умолчанию пропускаются файлы больше 1024 КиБ, двоичные файлы и указатели Git LFS. Порог меняется через `--max-kib 2048`. Содержимое подмодулей не обходится. Нужен локальный клон с объектами выбранного коммита. В неглубоком клоне история авторства может обрываться.
-
-## Статистика сервера
-
-При первом запуске на своём репозитории можно открыть файлы сразу после получения дерева Git. Доступны базовая подсветка, поиск по именам файлов и Blame. После сканирования файла обновляется подсветка, а переходы и счётчики становятся доступны при публикации всего графа.
-
-При первом обращении к новой версии код проходит три этапа — чтение из Git, сбор объявлений и поиск ссылок. Общая шкала учитывает проходы по файлам и оставляет последний процент для публикации. Это доля обработанных файлов по этапам, а не оценка оставшегося времени. Счётчик рядом с названием этапа относится только к этому этапу. При фоновом обновлении можно читать предыдущий снимок.
-
-Нажмите **Indexed**, **Partial index** или **Backend statistics**. В окне показаны коммит, длительность запуска, время исходной индексации, статус и размер кэша, файлы, строки, символы, ссылки, пропуски, ошибки, время работы и память. Peak RSS — наибольший замер памяти процесса сервера за время работы, без браузера и дочерних процессов Git.
-
-Счётчик Roslyn накапливает ошибки по мере анализа файлов. Одна недостающая сборка может дать множество сообщений. В **Roslyn diagnostics** ошибки сгруппированы по коду, для каждой группы показаны до трёх разных примеров. После готовности снимка нажмите пример для перехода в файл.
-
-В консоли разработчика браузера отфильтруйте строки по `[CodeAtlas]`. Журнал отражает наблюдаемые с открытой страницы этапы, примерно каждые 10% текущего этапа, расход памяти, работу кэша и итоговую сводку кодов ошибок. В консоль приложения не выводятся сами исходники и поисковые запросы. Отдельных файлов логов нет.
-
-## Серверный кэш
-
-При первом запуске сервер сохраняет сжатый снимок. При попадании в кэш (`hit`) он загружает его в оперативную память без повторного анализа Roslyn. Для предварительной подготовки запустите `./atlas "$REPO" --benchmark`, затем `./atlas "$REPO"` с теми же фильтрами. Для чистого замера без чтения и записи кэша используйте `--benchmark --no-cache`.
-
-**Снимки содержат исходный код, пути, диагностику и граф связей.** Храните их только в разрешённом приватном каталоге бэкенда. По умолчанию это `~/Library/Caches/CodeAtlas` на Mac, `%LOCALAPPDATA%/CodeAtlas` на Windows и `$XDG_CACHE_HOME/CodeAtlas` или `~/.cache/CodeAtlas` на Linux. Для другого расположения задайте `--cache-dir "/путь/к/кэшу"`. При запрете дискового хранения используйте `--no-cache`. Флаг не удаляет ранее сохранённые снимки. Путь к конкретному файлу виден в терминале.
-
-Ключ учитывает корень клона, SHA, режим, фильтры путей, порог размера, defines, содержимое внешних DLL и версии компилятора, среды выполнения и формата. Для каждого профиля основной ветки остаются три последних записанных снимка. В обычном режиме без Unity при смене коммита выполняется полная индексация, если подходящего снимка нет. Новый файл публикуется атомарно, при чтении проверяется контрольная сумма. Если запись недоступна, готовый индекс продолжает работать в памяти. Старый и новый снимки могут одновременно занимать память при обновлении.
+Keys account for the clone, SHA, mode, filters, size limit, defines, DLL content and compiler, runtime and format versions. The backend keeps the last three written snapshots per main profile, writes atomically and checks integrity on read. If storage fails, the ready index remains in memory. Allow space for old and new snapshots during refresh.

@@ -20,6 +20,12 @@ node tests/incremental.mjs .atlas/test-backend/CodeAtlas.dll
 - **Web UI** lives in `wwwroot`. Change source modules rather than generated files under `wwwroot/vendor`. Rebuild Markdown dependencies with `npm run assets:markdown`. Test keyboard navigation and narrow windows.
 - **Desktop** uses Rust and Tauri. Install the stable Rust toolchain and native build tools. Windows requires the MSVC C++ workload, Windows SDK and WebView2. On macOS use Xcode command line tools. Run `npm run desktop:prepare`, then `cargo test --locked --manifest-path desktop/Cargo.toml --features custom-protocol` and `node tests/launcher-acl.mjs`. To launch the app run `npm run desktop:dev`.
 
+## Reviewing a source snapshot
+
+Run `npm run source:export` at the root of a clean checkout with Git supporting `git archive --mtime`. This runs the repository checks and writes a local ZIP and SHA-256 file under `.atlas/public-audit/`. It exports the committed tree without Git history, untracked files or ignored caches. Existing files with different contents are preserved. No installation of npm dependencies is required.
+
+Review the extracted files and scan them separately before sharing. Check ownership, examples, screenshots, notices, configuration and upstream URLs. The export does not redact tracked data or review the repository's earlier commits, GitHub assets or logs. See the [remaining publication checks](roadmap.md#preparing-for-public-access) and [desktop verification](desktop/DISTRIBUTION.md#choosing-a-workflow).
+
 ## Pull requests
 
 1. Create a branch and keep each change focused. Use English for source comments and UI text. Keep multilingual test fixtures where they verify Unicode behavior.

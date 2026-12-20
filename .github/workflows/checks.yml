@@ -33,6 +33,7 @@ jobs:
       - name: Check the frontend
         run: |
           node tests/repository-hygiene.mjs
+          node tests/source-export.mjs
           npm ci
           npm run lint
           npm run test:quick

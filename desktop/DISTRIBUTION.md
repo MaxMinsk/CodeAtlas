@@ -1,83 +1,70 @@
-# Сборка и распространение CodeAtlas Desktop
+# CodeAtlas Desktop distribution
 
-| Платформа | Раннер GitHub Actions | Установщик |
-|---|---|---|
+[Russian version](DISTRIBUTION.ru.md)
+
+[Developer setup](../docs/development.md) · [Using Desktop](../docs/desktop.md) · [Third-party notices](../THIRD_PARTY_NOTICES.md)
+
+| Platform | Runner | Installer |
+| --- | --- | --- |
 | Windows x64 | `windows-2025` | `CodeAtlas-windows-x64.exe` |
 | macOS Apple Silicon | `macos-15` | `CodeAtlas-macos-arm64.dmg` |
 
-Сборки выполняются на компьютерах с целевой ОС и архитектурой. В каждый установщик входит автономная копия серверной части CodeAtlas с .NET. Для работы с локальными репозиториями на компьютере пользователя нужен Git. [Раннеры GitHub Actions](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+Build on the target platform with native Node.js 24, stable Rust and the SDK in [global.json](../global.json). Windows needs Visual Studio Build Tools with the C++ desktop workload, Windows SDK and WebView2. macOS needs Xcode command line tools. Both installers include the self-contained .NET backend. Users need Git for local repositories.
 
-## Локальная сборка
+## Local build
 
-Для сборки понадобятся Node.js 24, Rust со стабильным набором инструментов и .NET SDK 10 версии, совместимой с `global.json`. На Windows установите Visual Studio Build Tools с компонентом «Разработка классических приложений на C++», Windows SDK и WebView2. На macOS установите Xcode с инструментами командной строки. [Требования Tauri](https://v2.tauri.app/start/prerequisites/)
-
-Из корня репозитория выполните
+From the repository root run the following commands.
 
 ```sh
 npm ci
 npm run desktop:build
 ```
 
-На Windows установщик появится в `desktop/target/release/bundle/nsis/`, на macOS — в `desktop/target/release/bundle/dmg/`. Скрипт `npm run desktop:prepare` готовит файлы приложения и серверную часть в `desktop/backend`. После подготовки `npm run desktop:bundle` запускает сборку Tauri.
+Find installers in `desktop/target/release/bundle/nsis/` on Windows or `desktop/target/release/bundle/dmg/` on macOS. To stage without bundling, run `npm run desktop:prepare`. Then run `node tests/distribution.mjs desktop/backend` and `node tests/desktop.mjs desktop/backend/CodeAtlas.exe` (omit `.exe` on macOS). Run `npm run desktop:bundle` to package the staged directory.
 
-Для проверки упакованного сервера выполните `node tests/desktop.mjs desktop/backend/CodeAtlas.exe` в Windows или `node tests/desktop.mjs desktop/backend/CodeAtlas` на macOS. Команда `cargo test --locked --release --features custom-protocol --manifest-path desktop/Cargo.toml` проверяет оболочку после подготовки файлов приложения.
+## Choosing a workflow
 
-## Сборка в GitHub Actions
+- [CodeAtlas checks](../.github/workflows/checks.yml) runs on PRs and pushes to main. It has read-only repository permissions and no release signing step.
+- [Verify local distribution](../.github/workflows/distribution-check.yml) runs manually on main. It extracts committed sources without Git history and tests both target platforms. It installs the Windows package silently or copies the Mac app from a mounted disk image. It checks the packaged notices and exercises the installed backend, including recovery. It uses no release signing credentials, uploads no installers and creates no release. It does not exercise the native UI or a signed upgrade.
+- [CodeAtlas Desktop](../.github/workflows/desktop.yml) is for maintainers in the upstream repository. A manual run on main produces downloadable artifacts with checksums. A matching version tag in main history creates a draft. Artifacts and drafts have different access and retention rules.
 
-Ручной запуск доступен из `main` в основном репозитории. Подписываемые задания требуют коммит из истории `main`. Версия тега должна совпадать с версией в `desktop/tauri.conf.json`. Ветки из форков проходят отдельный workflow проверок без задач подписи и публикации.
+## Preparing a release
 
-1. Для проверки откройте **Actions → CodeAtlas Desktop → Run workflow**. Скачайте нужный архив из раздела **Artifacts** завершившегося запуска. В архиве будут установщик и его контрольная сумма SHA-256.
-2. Для выпуска обновите версии приложения и Rust-пакета в `desktop/tauri.conf.json` и `desktop/Cargo.toml`, обновите `desktop/Cargo.lock` командой `cargo check --manifest-path desktop/Cargo.toml` после подготовки сервера и зафиксируйте изменения. Отправьте тег вида `v1.2.3` на проверенный коммит закрытого репозитория. После успешной сборки обеих платформ workflow создаст черновик GitHub Release с установщиками, архивом обновления macOS и контрольными суммами.
-3. Проверьте черновик и подписи, заполните описание и опубликуйте выпуск вручную. Существующий выпуск с таким тегом workflow не перезаписывает. Если остался неполный черновик, доведите его до готовности вручную или удалите его перед повтором задания. [GitHub CLI · gh release create](https://cli.github.com/manual/gh_release_create)
+1. Update `desktop/tauri.conf.json` and `desktop/Cargo.toml` together. After staging, run `cargo check --manifest-path desktop/Cargo.toml` and include the updated lockfile. Review tests and package notices.
+2. Only for an approved release, tag the reviewed main commit with `v` and the exact application version. Inspect the resulting draft. An existing release with the same tag is never overwritten.
+3. Verify checksums and platform signatures, sign updater assets separately and attach the signatures. Review release notes and assets before manually publishing.
 
-## Подпись установщиков
+### Platform signatures
 
-Без секретов Windows-установщик остаётся без Authenticode. На macOS применяется подпись ad hoc, в том числе для запуска на Apple Silicon. У системы может появиться предупреждение SmartScreen или Gatekeeper. Для распространения на macOS с подтверждённой личностью и стандартной проверкой Gatekeeper требуется Developer ID и нотарификация. [Подпись Windows в Tauri](https://v2.tauri.app/distribute/sign/windows/), [подпись macOS в Tauri](https://v2.tauri.app/distribute/sign/macos/)
+Without platform signing credentials the Windows installer is unsigned and the Mac build uses an ad hoc signature. These builds can trigger OS warnings.
 
-**Windows.** Добавьте в **Settings → Secrets and variables → Actions** два секрета.
+- Windows signing uses `WINDOWS_PFX_BASE64` and `WINDOWS_PFX_PASSWORD` in Actions secrets. `WINDOWS_TIMESTAMP_URL` optionally selects the RFC 3161 timestamp server. The workflow checks the installer signature.
+- Developer ID signing and notarization use `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_API_ISSUER`, `APPLE_API_KEY` and `APPLE_API_KEY_P8_BASE64`. The workflow signs native .NET files before packaging and grants JIT entitlements specifically to the backend executable. Tauri signs and submits the application for notarization.
 
-- `WINDOWS_PFX_BASE64` — файл PFX с сертификатом Authenticode и закрытым ключом, закодированный в Base64.
-- `WINDOWS_PFX_PASSWORD` — пароль PFX.
+### Updater signatures
 
-При необходимости задайте переменную `WINDOWS_TIMESTAMP_URL` с адресом сервера RFC 3161. По умолчанию используется DigiCert. Tauri подписывает исполняемый файл оболочки и NSIS-установщик, а workflow проверяет подпись установщика. Для ключа на токене, HSM или в облачной службе вместо PFX потребуется настроить соответствующий сервис подписи. Наличие корректной подписи само по себе не гарантирует отсутствие предупреждений SmartScreen. [Подпись Windows в Tauri](https://v2.tauri.app/distribute/sign/windows/)
+The desktop updater uses the latest published stable release. The updater signature is separate from the platform signature and checksum.
 
-**macOS.** Нужны действующий сертификат **Developer ID Application**, платная учётная запись Apple Developer и ключ App Store Connect для нотарификации. Добавьте все шесть секретов.
+1. Download the verified draft's Windows installer, `CodeAtlas-macos-arm64.app.tar.gz` and both corresponding `.sha256` files. Match the tag, binaries and release checkout versions. The DMG is for manual installation.
+2. On the designated signing machine, after `npm ci`, run `./desktop/sign-release.ps1 -Directory <release-folder>` in PowerShell 7. The script checks the hashes and invokes the Tauri signer with the application version. Attach the two matching `.sig` files to the draft.
+3. The public key lives in `desktop/tauri.conf.json`. Keep the user's DPAPI-protected signing material outside source control, logs and build artifacts.
 
-- `APPLE_CERTIFICATE` — экспортированный сертификат и закрытый ключ в файле .p12, закодированном в Base64.
-- `APPLE_CERTIFICATE_PASSWORD` — пароль .p12.
-- `APPLE_SIGNING_IDENTITY` — полное имя сертификата, например `Developer ID Application: Example Company (TEAMID)`.
-- `APPLE_API_ISSUER` — Issuer ID из App Store Connect.
-- `APPLE_API_KEY` — Key ID.
-- `APPLE_API_KEY_P8_BASE64` — файл .p8, закодированный в Base64.
+## Verify a download
 
-Workflow подписывает нативные файлы .NET до упаковки и добавляет разрешения JIT только исполняемому файлу серверной части. Затем Tauri подписывает и отправляет приложение на нотарификацию. Workflow проверяет подписи приложения и образа и наличие билета нотарификации у приложения. Если задана только часть секретов для платформы, сборка завершится ошибкой. [Руководство Tauri по подписи macOS](https://v2.tauri.app/distribute/sign/macos/), [документация Microsoft по нотарификации .NET](https://learn.microsoft.com/en-us/dotnet/core/install/macos-notarization-issues)
-
-## Загрузка и обновление
-
-Авторизуйтесь в GitHub с доступом к закрытому репозиторию, откройте **Releases** и скачайте установщик для своей ОС и архитектуры вместе с файлом `.sha256`. Если доступен только запуск сборки, скачайте соответствующий архив из **Actions → Artifacts**. Закрытый выпуск доступен сотрудникам, которым выдали доступ к репозиторию. Пользователям с доступом только на чтение нужен опубликованный выпуск. [Доступ к GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
-
-Проверьте контрольную сумму в каталоге загрузки. На Windows выполните проверку в PowerShell.
+Download the installer and corresponding checksum from the same trusted release. Private releases require an authorized GitHub account. In the download directory on Windows run the following PowerShell commands.
 
 ```powershell
 $file = 'CodeAtlas-windows-x64.exe'
 $expected = ((Get-Content -LiteralPath "$file.sha256" -Raw) -split '\s+', 2)[0]
 if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) {
-  throw 'Контрольная сумма не совпадает'
+  throw 'Checksum mismatch'
 }
 ```
 
-На macOS подставьте имя фактически скачанного файла.
+On macOS use the matching checksum file.
 
 ```sh
 shasum -a 256 -c CodeAtlas-macos-arm64.dmg.sha256
 ```
 
-На Windows запустите `.exe`. На macOS откройте `.dmg` и перенесите CodeAtlas в «Программы».
-
-## Подпись обновлений
-
-Начиная с 0.1.5 приложение проверяет последний опубликованный стабильный выпуск и устанавливает обновления через [Tauri Updater](https://v2.tauri.app/plugin/updater/). Для приватного репозитория загрузку выполняет отдельный процесс через GitHub CLI или GitHub API с локальной авторизацией. Перед установкой проверяются размер, SHA-256 из GitHub и подпись пакета с номером версии.
-
-1. Перед публикацией скачайте из черновика проверенного тега архив `CodeAtlas-macos-arm64.app.tar.gz`, установщик Windows и соответствующие файлы `.sha256`. Проверьте, что версия в теге и приложениях совпадает с версией в текущем checkout.
-2. На машине выпуска в PowerShell 7 выполните `./desktop/sign-release.ps1 -Directory <папка-выпуска>` после `npm ci`. Скрипт сверяет суммы и вызывает Tauri signer с `--app-version`. Прикрепите к черновику два полученных файла `.sig` рядом с исходными файлами. Затем опубликуйте выпуск.
-3. Открытый ключ зафиксирован в `desktop/tauri.conf.json`. Закрытый ключ защищён Windows DPAPI для текущего пользователя и хранится в `%LOCALAPPDATA%\CodeAtlas\ReleaseSigning`. Не включайте его в коммиты или артефакты. Для переноса процесса подписи понадобится защищённая резервная копия с доступом к исходному профилю Windows. Утрата ключа потребует вручную установить сборку с новым открытым ключом. Подпись обновления не заменяет нотарификацию Apple или Authenticode.
+Run the verified Windows installer or open the DMG and drag CodeAtlas into Applications. See [Desktop settings](../docs/desktop.md) for in-app updates.

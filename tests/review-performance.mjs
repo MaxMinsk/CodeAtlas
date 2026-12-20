@@ -23,6 +23,7 @@ for(let i=1;i<=4;i++){
 }
 const sha=ids.pop()
 const dll=resolve(process.argv[2] || 'bin/Release/net10.0/CodeAtlas.dll')
+const launched=performance.now()
 const server=spawn('dotnet',[dll,'--desktop','--repo',repo,'--ref','develop','--watch','0','--cache-dir',join(repo,'test-cache'),'--unity','--offline'],{windowsHide:true,env:{...process.env,DOTNET_GCHeapHardLimit:'78000000'}})
 let output='',base,headers
 server.stdout.on('data',chunk=>output+=chunk)
@@ -48,6 +49,21 @@ async function ready(id){
 try{
  for(let i=0;i<300&&!base;i++){base=/CODEATLAS_READY (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1];if(!base)await pause(60)}
  if(!base)throw Error('No server')
+ if(process.argv.includes('--preview')){
+  // The last file in the fixture is readable from Git before binding finishes.
+  const deadline=performance.now()+90000
+  while(true){
+   try{
+    const file=await req('file',{path,sha,blame:false})
+    assert(file.lines.join('\n').includes('.Value() + 4;'),'Preview returned the wrong commit')
+    console.log('first source ms',Math.round(performance.now()-launched),'pending',!!file.pending)
+    break
+   }catch(error){
+    if(error.status!==409||performance.now()>=deadline)throw error
+    await pause(50)
+   }
+  }
+ }
  const first=await ready()
  console.log('main',first.elapsed,first.indexedFiles,first.managed,first.peak,first.progress.errors,'bytes',first.cache.bytes,first.timings)
  headers={Origin:base,'Content-Type':'application/json','X-CodeAtlas-Session':first.serverId}

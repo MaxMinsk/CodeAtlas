@@ -79,11 +79,13 @@ static void CheckSnapshots()
     {
         var git = new GitSource(root.FullName);
         git.Run("init", "-q", "-b", "main");
+        CodeIndex Index(int workers) => CodeIndex.Build(git, git.Resolve("HEAD"),
+            Options.Parse(["--index-workers", workers.ToString()]), null, _ => {}, new ErrorSummary(), null, null, null);
         CodeIndex CommitAndIndex(string message)
         {
             git.Run("add", ".");
             git.Run("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "-qm", message);
-            return CodeIndex.Build(git, git.Resolve("HEAD"), new Options(), null, _ => {}, new ErrorSummary(), null, null, null);
+            return Index(1);
         }
         static byte[] Encode(CodeIndex index, CodeIndex? parent = null)
         {
@@ -130,6 +132,26 @@ static void CheckSnapshots()
             "Borrowed tokens or hints did not match the full index");
         Check(Value(parent).Id == oldId && parent.Files["C.cs"].Tokens[0].SequenceEqual(basis.Files["C.cs"].Tokens[0]),
             "Reading delta mutated the base snapshot");
+
+        // Span multiple windows, sharing declarations and pointing many callers
+        // at the same method. Include diagnostics so example order matters too.
+        File.WriteAllText(Path.Combine(root.FullName, "I.cs"), "interface I { int Read(); }");
+        for (int i = 0; i < 110; i++)
+        {
+            var source = $$"""
+                partial class Registry { public int Get{{i}}() => new Part{{i}}().Read(); }
+                class Part{{i}} : I { public int Read() { var value = B.Value(); return value + {{i}}; } }
+                """;
+            if (i % 13 == 0) source += $"\nclass Broken{i} : Missing{i} {{}}";
+            File.WriteAllText(Path.Combine(root.FullName, $"Part{i}.cs"), source);
+        }
+        var serial = CommitAndIndex("concurrent readers");
+        Check(serial.Errors > 0 && Value(serial).Usages.Count == 111, "Parallel fixture is incomplete");
+        Check(serial.Symbols.Single(s => s.Name == "Registry").Kind == "Class", "Partial type duplicated");
+        var digest = IndexProbe.Digest(serial);
+        foreach (int workers in new[] { 2, 4, 8 })
+            Check(IndexProbe.Digest(Index(workers)) == digest, $"Index changed with {workers} workers");
+        Console.WriteLine("PASS identical semantic results with 1, 2, 4 and 8 workers");
     }
     finally
     {
@@ -141,6 +163,11 @@ static void CheckSnapshots()
     }
 }
 
+if (args is ["profile", ..var profile])
+{
+    IndexProbe.Run(profile);
+    return;
+}
 CheckComparison();
 SemanticTests.Run();
 if (args is ["semantic"]) return;

@@ -143,7 +143,10 @@ sealed partial class CodeIndex(string sha)
             [CSharpCompilation.Create("CodeAtlasSnapshot",trees,
                 standard.Concat(options.Libraries).Distinct().Select(p=>MetadataReference.CreateFromFile(p)),settings)];
         var active = compilations.Where(c=>reuse==null || reuse.Rebuild.Contains(c.AssemblyName!)).ToArray();
-        Bind(active,active.Sum(c=>c.SyntaxTrees.Length),progress,diagnostics,reuse,unity);
+        // Reuse.Lookup performs copy-on-write on the previous graph. Only a full
+        // rebuild has read-only lookup tables throughout the reference pass.
+        int workers = reuse == null ? options.IndexWorkers : 1;
+        Bind(active,active.Sum(c=>c.SyntaxTrees.Length),progress,diagnostics,reuse,unity,workers);
         Diagnostics = diagnostics.Snapshot();
     }
 
@@ -154,7 +157,7 @@ sealed partial class CodeIndex(string sha)
         _ => s?.Kind.ToString() ?? ""
     };
 
-    private void Bind(CSharpCompilation[] compilations, int total, Action<Stage> progress, ErrorSummary diagnostics, Reuse? reuse, UnityGraph? unity)
+    private void Bind(CSharpCompilation[] compilations, int total, Action<Stage> progress, ErrorSummary diagnostics, Reuse? reuse, UnityGraph? unity, int workers)
     {
         var bySymbol = new Dictionary<ISymbol,SymbolEntry>(SymbolEqualityComparer.Default);
         var declarations = new Dictionary<(SyntaxTree,int),ISymbol>();
@@ -180,27 +183,35 @@ sealed partial class CodeIndex(string sha)
         reuse?.RestoreEdges();
         void Declare(CSharpCompilation compilation)
         {
-            foreach (var tree in compilation.SyntaxTrees)
+            OrderedTrees(compilation, workers, (tree, _) =>
             {
+                var found = new List<(ISymbol,Location,string)>();
                 var model = compilation.GetSemanticModel(tree);
-                if (done++ % 25 == 0) progress(new(1,done-1,total,LineCount,Symbols.Count,Errors,Skipped));
                 foreach (var node in tree.GetRoot().DescendantNodes())
                 {
                     if (node is not (BaseTypeDeclarationSyntax or BaseMethodDeclarationSyntax or PropertyDeclarationSyntax
-                    or VariableDeclaratorSyntax or ParameterSyntax or LocalFunctionStatementSyntax)) continue;
+                        or VariableDeclaratorSyntax or ParameterSyntax or LocalFunctionStatementSyntax)) continue;
                     var s = model.GetDeclaredSymbol(node);
                     if (s?.Locations.FirstOrDefault(l => l.SourceTree == tree && node.Span.Contains(l.SourceSpan)) is not {} loc) continue;
+                    found.Add((s,loc,s.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
+                }
+                return found;
+            }, (tree, found) =>
+            {
+                if (done++ % 25 == 0) progress(new(1,done-1,total,LineCount,Symbols.Count,Errors,Skipped));
+                foreach (var (s,loc,signature) in found)
+                {
                     declarations[(tree,loc.SourceSpan.Start)] = s;
                     if (bySymbol.ContainsKey(s)) continue;
                     int id = Symbols.Count;
-                    string name = Kind(s) == "Constructor" ? s.ContainingType.Name : s.Name;
-                    string signature = s.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
-                    var entry = new SymbolEntry(id,name,Kind(s),signature,At(loc,signature,Kind(s),id));
+                    string kind = Kind(s);
+                    string name = kind == "Constructor" ? s.ContainingType.Name : s.Name;
+                    var entry = new SymbolEntry(id,name,kind,signature,At(loc,signature,kind,id));
                     Symbols.Add(entry);
-                    if (entry.Kind is not ("Parameter" or "Local")) Files[tree.FilePath].Members.Add(id);
+                    if (kind is not ("Parameter" or "Local")) Files[tree.FilePath].Members.Add(id);
                     bySymbol[s] = entry;
                 }
-            }
+            });
         }
         foreach (var pair in bySymbol)
         {
@@ -235,7 +246,8 @@ sealed partial class CodeIndex(string sha)
             return reuse?.Lookup(s);
         }
         done = 0;
-        var hints = new TypeHints();
+        if (total > 0) progress(new(2,0,total,LineCount,Symbols.Count,Errors,Skipped,References));
+        var hintTables = Enumerable.Range(0,workers).Select(_=>new TypeHints()).ToArray();
         foreach (var name in reuse?.Graph.AssemblyOrder ?? active.Keys)
         {
             if (!active.TryGetValue(name,out var compilation))
@@ -255,21 +267,12 @@ sealed partial class CodeIndex(string sha)
 
         void RecordReferences(CSharpCompilation compilation, ErrorSummary local)
         {
-            foreach (var tree in compilation.SyntaxTrees)
+            OrderedTrees(compilation, workers, (tree, worker) =>
             {
-                if (done++ % 10 == 0) progress(new(2,done-1,total,LineCount,Symbols.Count,Errors,Skipped,References));
+                var hints=hintTables[worker];
+                var edges=new List<(SymbolEntry Target,SymbolEntry? Caller,Hit Hit)>();
                 var model = compilation.GetSemanticModel(tree);
-                foreach (var diagnostic in model.GetDiagnostics())
-                {
-                    if (diagnostic.Severity != DiagnosticSeverity.Error) continue;
-                    // Use the compiler identity, never parse or export names from CS0012 messages.
-                    MissingKind? missing=diagnostic.Id=="CS0012" && unity!=null
-                        ? unity.MissingReference(compilation.GetUnreferencedAssemblyIdentities(diagnostic).FirstOrDefault()?.Name)
-                        : null;
-                    diagnostics.Add(diagnostic,tree.FilePath,missing);
-                    local.Add(diagnostic,tree.FilePath,missing);
-                    if (++Errors <= 3) Console.WriteLine($"Roslyn: {diagnostic.Id} at {tree.FilePath}:{diagnostic.Location.GetLineSpan().StartLinePosition.Line+1}");
-                }
+                var issues=model.GetDiagnostics();
                 var file = Files[tree.FilePath];
                 var tokens = file.Lines.Select(_ => new List<Piece>()).ToArray();
                 var root = tree.GetRoot();
@@ -301,10 +304,7 @@ sealed partial class CodeIndex(string sha)
                     var caller = model.GetEnclosingSymbol(token.SpanStart);
                     var owner = Lookup(caller);
                     var hit = At(token.GetLocation(), owner?.Signature ?? caller?.Name ?? "", entry.Kind,entry.Id);
-                    entry.Usages.Add(hit);
-                    References++;
-                    if (s is IMethodSymbol && owner != null)
-                        owner.Calls.Add(hit with { Label = entry.Signature });
+                    edges.Add((entry,s is IMethodSymbol?owner:null,hit));
                 }
                 // "new T()" references both the type and the specific constructor overload.
                 foreach (var creation in root.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
@@ -315,9 +315,7 @@ sealed partial class CodeIndex(string sha)
                     var token = creation is ObjectCreationExpressionSyntax explicitNew
                         ? explicitNew.Type.GetLastToken() : creation.NewKeyword;
                     var hit = At(token.GetLocation(), owner?.Signature ?? "", ctor.Kind, ctor.Id);
-                    ctor.Usages.Add(hit);
-                    References++;
-                    owner?.Calls.Add(hit with { Label = ctor.Signature });
+                    edges.Add((ctor,owner,hit));
                     // Keep T clickable as a type. The "new" keyword links to the constructor.
                     var pos = creation.NewKeyword.GetLocation().GetLineSpan().StartLinePosition;
                     var pieces = tokens[pos.Line];
@@ -332,8 +330,29 @@ sealed partial class CodeIndex(string sha)
                     file.Tokens[i] = tokens[i].ToArray();
                 }
                 file.Hints=hints.FinishFile();
-                Preview?.Complete(file);
-            }
+                return (issues,edges,file);
+            }, (tree,result) =>
+            {
+                foreach (var diagnostic in result.issues)
+                {
+                    if (diagnostic.Severity != DiagnosticSeverity.Error) continue;
+                    // Use the compiler identity, never parse or export names from CS0012 messages.
+                    MissingKind? missing=diagnostic.Id=="CS0012" && unity!=null
+                        ? unity.MissingReference(compilation.GetUnreferencedAssemblyIdentities(diagnostic).FirstOrDefault()?.Name)
+                        : null;
+                    diagnostics.Add(diagnostic,tree.FilePath,missing);
+                    local.Add(diagnostic,tree.FilePath,missing);
+                    if (++Errors <= 3) Console.WriteLine($"Roslyn: {diagnostic.Id} at {tree.FilePath}:{diagnostic.Location.GetLineSpan().StartLinePosition.Line+1}");
+                }
+                foreach (var (target,caller,hit) in result.edges)
+                {
+                    target.Usages.Add(hit);
+                    caller?.Calls.Add(hit with { Label = target.Signature });
+                }
+                References+=result.edges.Count;
+                Preview?.Complete(result.file);
+                if (++done % 10 == 0) progress(new(2,done,total,LineCount,Symbols.Count,Errors,Skipped,References));
+            });
         }
     }
 

@@ -19,6 +19,7 @@ sealed class Options
     public int WatchPrs { get; private set; }
     public int Watch { get; private set; }
     public int MaxKiB { get; private set; } = 1024;
+    public int IndexWorkers { get; private set; } = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
     public List<string> ReviewRepos { get; } = [];
     public bool Offline { get; private set; }
     public bool GithubGitAuth { get; private set; }
@@ -48,6 +49,7 @@ sealed class Options
           --export-unity-refs DIR
                                save a portable reference pack from --unity-refs and exit
           --max-kib 1024       skip larger blobs
+          --index-workers N    full semantic analysis parallelism, 1..16 (default: half the logical CPUs, up to 4)
           --text-only          only file and text search, no semantic graph
           --watch-prs 90       poll GitHub origin and prepare the two latest open PRs
                                in a separate local cache (30..86400 seconds, opt in)
@@ -112,6 +114,7 @@ sealed class Options
                 case "--watch-prs": o.WatchPrs = Number(30,86400); break;
                 case "--watch": o.Watch = Number(0,86400); break;
                 case "--max-kib": o.MaxKiB = Number(1,65536); break;
+                case "--index-workers": o.IndexWorkers = Number(1,16); break;
                 case "--port": o.Port = Number(1024,65535); explicitPort=true; break;
                 case "--text-only": o.TextOnly = true; break;
                 case "--cache-dir": o.CacheDir = Path.GetFullPath(Value(),root); break;

@@ -1,0 +1,126 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+static void Check(bool success, string message)
+{
+    if (!success) throw new InvalidOperationException(message);
+}
+
+static void Throws<T>(Action action) where T : Exception
+{
+    try { action(); }
+    catch (T) { return; }
+    throw new InvalidOperationException($"Expected {typeof(T).Name}");
+}
+
+static void CheckHints()
+{
+    var compilation = CSharpCompilation.Create("Hints",
+        [CSharpSyntaxTree.ParseText("class C { public T Echo<T>(T value) => value; }")],
+        [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+    var method = (IMethodSymbol)compilation.GetTypeByMetadataName("C")!.GetMembers("Echo").Single();
+    var text = compilation.GetSpecialType(SpecialType.System_String);
+    var nullable = text.WithNullableAnnotation(NullableAnnotation.Annotated);
+    var echo = method.Construct(nullable);
+    var hints = new TypeHints();
+    Check(hints.Add(null, null, false) == 0, "Unbound symbol received a hint");
+    Check(hints.Add(compilation.CreateErrorTypeSymbol(null, "Missing", 0), null, true) == 0, "Error type leaked");
+    Check(hints.Add(echo, null, false) == 1 && hints.Add(echo, null, false) == 1, "Repeated hint was not shared");
+    Check(hints.Add(text, null, true) == 2 && hints.Add(nullable, null, true) == 3, "Lost nullability");
+    var file = hints.FinishFile();
+    Check(file[0].Type == "string?" && file[0].Signature!.Contains("Echo<string?>"), "Generic return type lost");
+    Check(file[1].Type == "string" && file[2].Type == "string?", "Incorrect local type");
+    Check(hints.Add(text, null, true) == 1 && hints.FinishFile().Length == 1, "Hint IDs crossed files");
+}
+
+static void CheckComparison()
+{
+    const string original = "class C { int F() => 1; }";
+    static SemanticComparison Compare(string line, CancellationToken token = default) =>
+        SemanticComparer.Compare("C.cs", [original], [line], new CSharpParseOptions(), token, [new(1, 1, 1, 1)]);
+    foreach (var (line, kind) in new[] {
+        (original, "unchanged"), (original + " // note", "comments"),
+        (original.Replace("=> 1", "=>1"), "format"), (original.Replace("1", "2"), "modified") })
+    {
+        var result = Compare(line);
+        Check(result.Parsed && result.Kind == kind && result.BlockKinds!.Single() == kind, $"Expected {kind}");
+    }
+    Check(Compare("class C {") is { Parsed: false, Kind: "modified", BlockKinds: ["modified"] }, "Invalid C# hidden");
+    Throws<OperationCanceledException>(() => Compare(original, new CancellationToken(true)));
+}
+
+static void CheckSnapshots()
+{
+    var root = Directory.CreateTempSubdirectory("atlas-codec-");
+    try
+    {
+        var git = new GitSource(root.FullName);
+        git.Run("init", "-q", "-b", "main");
+        CodeIndex CommitAndIndex(string message)
+        {
+            git.Run("add", ".");
+            git.Run("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "-qm", message);
+            return CodeIndex.Build(git, git.Resolve("HEAD"), new Options(), null, _ => {}, new ErrorSummary(), null, null, null);
+        }
+        static byte[] Encode(CodeIndex index, CodeIndex? parent = null)
+        {
+            using var stream = new MemoryStream();
+            index.WriteSnapshot(stream, "test", parent);
+            return stream.ToArray();
+        }
+        CodeIndex Decode(byte[] bytes, string sha, CodeIndex? parent = null, string key = "test")
+        {
+            using var stream = new MemoryStream(bytes);
+            return CodeIndex.ReadSnapshot(stream, key, sha, git, parent);
+        }
+        File.WriteAllText(Path.Combine(root.FullName, "B.cs"), "public class B { public static int Value() => 7; }");
+        File.WriteAllText(Path.Combine(root.FullName, "C.cs"), "class C { int Run() => B.Value(); }");
+        var basis = CommitAndIndex("base");
+        var snapshot = Encode(basis);
+        Throws<InvalidDataException>(() => Decode(snapshot, basis.Sha, key: "other"));
+        var parent = Decode(snapshot, basis.Sha);
+        parent.Profile = "test";
+        parent.CacheIdentity = "cache-1";
+        static SymbolEntry Value(CodeIndex index) => index.Symbols.Single(s => s.Name == "Value");
+        var oldId = Value(parent).Id;
+        Check(Value(parent).Usages.Single().File == "C.cs", "Missing cross-file usage");
+        Check(parent.Files["C.cs"].Tokens[0].SequenceEqual(basis.Files["C.cs"].Tokens[0]), "Token mismatch");
+
+        // Insert before both files so borrowed call sites must change IDs.
+        File.WriteAllText(Path.Combine(root.FullName, "A.cs"), "class A {}");
+        var head = CommitAndIndex("insert");
+        Check(Value(head).Id != oldId, "Fixture did not renumber symbols");
+        var delta = Encode(head, parent);
+        parent.CacheIdentity = "cache-2";
+        Throws<InvalidDataException>(() => Decode(delta, head.Sha, parent));
+        parent.CacheIdentity = "cache-1";
+        var restored = Decode(delta, head.Sha, parent);
+        Check(restored.Symbols.Count == head.Symbols.Count, "Missing symbols");
+        foreach (var expected in head.Symbols)
+        {
+            var actual = restored.Symbols[expected.Id];
+            Check(actual.Declaration == expected.Declaration && actual.Usages.SequenceEqual(expected.Usages)
+                && actual.Calls.SequenceEqual(expected.Calls), $"Incorrect edges for {expected.Name}");
+        }
+        var file = restored.Files["C.cs"];
+        Check(file.Tokens[0].SequenceEqual(head.Files["C.cs"].Tokens[0]) && file.Hints.SequenceEqual(head.Files["C.cs"].Hints),
+            "Borrowed tokens or hints did not match the full index");
+        Check(Value(parent).Id == oldId && parent.Files["C.cs"].Tokens[0].SequenceEqual(basis.Files["C.cs"].Tokens[0]),
+            "Reading delta mutated the base snapshot");
+    }
+    finally
+    {
+        // Windows Git marks loose objects as read-only.
+        if (OperatingSystem.IsWindows())
+            foreach (var file in root.EnumerateFiles("*", SearchOption.AllDirectories))
+                if (file.IsReadOnly) file.IsReadOnly = false;
+        root.Delete(recursive: true);
+    }
+}
+
+CheckHints();
+Console.WriteLine("PASS TypeHints");
+CheckComparison();
+Console.WriteLine("PASS SemanticComparer");
+CheckSnapshots();
+Console.WriteLine("PASS SnapshotCodec and ReviewDelta");

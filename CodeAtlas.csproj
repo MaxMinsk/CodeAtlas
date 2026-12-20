@@ -10,9 +10,10 @@
     <PlatformTarget Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">AnyCPU</PlatformTarget>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ImplicitUsings>enable</ImplicitUsings>
-    <DefaultItemExcludes>$(DefaultItemExcludes);Sample/**;.atlas/**;node_modules/**;desktop/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Sample/**;.atlas/**;node_modules/**;desktop/**;tests/Unit/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="CodeAtlas.Unit" />
     <Content Update="wwwroot/**/*" CopyToOutputDirectory="PreserveNewest" />
     <Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.dll" />
     <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" />

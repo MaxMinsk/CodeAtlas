@@ -1,4 +1,5 @@
 import {projectMenu} from './projects.js'
+import {desktop} from './desktop.js'
 import {readRepositorySetting} from './repository-settings.js'
 import {bindTypeHints,installHover} from './hover.js'
 import {createFileFind} from './file-find.js'
@@ -704,7 +705,6 @@ function branches(){
   const selection=root.querySelector('.branchSelection')
   const fetchOrigin=root.querySelector('.branchFetch button'),fetchTime=root.querySelector('.branchFetch span')
   const confirm=root.querySelector('.branchConfirm'),apply=confirm.querySelector('[data-apply]')
-  const desktop=window.__TAURI__?.core?.invoke
   const fetchAllowed=snapshot.stats.canFetch===true
   fetchOrigin.hidden=!fetchAllowed
   let fetching=false,changing=false,pending,waitingFor
@@ -801,7 +801,7 @@ function branches(){
       waitingFor=branch
       let persisted=false
       if(desktop){
-        try{await desktop('save_default_branch',{branch});persisted=true}
+        try{await desktop.saveDefaultBranch(branch);persisted=true}
         catch{/* The running backend has already switched. Keep the scope explicit. */}
       }
       const message=desktop&&!persisted?'Could not save project settings. '+branch+' is the default only until restart.':
@@ -1328,8 +1328,8 @@ async function saveReport(){
     footer.prepend(note)
   }
   try{
-    if(window.__TAURI__?.core?.invoke){
-      if(await window.__TAURI__.core.invoke('export_diagnostics',uiFailures))notify('Saved locally. Review the ZIP before sharing.')
+    if(desktop){
+      if(await desktop.exportDiagnostics(uiFailures))notify('Saved locally. Review the ZIP before sharing.')
     }else{
       const response=await fetch('/api/diagnostics.zip',{cache:'no-store'})
       if(!response.ok||!response.headers.get('content-type')?.includes('application/zip'))throw Error()
@@ -1357,7 +1357,7 @@ function settings(){
   const root=dialog.querySelector('.settings'), panel=root.querySelector('.settingsPanel')
   function appearance(){
     panel.innerHTML=`<atlas-themes></atlas-themes>
-      <p class="settingsNote">${window.__TAURI__?.core?.invoke?'Theme applies to all projects. Editor settings are saved for this project address.':'Appearance is saved in this browser for this project address.'}</p>
+      <p class="settingsNote">${desktop?'Theme applies to all projects. Editor settings are saved for this project address.':'Appearance is saved in this browser for this project address.'}</p>
       <div class="settingsPreference"><span>Editor font size</span><div class="fontControls">${btn('smaller','Decrease font size','minus')}
       <output id="fontSize" aria-live="polite">${parseInt(getComputedStyle(code).fontSize)} px</output>${btn('bigger','Increase font size','','＋')}
       <button id="fontReset" type="button" data-action="resetFont" ${options.size?'':'disabled'}>Reset</button></div></div>
@@ -1894,7 +1894,7 @@ if(setProjectName){
   backToProjects.hidden=false
   backToProjects.onclick=async()=>{
     backToProjects.disabled=true
-    try{await window.__TAURI__.core.invoke('show_projects',{action:'projects',closeEditor:true})}
+    try{await desktop.showProjects('projects',true)}
     catch{toast('Could not return to Projects. Close this project window to return to the launcher.')}
     finally{backToProjects.disabled=false}
   }

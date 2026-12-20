@@ -25,11 +25,12 @@ export function findMatches(lines,query,sensitive=false,anchor={line:1,col:1}){
 // Ranges leave the original markup, click targets and selections intact.
 export function lineRanges(pre,row,length,visit){
   const walker=document.createTreeWalker(pre,NodeFilter.SHOW_TEXT)
-  let node=walker.nextNode(),offset=0
+  const nextText=()=>/** @type {Text|null} */(walker.nextNode())
+  let node=nextText(),offset=0
   function seek(position,start=false){
     while(node&&(start?offset+node.length<=position:offset+node.length<position)){
       offset+=node.length
-      node=walker.nextNode()
+      node=nextText()
     }
     return node
   }
@@ -45,10 +46,11 @@ export function lineRanges(pre,row,length,visit){
 }
 
 export function createFileFind({code,getFile,cursor,showSource,visit}){
-  const bar=document.querySelector('#fileFind')
+  const bar=document.getElementById('fileFind')
+  const button=id=>/** @type {HTMLButtonElement} */(bar.querySelector('#'+id))
   const input=bar.querySelector('input'),label=bar.querySelector('[role=status]')
-  const prev=bar.querySelector('#findPrev'),next=bar.querySelector('#findNext')
-  const matchCase=bar.querySelector('#findCase')
+  const prev=button('findPrev'),next=button('findNext')
+  const matchCase=button('findCase')
   let matches,active=-1,anchor,frame
   const registry=globalThis.CSS?.highlights
   function clear(){
@@ -159,6 +161,6 @@ export function createFileFind({code,getFile,cursor,showSource,visit}){
   }
   prev.onclick=()=>{select(active-1);input.focus()}
   next.onclick=()=>{select(active+1);input.focus()}
-  bar.querySelector('#findClose').onclick=()=>close(true)
+  button('findClose').onclick=()=>close(true)
   return {open,close,refresh,visible:()=>!bar.hidden,query:()=>bar.hidden?'':input.value}
 }

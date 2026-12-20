@@ -2,7 +2,7 @@
   "type": "module",
   "scripts": {
     "lint": "eslint \"wwwroot/*.js\" \"desktop/ui/*.js\" \"tests/*.mjs\" \"frontend/*.mjs\" && tsc -p jsconfig.json",
-    "test:quick": "node --test tests/file-find.mjs tests/drafts.mjs tests/review-navigation.mjs tests/diff-preferences.mjs tests/diff-pairing.mjs tests/repository-settings.mjs tests/assembly-groups.mjs tests/assembly-map.mjs tests/commit-graph.mjs && node tests/markdown.mjs",
+    "test:quick": "node --test tests/file-find.mjs tests/drafts.mjs tests/review-navigation.mjs tests/review-assemblies.mjs tests/editor-desktop.mjs tests/diff-preferences.mjs tests/diff-pairing.mjs tests/repository-settings.mjs tests/assembly-groups.mjs tests/assembly-map.mjs tests/commit-graph.mjs && node tests/markdown.mjs",
     "assets:markdown": "node frontend/build-vendor.mjs",
     "assets:icons": "node frontend/build-icons.mjs",
     "desktop:prepare": "node desktop/build.mjs prepare",

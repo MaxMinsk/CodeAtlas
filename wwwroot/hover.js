@@ -78,7 +78,7 @@ export function installHover(){
   }
   document.addEventListener('pointerover',e=>{
     if(e.pointerType==='touch'||e.buttons)return
-    const token=e.target?.closest?.('[data-type-hint],.md-document a[data-md-destination]')
+    const token=e.target instanceof Element?e.target.closest('[data-type-hint],.md-document a[data-md-destination]'):null
     if(token===active)return
     hide()
     if(!token)return

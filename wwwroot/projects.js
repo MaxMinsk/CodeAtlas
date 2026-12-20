@@ -1,7 +1,8 @@
+import {desktop} from './desktop.js'
+
 // Only the native launcher owns paths, credentials and project configuration.
 export function projectMenu({icon,esc}){
-  const invoke=window.__TAURI__?.core?.invoke
-  if(!invoke)return null
+  if(!desktop)return null
   const brand=document.querySelector('header .brand')
   const trigger=document.createElement('button')
   trigger.className='projectPicker'
@@ -58,7 +59,7 @@ export function projectMenu({icon,esc}){
     input.oninput=render
     select(0)
     try{
-      const result=await invoke('project_switcher')
+      const result=await desktop.listProjects()
       if(seq!==generation||!dialog.open)return
       projects=result.projects
       render()
@@ -114,8 +115,8 @@ export function projectMenu({icon,esc}){
     notice.textContent='Opening…'
     notice.hidden=false
     try{
-      if(button.dataset.project)await invoke('switch_project',{id:button.dataset.project})
-      else await invoke('show_projects',{action:button.dataset.show})
+      if(button.dataset.project)await desktop.switchProject(button.dataset.project)
+      else await desktop.showProjects(button.dataset.show)
       if(seq===generation)dialog.close()
     }catch(reason){if(seq===generation&&dialog.open)error(reason)}
     finally{loading=false}

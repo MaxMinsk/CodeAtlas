@@ -16,6 +16,7 @@ import {reviewPositions} from './review-position.js'
 import {pickPullCommit} from './pull-commits.js'
 import {commitGraph,captureLog,restoreLog} from './commit-graph.js'
 import {reviewFileLayout,reviewFileTree,renderFileTree} from './review-files.js'
+import {assemblyFile,assemblyPaths,assemblyOwners,mapRequests} from './review-assemblies.js'
 
 const draftPrefix='atlas.reviewDraft.'
 // CodeAtlas issues a new provider ID even when switching back to the same verified login.
@@ -168,7 +169,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   const cache=reviewCache(()=>getStatus().stats.serverId)
   const revisions=reviewQueue(request)
   let listRead,detailRead,fileRead,opening,checking,stale,latestMonitor
-  let graphRequest,graphOpen=false
+  const graphRequests=mapRequests()
+  let graphOpen=false
   function leaveFile(){
     diffView?.closeFind?.()
     savePosition()
@@ -180,8 +182,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     opening=null
   }
   function leaveDetail(){
-    graphRequest?.abort()
-    graphRequest=null
+    graphRequests.cancel()
     backSteps.length=forwardSteps.length=0
     outside=-1
     unreadEnd=false
@@ -338,47 +339,31 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     return row.number?{id,number:row.number,repo:row.repo,source:row.source,
       ...(pullHead?{pullHead}:{})}:{id}
   }
-  const assemblyFile=p=>/\.(cs|asmdef|asmref)$/i.test(p)
   async function changedAssemblies(parent=false){
     const data=details,row=selected
     const sha=parent?data?.parent:localRevision()
     if(!sha||obsolete||!assemblies||graphOpen)return
-    const paths=data.files.map(f=>parent?f.status==='added'?null:f.previousPath||f.path:
-      f.status==='removed'?null:f.path)
-    const files=[...new Set(paths.filter(assemblyFile))]
-    if(!files.length)return
+    const {paths,unique,omitted}=assemblyPaths(data.files,parent)
+    if(!unique.length)return
     const button=find('[data-rv="'+(parent?'parent-map':'change-map')+'"]')
     const notice=find('.rv-notice')
-    if(button.dataset.waiting){
-      graphRequest?.abort()
-      return
-    }
-    graphRequest?.abort()
-    const controller=graphRequest=new AbortController()
-    const {signal}=controller
+    const task=graphRequests.start(button)
+    if(!task)return
+    const {signal}=task
     const current=()=>active()&&!obsolete&&data===details&&!signal.aborted&&blockedAccount!==data&&stale!==data
     const report=label=>{
       if(!current())return
       button.textContent=short(sha)+' · '+label+' ×'
     }
-    const original=button.innerHTML
-    button.dataset.waiting='true'
-    button.title='Cancel opening the assembly map'
     try{
       report('Preparing…')
       await readyRevision({params:revisionParams(sha,row),current,request,getStatus,queue:revisions,onMonitor:monitor},report)
-      const owners=[]
-      for(let i=0;i<files.length;i+=500){
-        const result=await request('assembly-owners',{sha},files.slice(i,i+500),signal)
-        if(!current()||result.sha!==sha)throw Error('Snapshot changed. Reopen the map.')
-        owners.push(...result.owners)
-      }
-      const changed=new Map()
-      for(const name of owners)if(name)changed.set(name,(changed.get(name)||0)+1)
+      const {changed,partial,focus}=await assemblyOwners(unique,sha,request,signal,current)
+      if(!current())return
       if(!changed.size)throw Error('No active assemblies own the changed files at '+short(sha)+'.')
       graphOpen=true
-      await assemblies(owners[files.indexOf(paths[focused])]||changed.keys().next().value,{
-        sha,changed,view,partial:data.truncated||owners.includes(null)||data.files.some((f,i)=>!paths[i]&&assemblyFile(f.path)),
+      await assemblies(focus(paths[focused]),{
+        sha,changed,view,partial:data.truncated||partial||omitted,
         label:parent?'Parent':data.pull?'PR #'+row.number:'Commit',
         restore(){graphOpen=false;if(active())nav.show(find('.rv-top'),view)},
         openFile:path=>current()&&browse(1,{file:path},sha)
@@ -388,10 +373,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       notice.hidden=false
       notice.textContent=error.status===404?'No Unity graph at '+short(sha)+'.':error.message
     }finally{
-      if(graphRequest===controller)graphRequest=null
-      delete button.dataset.waiting
-      button.removeAttribute('title')
-      button.innerHTML=original
+      task.finish()
     }
   }
   function searchRevision(mode){

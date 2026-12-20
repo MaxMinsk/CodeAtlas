@@ -56,5 +56,6 @@ jobs:
       - name: Test Tauri against the current backend
         run: |
           npm run desktop:prepare
+          node tests/distribution.mjs desktop/backend
           cargo test --locked --manifest-path desktop/Cargo.toml --features custom-protocol
           node tests/launcher-acl.mjs

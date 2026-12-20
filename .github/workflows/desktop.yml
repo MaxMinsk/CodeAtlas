@@ -86,6 +86,7 @@ jobs:
           node tests/unity-plugins.mjs .atlas/test-backend/CodeAtlas.dll
           node tests/unity-fallback.mjs .atlas/test-backend/CodeAtlas.dll
           npm run desktop:prepare
+          node tests/distribution.mjs desktop/backend
           host=desktop/backend/CodeAtlas
           if [[ "$RUNNER_OS" == Windows ]]; then host="$host.exe"; fi
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -230,6 +231,7 @@ jobs:
           hdiutil detach "$mount"
           trap - EXIT
           host="$app/Contents/Resources/backend/CodeAtlas"
+          node tests/distribution.mjs "$app/Contents/Resources/backend"
           test -x "$host"
           if [[ "${CODEATLAS_SIGNED:-}" == 1 ]]; then
             codesign --verify --deep --strict "$app"

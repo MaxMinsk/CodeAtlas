@@ -1,0 +1,86 @@
+name: Verify local distribution
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+          - runner: macos-15
+            arch: arm64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Extract only the committed source tree
+        run: |
+          test "$(node -p process.arch)" = "${{ matrix.arch }}"
+          node tests/repository-hygiene.mjs
+          source_dir="$RUNNER_TEMP/source"
+          if [[ "$RUNNER_OS" == Windows ]]; then source_dir=$(cygpath -u "$source_dir"); fi
+          mkdir "$source_dir"
+          git archive --format=tar 'HEAD^{tree}' | tar -xf - -C "$source_dir"
+          cd "$source_dir"
+          test ! -e .git
+          rustup default stable
+          npm ci
+          npm run test:quick
+          dotnet run -c Release --no-launch-profile -- --benchmark
+          dotnet run --project tests/Unit -c Release
+          npm run desktop:prepare
+          node tests/distribution.mjs desktop/backend
+      - name: Build and install the Windows package in the disposable runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'source')
+          npm run desktop:bundle -- --no-sign
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem -LiteralPath 'desktop/target/release/bundle/nsis' -Filter '*.exe' -File)
+          if ($files.Count -ne 1) { throw 'Expected one installer' }
+          $app = Join-Path $env:RUNNER_TEMP 'CodeAtlas Install'
+          $installer = Start-Process -FilePath $files[0].FullName -ArgumentList "/S /D=$app" -WindowStyle Hidden -Wait -PassThru
+          if ($installer.ExitCode) { throw "NSIS returned $($installer.ExitCode)" }
+          $backend = Join-Path $app 'backend'
+          node tests/distribution.mjs $backend
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node tests/desktop.mjs (Join-Path $backend 'CodeAtlas.exe')
+      - name: Build, mount and copy the application from the Mac image
+        if: runner.os == 'macOS'
+        run: |
+          cd "$RUNNER_TEMP/source"
+          APPLE_SIGNING_IDENTITY=- npm run desktop:bundle
+          shopt -s nullglob
+          images=(desktop/target/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          mount="$RUNNER_TEMP/codeatlas-disk"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${images[0]}"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$RUNNER_TEMP/CodeAtlas.app"
+          ditto "$mount/CodeAtlas.app" "$app"
+          hdiutil detach "$mount"
+          trap - EXIT
+          backend="$app/Contents/Resources/backend"
+          lipo "$backend/CodeAtlas" -verify_arch arm64
+          node tests/distribution.mjs "$backend"
+          node tests/desktop.mjs "$backend/CodeAtlas"

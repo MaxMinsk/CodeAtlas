@@ -14,6 +14,9 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);Sample/**;.atlas/**;node_modules/**;desktop/**;tests/Unit/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The SDK includes every JSON file as web content, even local tooling configuration. -->
+    <Content Remove="**/*.json;**/*.config" />
+    <Content Include="wwwroot/**/*.json" />
     <None Update="LICENSE;THIRD_PARTY_NOTICES.md" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="CodeAtlas.Unit" />
     <Content Update="wwwroot/**/*" CopyToOutputDirectory="PreserveNewest" />

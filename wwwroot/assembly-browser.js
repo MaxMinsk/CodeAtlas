@@ -22,6 +22,7 @@ const paths={
 const glyph=id=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[id]+'"/></svg>'
 const types=['Runtime','Editor','Tests']
 const fmt=n=>n.toLocaleString('en-US')
+const count=(n,label,plural=label+'s')=>fmt(n)+' '+(n===1?label:plural)
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const dot=i=>'<i class="dot" style="--col:'+colors[i]+'"></i>'
 
@@ -34,7 +35,7 @@ export function assemblyBrowser({icon,openFile,onClose,onSelect}){
     session.host.replaceChildren()
     session=null
   }
-  async function open({host,sha,name,assembly,context}){
+  async function open({host,sha,name,assembly,context,preferences,reveal}){
     close()
     const controller=new AbortController(),{signal}=controller
     session={host,controller}
@@ -58,7 +59,7 @@ export function assemblyBrowser({icon,openFile,onClose,onSelect}){
     root.id='atlas-space'
     root.innerHTML=markup
     host.replaceChildren(root)
-    session.dispose=mount(root,cache,{assembly,name,icon,onClose,onSelect,openFile,signal,context})
+    session.dispose=mount(root,cache,{assembly,name,icon,onClose,onSelect,openFile,signal,context,preferences,reveal})
   }
   return {open,close,active:()=>!!session}
 }
@@ -68,7 +69,7 @@ function warningsMarkup(warnings){
     warnings.map(w=>'<div>'+esc(w)+'</div>').join('')+'</details>':''
 }
 
-function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,openFile,signal,context}){
+function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,openFile,signal,context,preferences,reveal}){
   const $=s=>root.querySelector(s),all=s=>[...root.querySelectorAll(s)]
   for(const el of all('[data-icon]'))el.innerHTML=glyph(el.dataset.icon)
   const input=$('input'),results=$('.results'),links=$('.links'),selection=$('.selection')
@@ -85,10 +86,19 @@ function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,open
       '<option value="" disabled>Jump to change…</option>'+options+'</select></div>')
     $('.ag-changes select').onchange=e=>select(+e.target.value,true)
   }
+  const common=new Set(map.units.filter(n=>n.name.startsWith(preferences.prefix)).map(n=>n.i))
+  const excluded=preferences.ignore?common:null
   const initial=map.byName.get(assembly)||changed[0]||map.units.find(n=>n.path&&n.path===assembly)
-  const entry=initial||map.units.reduce((a,b)=>a.refs.length+a.used.length>=b.refs.length+b.used.length?a:b)
-  const state={clustered:map.units.length>=40&&map.groups.length>0,hidden:new Set(),expanded:new Set(),selected:entry.i,focus:false}
-  if(initial&&initial.group!=null&&state.clustered)state.expanded.add(initial.group)
+  const candidates=map.units.filter(n=>!excluded?.has(n.i))
+  const degree=node=>node.refs.length+node.used.length
+  const revealed=reveal&&excluded?.has(initial?.i)?initial.i:-1
+  const entry=initial&&(!excluded?.has(initial.i)||revealed>=0)?initial:
+    candidates.reduce((a,b)=>!a||degree(a)<degree(b)?b:a,null)
+  const state={clustered:map.units.length>=40&&map.groups.length>0,hidden:new Set(),expanded:new Set(),
+    selected:entry?.i,focus:false,excluded,revealed}
+  const allowed=id=>!state.excluded?.has(id)||id===state.revealed
+  const visible=id=>allowed(id)&&!state.hidden.has(map.units[id].type)
+  if(initial?.group!=null&&state.clustered&&allowed(initial.i)&&revealed<0)state.expanded.add(initial.group)
   const clusterToggle=$('[data-mode=groups]')
   clusterToggle.disabled=!map.groups.length
   if(clusterToggle.disabled)clusterToggle.title='No assemblies share a feature in this snapshot.'
@@ -119,7 +129,7 @@ function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,open
     const source=n.path?'<button data-op="open" title="'+esc(n.path)+'">'+icon('braces')+'Open .asmdef</button>':''
     selection.innerHTML='<div class="seltype">'+dot(n.type)+(cluster?'Constellation':types[n.type]+' assembly')+
       '<button data-op="close" title="Back to '+(context?'diff':'Code')+' (Esc)" aria-label="Back to '+(context?'diff':'Code')+'">'+icon('x')+'</button></div>'+
-      '<h2>'+esc(n.name)+'</h2><div class="summary">'+fmt(n.lines)+' lines<i>·</i>'+fmt(n.files)+' C# files</div>'+
+      '<h2>'+esc(n.name)+'</h2><div class="summary">'+count(n.lines,'line')+'<i>·</i>'+count(n.files,'C# file')+'</div>'+
       (cluster?'<div class="path">'+n.children.length+' assemblies · '+n.internal+' internal references</div>':
         '<div class="path">'+esc(n.path||'Predefined assembly')+'</div>')+
       '<div class="actions">'+back+expandButton+source+'</div>'
@@ -137,21 +147,37 @@ function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,open
     graph=map.project(state)
     if(!graph.current){state.hidden.clear();state.expanded.clear();graph=map.project(state)}
     if(context)for(const n of graph.nodes.values())n.changed=n.children.some(id=>context.changed.has(map.units[id].name))
-    state.selected=graph.current.i
+    state.selected=graph.current?.i
     for(const el of all('[data-mode]')){
       const mode=el.dataset.mode
+      if(mode==='focus')el.disabled=!graph.current
       el.setAttribute('aria-pressed',String(mode==='focus'?state.focus:mode==='groups'?state.clustered:!state.clustered&&!state.focus))
     }
-    $('.category').innerHTML=types.map((t,i)=>'<button data-type="'+i+'" aria-pressed="'+!state.hidden.has(i)+'" title="Show or hide '+t+'">'+dot(i)+t+'</button>').join('')
-    $('.counts').textContent=fmt(graph.visible)+' assemblies · '+fmt(graph.references)+' references'+
-      (state.clustered?' · '+[...graph.nodes.values()].filter(n=>n.members).length+' constellations':'')
-    details()
+    $('.category').innerHTML=types.map((t,i)=>'<button data-type="'+i+'" aria-pressed="'+!state.hidden.has(i)+'" title="Show or hide '+t+'">'+dot(i)+t+'</button>').join('')+
+      '<button data-op="common" aria-label="Ignore Common" aria-pressed="'+!!state.excluded+'" title="'+esc(preferences.prefix)+'… · '+fmt(common.size)+' matching assemblies · Change prefix in Project settings">Ignore Common</button>'
+    $('.counts').textContent=count(graph.visible,'assembly','assemblies')+' · '+count(graph.references,'reference')+
+      (state.clustered?' · '+count([...graph.nodes.values()].filter(n=>n.members).length,'constellation'):'')
+    if(graph.current)details()
+    else{
+      selection.innerHTML='<h2>No visible assemblies</h2><div class="path">Turn off Ignore Common or search for an assembly.</div>'
+      links.innerHTML=warningsMarkup(warnings)
+      onSelect?.('')
+    }
     canvas.run(graph)
   }
   function dismiss(){results.hidden=true;input.value='';input.blur()}
   function select(i,center=false){
     dismiss()
     const node=map.all[i]
+    if(!node.members&&state.excluded?.has(i)&&state.revealed!==i){
+      state.revealed=i
+      state.hidden.delete(node.type)
+      state.expanded.clear()
+      state.selected=i
+      render()
+      if(center)canvas.center(graph.current)
+      return
+    }
     if(node.members)state.clustered=true
     // From a collapsed group, a member click reveals that feature. From a
     // detail view, a sibling group opens in the overall dependency map.
@@ -180,7 +206,7 @@ function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,open
       state.clustered=true
       state.expanded=new Set([i])
       state.focus=false
-      state.selected=node.members.filter(id=>!state.hidden.has(map.units[id].type))
+      state.selected=node.members.filter(visible)
         .sort((a,b)=>map.units[b].lines-map.units[a].lines)[0]
     }
     render()
@@ -192,9 +218,10 @@ function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,open
   function find(){
     const value=input.value.trim().toLowerCase()
     const rank=n=>n.name.toLowerCase()===value?0:n.name.toLowerCase().endsWith('.'+value)?1:2
-    const found=map.all.filter(n=>n.name.toLowerCase().includes(value))
+    const found=map.all.filter(n=>n.name.toLowerCase().includes(value)&&
+      (!n.members||n.members.some(id=>!state.excluded?.has(id))))
       .sort((a,b)=>rank(a)-rank(b)||Number(!!a.members)-Number(!!b.members)||(b.lines||0)-(a.lines||0))
-    results.innerHTML=found.length?found.map(n=>row(n,n.members?'<small>Group</small>':'')).join(''):'<div class="none">No matching assemblies</div>'
+    results.innerHTML=found.length?found.map(n=>row(n,n.members?'<small>Group</small>':!allowed(n.i)?'<small>Hidden</small>':'')).join(''):'<div class="none">No matching assemblies</div>'
     results.hidden=false;results.scrollTop=0
   }
   root.onclick=e=>{
@@ -203,6 +230,13 @@ function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,open
     const {mode,op,node,type}=button.dataset
     if(node!=null)return select(+node,true)
     if(op==='close')return onClose()
+    if(op==='common'){
+      state.excluded=state.excluded?null:common
+      state.revealed=-1
+      preferences.setIgnore(!!state.excluded)
+      if(state.expanded.size&&!map.all[[...state.expanded][0]].members.some(visible))state.expanded.clear()
+      return render()
+    }
     if(op==='open')return openFile(graph.current.path)
     if(op==='expand')return expand(graph.current.i)
     if(op==='collapse')return collapse()
@@ -214,7 +248,7 @@ function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,open
     }
     if(mode==='focus')state.focus=!state.focus
     if(mode==='all'||mode==='groups'){
-      if(mode==='all'&&graph.current.members)state.selected=graph.current.children[0]
+      if(mode==='all'&&graph.current?.members)state.selected=graph.current.children[0]
       state.clustered=mode==='groups'
       state.focus=false
       state.expanded.clear()
@@ -222,13 +256,13 @@ function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,open
     if(type!=null){
       const i=Number(type)
       if(!state.hidden.delete(i)){
-        if(!map.units.some(n=>n.type!==i&&!state.hidden.has(n.type)))return
+        if(!map.units.some(n=>n.type!==i&&visible(n.i)))return
         state.hidden.add(i)
         if(state.expanded.size){
           const g=map.all[[...state.expanded][0]]
-          const visible=g.members.filter(id=>!state.hidden.has(map.units[id].type))
-          if(!visible.length)state.expanded.clear()
-          else if(graph.current.type===i)state.selected=visible[0]
+          const remaining=g.members.filter(visible)
+          if(!remaining.length)state.expanded.clear()
+          else if(graph.current?.type===i)state.selected=remaining[0]
         }
       }
     }

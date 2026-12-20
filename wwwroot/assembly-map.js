@@ -23,11 +23,11 @@ export function assemblyMap(assemblies){
     return {i,name,members:ids,type:3}
   })
   const all=units.concat(groups)
-  function project({clustered,expanded,focus,selected,hidden}){
+  function project({clustered,expanded,focus,selected,hidden,excluded=null,revealed=-1}){
     const nodes=new Map(),owner=new Map(),edges=[]
     for(const unit of units){
-      if(hidden.has(unit.type))continue
-      const id=clustered&&unit.group!=null&&!expanded.has(unit.group)?unit.group:unit.i
+      if(hidden.has(unit.type)||excluded?.has(unit.i)&&unit.i!==revealed)continue
+      const id=clustered&&unit.i!==revealed&&unit.group!=null&&!expanded.has(unit.group)?unit.group:unit.i
       owner.set(unit.i,id)
       if(!nodes.has(id))nodes.set(id,{...all[id],lines:0,files:0,children:[],refs:new Map(),used:new Map(),internal:0})
       const node=nodes.get(id)

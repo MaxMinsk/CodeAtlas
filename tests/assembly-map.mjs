@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {assemblyMap} from '../wwwroot/assembly-map.js'
-import {layout} from '../wwwroot/assembly-layout.js'
+import {createLayout} from '../wwwroot/assembly-layout.js'
+import {assemblyPreferences} from '../wwwroot/assembly-preferences.js'
 
 const map=assemblyMap([
   {name:'Features.Chat.Public',path:'Assets/Features/Chat/Public/F.asmdef',lines:3,files:1,references:['Core','Core','Missing']},
@@ -36,8 +37,64 @@ test('drilling keeps both direct neighbors, filtering recomputes counts without 
 
 test('force layout stays deterministic with a pinned assembly',()=>{
   const spec={points:[[0,20,false],[1,12,true],[2,15,false]],links:[[0,1,1]],aspect:1.6,center:0}
-  const positions=layout(spec)
-  assert.deepEqual(positions[0],[0,0,0])
-  assert.ok(positions.flat().every(Number.isFinite))
-  assert.deepEqual(layout(spec),positions)
+  const {coords,active}=createLayout(spec)()
+  assert.equal(active,false)
+  assert.deepEqual([...coords.slice(0,2)],[0,0])
+  assert.ok(coords.every(Number.isFinite))
+  assert.deepEqual(createLayout(spec)().coords,coords)
+})
+
+test('drag holds a node, transfers motion along an edge and eventually goes idle',()=>{
+  const step=createLayout({points:[[5,20,false],[1,12,false]],links:[[1,5]],aspect:1.6,center:-1})
+  const initial=step().coords
+  const drag={id:5,x:initial[0]+200,y:initial[1]}
+  const held=step(drag,12)
+  assert.equal(held.coords[0],drag.x)
+  assert.ok(held.coords[2]>initial[2]+3)
+  const released=step({...drag,release:true})
+  assert.ok(released.active)
+  assert.ok(released.coords[0]<drag.x)
+  assert.ok(released.coords[0]>drag.x-15)
+  const settled=step(null,100)
+  assert.equal(settled.active,false)
+  assert.deepEqual(step().coords,settled.coords)
+  assert.ok(settled.coords.every(Number.isFinite))
+})
+
+test('the Neighbors center returns smoothly and remains fixed when other nodes move',()=>{
+  const step=createLayout({points:[[2,9],[3,14]],links:[[2,3]],aspect:1.1,center:2})
+  step({id:2,x:100,y:50})
+  const {coords}=step({id:2,x:100,y:50,release:true})
+  assert.ok(coords[0]>0&&coords[0]<100)
+  assert.deepEqual([...step(null,100).coords.slice(0,2)],[0,0])
+  assert.deepEqual([...step({id:3,x:120,y:40}).coords.slice(0,2)],[0,0])
+})
+
+test('excluded members contribute no lines or edges and search reveals only the selected unit',()=>{
+  const excluded=new Set([0,1])
+  const filtered=view({excluded})
+  assert.equal(filtered.visible,3)
+  assert.equal(filtered.nodes.has(group),false)
+  const found=view({excluded,selected:0,revealed:0})
+  assert.equal(found.visible,4)
+  assert.equal(found.current.name,'Features.Chat.Public')
+  assert.equal(found.current.lines,3)
+  assert.equal(found.current.refs.get(2),1)
+  assert.equal(found.owner.has(1),false)
+  assert.equal(view({excluded:new Set([0,1,2,3,4])}).nodes.size,0)
+  assert.equal(view().visible,5)
+})
+
+test('prefix defaults and overrides are isolated per project with storage unavailable',()=>{
+  const a=assemblyPreferences({repositoryKey:'a'})
+  assert.equal(a.prefix,'Common.')
+  assert.equal(a.ignore,true)
+  a.setIgnore(false)
+  a.setPrefix(' Studio.Shared. ')
+  assert.equal(assemblyPreferences({repositoryKey:'a'}).prefix,'Studio.Shared.')
+  const b=assemblyPreferences({repositoryKey:'b'})
+  assert.equal(b.prefix,'Common.')
+  assert.equal(b.ignore,true)
+  a.setPrefix('  ')
+  assert.equal(a.prefix,'Common.')
 })

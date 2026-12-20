@@ -7,6 +7,7 @@ import {editorKeys,shortcut} from './editor-keys.js'
 import {createReviews} from './reviews.js'
 import {workspaceNav} from './workspace-nav.js'
 import {assemblyBrowser} from './assembly-browser.js'
+import {assemblyPreferences,assemblySettings} from './assembly-preferences.js'
 import {indexLabel} from './review-navigation.js'
 import {addLineActions,githubFileLink,placeMenu,selectedCode} from './line-menu.js'
 const $ = s => document.querySelector(s)
@@ -1244,7 +1245,9 @@ assemblyWorkspace.addEventListener('click',event=>{
   const tab=event.target.closest('.workspaceNav [data-rv]')
   if(tab)leaveAssemblies(tab.dataset.rv)
 })
-async function showAssemblies(name=file?.assembly||(file?.path.endsWith('.asmdef')?file.path:null),context=null){
+async function showAssemblies(name,context=null){
+  const reveal=!!name||!!context
+  name??=file?.assembly||(file?.path.endsWith('.asmdef')?file.path:null)
   if(assemblyWorkspace.open||!status?.stats.unityMode){
     context?.restore()
     return
@@ -1262,7 +1265,8 @@ async function showAssemblies(name=file?.assembly||(file?.path.endsWith('.asmdef
   assemblyWorkspace.showModal()
   selectAssembly(name)
   try{
-    await graph.open({host:$('#assemblyBrowser'),sha:context?.sha||status.sha,name:status.stats.name,assembly:name||null,context})
+    await graph.open({host:$('#assemblyBrowser'),sha:context?.sha||status.sha,name:status.stats.name,assembly:name||null,context,
+      reveal,preferences:assemblyPreferences(status.stats)})
   }catch(error){
     if(!assemblyWorkspace.open||error.name==='AbortError')return
     closeAssemblies()
@@ -1349,6 +1353,7 @@ function settings(){
   modal('Project settings',`<div class="settings">
     <div class="settingsNav" role="group" aria-label="Settings sections">
       <button type="button" data-settings-section="appearance" aria-pressed="true">Appearance</button>
+      ${status?.stats?.unityMode?'<button type="button" data-settings-section="assemblies" aria-pressed="false">Assemblies</button>':''}
       <button type="button" data-settings-section="git" aria-pressed="false">Git &amp; GitHub</button>
     </div>
     <section class="settingsPanel" aria-label="Appearance"></section>
@@ -1375,6 +1380,7 @@ function settings(){
     section.setAttribute('aria-pressed','true')
     panel.setAttribute('aria-label',section.textContent)
     if(section.dataset.settingsSection==='appearance')return appearance()
+    if(section.dataset.settingsSection==='assemblies')return assemblySettings(panel,status.stats)
     gitSettings(panel)
   })
 }

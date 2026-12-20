@@ -194,7 +194,7 @@ button+button.copy-location{margin-top:4px;border-top:1px solid var(--border);bo
 #toast{position:fixed;bottom:40px;left:50%;transform:translateX(-50%);padding:9px 15px;z-index:15}
 .pad{padding:12px}
 #overlay:has(.settings){width:min(510px,94vw)}
-.settingsNav{display:flex;gap:5px;padding:9px 15px;border-bottom:1px solid var(--border)}
+.settingsNav{display:flex;flex-wrap:wrap;gap:5px;padding:9px 15px;border-bottom:1px solid var(--border)}
 .settingsNav button{padding:6px 11px;color:var(--muted)}
 .settingsNav button[aria-pressed=true]{color:#e7efff;background:var(--select)}
 .settingsPanel{padding:10px 15px 15px}
@@ -218,7 +218,7 @@ button+button.copy-location{margin-top:4px;border-top:1px solid var(--border);bo
 .settingsAccount{padding:13px 3px 0}
 .settingsAccount label{display:block;margin-bottom:6px;font-weight:600}
 .settingsAccount>div{display:flex;align-items:center;gap:8px}
-.settingsAccount select{flex:1;min-width:0;height:33px;border:1px solid #515762;border-radius:5px;padding:0 7px;background:var(--bg);color:var(--text);font:inherit}
+.settingsAccount :is(select,input){flex:1;min-width:0;height:33px;border:1px solid #515762;border-radius:5px;padding:0 7px;background:var(--bg);color:var(--text);font:inherit}
 .settingsAccount select:focus-visible{outline:1px solid var(--accent)}
 .settingsAccount button{height:33px;padding:0 9px;color:#e7efff;background:var(--select)}
 .settingsAccount button:hover:enabled{background:#3e5682}

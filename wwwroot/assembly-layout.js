@@ -1,8 +1,8 @@
 import {forceSimulation,forceLink,forceManyBody,forceCollide,forceX,forceY} from './vendor/graph-force.js'
 
-// Calculate in world coordinates. Only the finished layout crosses the worker
-// boundary. Node labels and source paths never enter the force simulation.
-export function layout({points,links,aspect,center}){
+// Keep the simulation in world coordinates for the lifetime of this projection.
+// Labels and paths never enter the worker. Only x/y pairs cross on each tick.
+export function createLayout({points,links,aspect,center}){
   const density=Math.min(1,Math.sqrt(35/points.length))
   const spacing=28+68*density
   const k=Math.sqrt(Math.max(.55,Math.min(2.5,aspect)))
@@ -21,5 +21,35 @@ export function layout({points,links,aspect,center}){
     .force('collision',forceCollide(n=>n.r+spacing*.27).iterations(2))
   const ticks=nodes.length>800?44:90
   sim.alphaDecay(1-Math.pow(.003,1/ticks)).tick(ticks)
-  return nodes.map(n=>[n.id,n.x,n.y])
+  sim.alpha(0).alphaDecay(.073).velocityDecay(.36)
+  const byId=new Map(nodes.map(n=>[n.id,n]))
+  const anchor=byId.get(center)
+  let held
+  return function step(input,steps=1){
+    if(input){
+      const {id,x,y,release}=input
+      const n=byId.get(id)
+      if(held&&held!==n&&held!==anchor)held.fx=held.fy=null
+      held=release?null:n
+      n.x=x;n.y=y;n.vx=n.vy=0
+      n.fx=release&&n!==anchor?null:x
+      n.fy=release&&n!==anchor?null:y
+      sim.alpha(.22)
+    }
+    // Cooling also stops the loop if the pointer is held still.
+    for(let i=0;i<steps&&sim.alpha()>sim.alphaMin();i++){
+      if(anchor&&held!==anchor){
+        // The center of Neighbors is pinned. Ease it back instead of snapping.
+        anchor.fx*=.87;anchor.fy*=.87
+        if(sim.alpha()<.0011)anchor.fx=anchor.fy=0
+      }
+      sim.tick()
+    }
+    const coords=new Float64Array(nodes.length*2)
+    for(let i=0;i<nodes.length;i++){
+      coords[2*i]=nodes[i].x
+      coords[2*i+1]=nodes[i].y
+    }
+    return {coords,active:sim.alpha()>sim.alphaMin()}
+  }
 }

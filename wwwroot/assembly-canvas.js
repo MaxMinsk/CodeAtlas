@@ -1,18 +1,20 @@
 import {paint,nebula} from './assembly-renderer.js'
+import {assemblyMotion} from './assembly-motion.js'
 
 export function assemblyCanvas(sky,{select,expand,collapse,point,drill}){
   const $=s=>sky.querySelector(s)
-  const canvas=$('.network'),hint=$('.hint')
-  let graph,hover=-1,drag,worker,request=0,frame,backTimer,hit=()=>-1
+  const canvas=$('.network'),hint=$('.hint'),output=$('output')
+  let graph,hover=-1,drag,motion,move,frame,backTimer,pendingCenter,hit=()=>-1
   const view={w:0,h:0,zoom:1,panX:0,panY:0}
   const home=()=>Object.assign(view,{zoom:1,panX:0,panY:0})
   function draw(){
     if(!graph?.current||!graph.ready)return
     hit=paint(sky,graph,view,hover)
-    $('output').textContent=Math.round(view.zoom*100)+'%'
+    const zoom=Math.round(view.zoom*100)+'%'
+    if(output.textContent!==zoom)output.textContent=zoom
   }
   function schedule(){
-    if(!frame)frame=requestAnimationFrame(()=>{frame=0;draw()})
+    if(!frame)frame=requestAnimationFrame(time=>{frame=0;motion?.tick(time);draw()})
   }
   function pointAt(id){
     hover=id
@@ -33,56 +35,56 @@ export function assemblyCanvas(sky,{select,expand,collapse,point,drill}){
   }
   function run(next){
     graph=next
-    worker?.terminate()
-    const nonce=++request
+    motion?.dispose()
+    motion=null
     graph.ready=false
-    hit=()=>-1;drag=null
+    hit=()=>-1;drag=null;pendingCenter=null
+    canvas.style.cursor='grab'
     home();pointAt(-1)
     const {w,h}=view
-    if(!w||!h)return
+    if(!w||!h||!graph.current){
+      canvas.getContext('2d').clearRect(0,0,w,h)
+      $('.waiting').hidden=true
+      return
+    }
     const items=[...graph.nodes.values()].sort((a,b)=>b.lines-a.lines||a.i-b.i)
     const max=Math.max(1,items[0].lines)
     for(const n of items)n.radius=5+34*Math.sqrt(n.lines/max)
     const spec={points:items.map(n=>[n.i,n.radius,graph.expanded.has(n.group)]),
       links:graph.edges,aspect:w/h,center:next.focus?graph.current.i:-1}
-    const done=positions=>{
-      if(request!==nonce)return
-      worker?.terminate()
-      const pad=w<426?105:62,bottom=w<426?100:75
-      let left=Infinity,right=-Infinity,top=Infinity,low=-Infinity
-      for(const [id,x,y] of positions){
-        const r=graph.nodes.get(id).radius
-        left=Math.min(left,x-r);right=Math.max(right,x+r)
-        top=Math.min(top,y-r);low=Math.max(low,y+r)
-      }
-      const scale=Math.min(1.65,Math.max(.01,(w-96)/(right-left)),Math.max(.01,(h-pad-bottom)/(low-top)))
-      for(const [id,x,y] of positions){
-        const n=graph.nodes.get(id)
-        n.x=(x-(left+right)/2)*scale+w/2
-        n.y=(y-(top+low)/2)*scale+(h+pad-bottom)/2
+    let scale,offsetX,offsetY
+    function update(coords,pending){
+      // Fit once. Re-fitting during a drag would move the camera under the pointer.
+      if(!graph.ready){
+        const pad=w<426?105:62,bottom=w<426?100:75
+        let left=Infinity,right=-Infinity,top=Infinity,low=-Infinity
+        items.forEach(({radius:r},i)=>{
+          const x=coords[i*2],y=coords[i*2+1]
+          left=Math.min(left,x-r);right=Math.max(right,x+r)
+          top=Math.min(top,y-r);low=Math.max(low,y+r)
+        })
+        scale=Math.min(1.65,Math.max(.01,(w-96)/(right-left)),Math.max(.01,(h-pad-bottom)/(low-top)))
+        offsetX=(w-(left+right)*scale)/2
+        offsetY=(h+pad-bottom-(top+low)*scale)/2
         const density=Math.max(.54,Math.min(1,Math.sqrt(55/items.length)))
-        n.r=Math.max(1.8,n.radius*scale*density)
+        for(const n of items)n.r=Math.max(1.8,n.radius*scale*density)
+        graph.ready=true
+        $('.waiting').hidden=true
       }
-      graph.ready=true
-      $('.waiting').hidden=true
-      draw()
+      items.forEach((n,i)=>{
+        if(n.i===pending||n===drag?.node&&drag.moved)return
+        n.x=coords[2*i]*scale+offsetX
+        n.y=coords[2*i+1]*scale+offsetY
+      })
+      if(pendingCenter)center(pendingCenter)
     }
     $('.waiting').hidden=false
-    // Use a module worker for the large maps so navigation remains responsive.
-    const fallback=async()=>{
-      const {layout}=await import('./assembly-layout.js')
-      if(request===nonce)done(layout(spec))
-    }
-    if(items.length<65){fallback();return}
-    try{
-      worker=new Worker(new URL('./assembly-worker.js',import.meta.url),{type:'module'})
-      worker.onmessage=e=>done(e.data)
-      worker.onerror=e=>{e.preventDefault();fallback()}
-      worker.postMessage(spec)
-    }catch{fallback()}
+    motion=assemblyMotion(spec,update,schedule)
+    move=(n,release)=>motion.move(n.i,(n.x-offsetX)/scale,(n.y-offsetY)/scale,release)
   }
   function center(node){
-    if(!graph.ready)return
+    if(!graph.ready){pendingCenter=node;return}
+    pendingCenter=null
     view.panX=(view.w/2-node.x)*view.zoom
     view.panY=(view.h/2-node.y)*view.zoom
     schedule()
@@ -109,15 +111,16 @@ export function assemblyCanvas(sky,{select,expand,collapse,point,drill}){
     magnify(Math.exp(-Math.max(-.27,Math.min(.27,delta*.003))),...local(e))
   }
   canvas.onpointerdown=e=>{
-    if(e.button!==0||!graph?.ready)return
+    if(e.button!==0||drag||!graph?.ready)return
     const [x,y]=local(e),i=hit(x,y),node=graph.nodes.get(i)
-    drag={i,node,x,y,px:view.panX,py:view.panY,ox:node?.x,oy:node?.y,moved:false}
+    drag={i,node,id:e.pointerId,x,y,px:view.panX,py:view.panY,ox:node?.x,oy:node?.y,moved:false}
     canvas.setPointerCapture(e.pointerId)
     pointAt(-1)
   }
   canvas.onpointermove=e=>{
     const [x,y]=local(e)
     if(drag){
+      if(e.pointerId!==drag.id)return
       const dx=x-drag.x,dy=y-drag.y
       if(Math.hypot(dx,dy)>3)drag.moved=true
       if(!drag.moved)return
@@ -125,16 +128,8 @@ export function assemblyCanvas(sky,{select,expand,collapse,point,drill}){
       const n=drag.node
       if(!n){view.panX=drag.px+dx;view.panY=drag.py+dy}
       else{
-        const nx=drag.ox+dx/view.zoom,ny=drag.oy+dy/view.zoom
-        for(const other of graph.nodes.values()){
-          if(other===n)continue
-          const x1=other.x-nx,y1=other.y-ny,d=Math.hypot(x1,y1)||1
-          const overlap=(other.r+n.r+6-d)/d
-          const pull=(n.refs.has(other.i)||n.used.has(other.i)) ? .065 : 0
-          other.x+=Math.max(0,overlap)*x1+pull*(nx-n.x)
-          other.y+=Math.max(0,overlap)*y1+pull*(ny-n.y)
-        }
-        n.x=nx;n.y=ny
+        n.x=drag.ox+dx/view.zoom;n.y=drag.oy+dy/view.zoom
+        move(n,false)
       }
       schedule();return
     }
@@ -150,12 +145,13 @@ export function assemblyCanvas(sky,{select,expand,collapse,point,drill}){
     hint.style.left=Math.max(5,Math.min(view.w-hint.offsetWidth-6,x+17))+'px'
     hint.style.top=Math.max(6,y-hint.offsetHeight-15)+'px'
   }
-  canvas.onpointerup=()=>{
-    if(!drag)return
-    const {i,moved}=drag;drag=null;canvas.style.cursor='grab'
-    if(!moved&&i>=0)select(i)
+  function finish(e){
+    if(!drag||drag.id!==e.pointerId)return
+    const {i,moved,node}=drag;drag=null;canvas.style.cursor='grab'
+    if(moved&&node)move(node,true)
+    if(!moved&&i>=0&&e.type==='pointerup')select(i)
   }
-  canvas.onpointercancel=()=>{drag=null;pointAt(-1)}
+  canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=finish
   canvas.onpointerleave=()=>{if(!drag)pointAt(-1)}
   canvas.ondblclick=e=>{
     const id=hit(...local(e))
@@ -167,6 +163,6 @@ export function assemblyCanvas(sky,{select,expand,collapse,point,drill}){
   resize()
   observer.observe(sky)
   return {run,pointAt,center,draw,zoom:f=>magnify(f,view.w/2,view.h/2,true),dispose(){
-    request++;worker?.terminate();observer.disconnect();themeObserver.disconnect();clearTimeout(backTimer);cancelAnimationFrame(frame)
+    motion?.dispose();observer.disconnect();themeObserver.disconnect();clearTimeout(backTimer);cancelAnimationFrame(frame)
   }}
 }

@@ -40,7 +40,7 @@ export function nebula(bg,w,h){
 }
 
 export const colors=['#64c9ff','#af93ff','#ffba6a','#60e5d6']
-export const outColor='#4ce3cf',inColor='#b391ff'
+export const outColor='#5af1d9',inColor='#b391ff'
 const adjacent=(a,b)=>a.refs.has(b.i)||a.used.has(b.i)
 
 export function paint(sky,graph,view,hover){
@@ -58,12 +58,18 @@ export function paint(sky,graph,view,hover){
  }
  ctx.clearRect(0,0,w,h)
  const current=points.has(hover)?hover:selected,pick=points.get(current)
- const highlights=[]
- for(const [i,j,count] of graph.edges){
-   if(i===current||j===current)highlights.push([i,j,count])
+ // Direction is relative to the inspector selection, even while hovering a
+ // neighbor. Draw dependencies last so they stay legible at crossings.
+ const incoming=[],outgoing=[]
+ for(const link of graph.edges){
+   const [i,j,count]=link
+   if(i===selected)outgoing.push(link)
+   else if(j===selected)incoming.push(link)
+   else if(i===hover||j===hover)edge(points.get(i),points.get(j),'#9ac3f187',false,count)
    else if(graph.edges.length<5500)edge(points.get(i),points.get(j),active.length>80?'#89a7d62e':'#99b6ec36',false,count)
  }
- for(const [i,j,count] of highlights)edge(points.get(i),points.get(j),i===current?outColor:inColor,true,count)
+ for(const [i,j,count] of incoming)edge(points.get(i),points.get(j),'#8874b8',true,count)
+ for(const [i,j,count] of outgoing)edge(points.get(i),points.get(j),outColor,true,count)
  const order=n=>n===pick?Infinity:n.i===selected?1e12:(adjacent(pick,n)?1e10:0)+n.lines
  active.sort((a,b)=>order(b)-order(a))
  for(let i=active.length-1;i>=0;i--){
@@ -123,11 +129,13 @@ function edge(a,b,color,highlight,count){
  const from=Math.atan2(cy-s.y,cx-s.x),to=Math.atan2(t.y-cy,t.x-cx)
  const g=t.r+(highlight?4:1)+(b.i===selected?7:0),ex=t.x-Math.cos(to)*g,ey=t.y-Math.sin(to)*g
  ctx.beginPath();ctx.moveTo(s.x+Math.cos(from)*s.r,s.y+Math.sin(from)*s.r);ctx.quadraticCurveTo(cx,cy,ex,ey)
- ctx.strokeStyle=color;ctx.lineWidth=highlight?1.45+Math.min(2,Math.log2(count)*.45):.8
- if(!matte&&highlight&&active.length<250){ctx.shadowColor=color;ctx.shadowBlur=5}
+ const dependency=s.i===selected
+ ctx.strokeStyle=color
+ ctx.lineWidth=highlight?(dependency?1.95:1.25)+Math.min(2,Math.log2(count)*.45):.8
+ if(!matte&&dependency&&active.length<250){ctx.shadowColor=color;ctx.shadowBlur=5}
  ctx.stroke();ctx.shadowBlur=0
  if(highlight){
-  ctx.save();ctx.translate(ex,ey);ctx.rotate(to);ctx.fillStyle=color
+  ctx.save();ctx.translate(ex,ey);ctx.rotate(to);ctx.fillStyle=dependency?outColor:inColor
   ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(-8,-3.7);ctx.lineTo(-6,0);ctx.lineTo(-8,3.7);ctx.fill();ctx.restore()
  }
 }

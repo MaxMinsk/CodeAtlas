@@ -11,6 +11,7 @@
   "include": [
     "wwwroot/assembly-groups.js",
     "wwwroot/assembly-map.js",
+    "wwwroot/assembly-preferences.js",
     "wwwroot/commit-graph.js",
     "wwwroot/commit-pane.js",
     "wwwroot/desktop.js",

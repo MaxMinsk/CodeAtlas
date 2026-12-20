@@ -1,6 +1,31 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {methodEdits, preparePairs, splitPairs} from '../wwwroot/diff-pairing.js'
+import {patchModel,hasReviewLine,blameAddition} from '../wwwroot/diff-model.js'
+
+test('patch model indexes old and new coordinates independently across hunks',()=>{
+  const file={patch:['--- a/file','+++ b/file','@@ -1,2 +1 @@',' first','-removed',
+    '@@ -10 +9,2 @@ method',' next','+added','\\ No newline at end of file'].join('\r\n')}
+  const {rows,hunks,byLine,maxLine,firstNewLine,adds,removes}=patchModel(file)
+  assert.deepEqual([hunks.length,maxLine,firstNewLine,adds,removes],[2,10,10,1,1])
+  assert.equal(byLine.get('LEFT:10'),byLine.get('RIGHT:9'))
+  assert.equal(byLine.get('RIGHT:10').text,'added')
+  assert.equal(rows.at(-1).kind,'meta')
+  assert.equal(hasReviewLine(file,2),false)
+  assert.equal(hasReviewLine(file,9),true)
+  assert.equal(blameAddition(file,'added'),10)
+  assert.notEqual(patchModel(file).rows[0],rows[0])
+})
+
+test('patch model handles empty ranges, partial counts and ambiguous blame',()=>{
+  const file={patch:'@@ -0,0 +1,2 @@\n+same\n+same\n+outside',additions:5}
+  assert.equal(patchModel(file).adds,5)
+  assert.equal(patchModel(file).byLine.size,2)
+  assert.equal(blameAddition(file,'same'),undefined)
+  assert.equal(blameAddition({patch:'@@ -0,0 +1 @@\n+a',truncated:true},'a'),undefined)
+  assert.equal(patchModel({patch:'@@ -8 +7,0 @@\n-deleted'}).firstNewLine,undefined)
+  assert.equal(patchModel(null).rows.length,0)
+})
 
 test('moved method edits use original coordinates on both sides and bound alignment work',()=>{
   const lines=['void F()', '{', '    var x = 1;', '    A();', '    B();', '    C();', '    D();', '    E();', '}']

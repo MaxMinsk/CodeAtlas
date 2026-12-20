@@ -1,4 +1,5 @@
-import {renderDiff,hasReviewLine,blameAddition} from './diff.js'
+import {renderDiff} from './diff.js'
+import {hasReviewLine,blameAddition} from './diff-model.js'
 import {readRepositorySetting} from './repository-settings.js'
 import {openFileHistory} from './file-history.js'
 import {reviewStream} from './review-stream.js'

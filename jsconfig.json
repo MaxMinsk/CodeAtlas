@@ -29,6 +29,7 @@
     "wwwroot/review-navigation.js",
     "wwwroot/diff-preferences.js",
     "wwwroot/diff-pairing.js",
+    "wwwroot/diff-model.js",
     "wwwroot/avatars.js"
   ]
 }

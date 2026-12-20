@@ -6,8 +6,8 @@ import {smartDiff} from './smart-diff.js'
 import {preparePairs, splitPairs} from './diff-pairing.js'
 import {renderCommentBody} from './comment-markdown.js'
 import {addLineActions,placeMenu,reviewMenu,selectedCode} from './line-menu.js'
+import {patchModel} from './diff-model.js'
 
-const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 const countLabel = count => count ? ' · ' + count + (count === 1 ? ' comment' : ' comments') : ''
 const keywords = new Set((
   'abstract as async await base bool break byte case catch char checked class const continue decimal ' +
@@ -30,48 +30,6 @@ function button(label, className) {
   const node = element('button', className, label)
   node.type = 'button'
   return node
-}
-
-function parsePatch(patch) {
-  const rows = []
-  let left, right, leftEnd, rightEnd
-  for (const text of (patch || '').split(/\r?\n/)) {
-    const hunk = hunkHeader.exec(text)
-    if (hunk) {
-      left = Number(hunk[1])
-      right = Number(hunk[3])
-      leftEnd = left + Number(hunk[2] ?? 1)
-      rightEnd = right + Number(hunk[4] ?? 1)
-      rows.push({ kind: 'hunk', text })
-      continue
-    }
-    if (text === '\\ No newline at end of file' && rows.length) {
-      rows.push({ kind: 'meta', text: text.slice(2) })
-      continue
-    }
-    const marker = text[0]
-    if (marker === '+' && right < rightEnd) rows.push({ kind: 'add', right: right++, marker, text: text.slice(1) })
-    else if (marker === '-' && left < leftEnd) rows.push({ kind: 'remove', left: left++, marker, text: text.slice(1) })
-    else if (marker === ' ' && left < leftEnd && right < rightEnd) {
-      rows.push({ kind: 'context', left: left++, right: right++, marker, text: text.slice(1) })
-    }
-  }
-  return rows
-}
-
-// Only the right side belongs to the indexed PR revision. Do not jump to
-// a deletion just because its old line number matches the declaration.
-export function hasReviewLine(file,line) {
-  return !file.binary && Number.isSafeInteger(line) && line>0 &&
-    parsePatch(file.patch).some(row=>row.right===line)
-}
-
-// A line may have moved since the PR merged. Only focus an unambiguous
-// addition in that PR, never the current editor's line number.
-export function blameAddition(file,text) {
-  if (!file?.patch || file.truncated || !text?.trim()) return
-  const hits=parsePatch(file.patch).filter(row=>row.kind==='add' && row.text===text)
-  if (hits.length===1) return hits[0].right
 }
 
 function highlight(node, text) {
@@ -326,7 +284,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
   root.replaceChildren(panel)
-  const rows = file ? parsePatch(file.patch) : []
+  const {rows,hunks,byLine,maxLine,firstNewLine,adds,removes} = patchModel(file)
   preparePairs(rows)
   const toolbar = element('div', 'rd-header')
   const fileName = element('div', 'rd-file-path', file?.previousPath && file.previousPath !== file.path
@@ -339,8 +297,6 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   toolbar.append(fileName)
   if (file) {
     const stats = element('div', 'rd-stats')
-    const adds = file.additions ?? rows.filter(row => row.kind === 'add').length
-    const removes = file.deletions ?? rows.filter(row => row.kind === 'remove').length
     stats.setAttribute('aria-label', adds + ' additions, ' + removes + ' deletions')
     stats.append(element('span', 'rd-stat-add', '+' + adds), element('span', 'rd-stat-remove', '−' + removes))
     toolbar.append(stats)
@@ -355,7 +311,6 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   panel.append(toolbar)
 
   const hasLines = rows.some(row => row.left > 0 || row.right > 0)
-  const firstNewLine = rows.find(row => row.kind === 'add')?.right ?? rows.find(row => row.right > 0)?.right
   const isDeleted = ['delete', 'deleted', 'remove', 'removed', 'd'].includes(String(file?.status).toLowerCase())
   const singleVersion = isDeleted || file?.status === 'added'
   const open = typeof onOpen === 'function' && file && !isDeleted ? button('Open in code', 'rd-open') : null
@@ -436,7 +391,6 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   if (mode.childElementCount) toolbar.append(mode)
   panel.append(scroller)
 
-  const hunks = rows.filter(row => row.kind === 'hunk')
   let syncTabStop, smart, enhanceContext
   const toggleFile = button('', 'rd-file-toggle')
   const showFile = button('Show file changes', 'rd-reveal-file')
@@ -732,7 +686,6 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     } else closeComposer(true)
   })
 
-  const byLine = new Map()
   const rowData = new WeakMap()
   const commentCards = new Map()
   const replyThreads = new Map()
@@ -882,8 +835,6 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     row.node = buildRow(row)
     row.leftNotes = element('div', 'rd-notes')
     row.rightNotes = element('div', 'rd-notes')
-    if (row.left > 0) byLine.set('LEFT:' + row.left, row)
-    if (row.right > 0) byLine.set('RIGHT:' + row.right, row)
   }
   let summary
   if (!byLine.size || file?.truncated) {
@@ -1096,7 +1047,6 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     smart?.decorate()
   }
 
-  const maxLine = rows.reduce((last,row) => Math.max(last,row.left || 0,row.right || 0), 0)
   lines.style.setProperty('--rd-digits', String(maxLine).length + 'ch')
   updateComments(comments)
   applyLayout()

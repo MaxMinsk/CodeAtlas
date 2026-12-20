@@ -116,7 +116,7 @@ async function checkLargeFile(page){
 
 async function checkJoinedContext(page){
   await page.evaluate(async()=>{
-    const {hasReviewLine}=await import('/diff.js')
+    const {hasReviewLine}=await import('/diff-model.js')
     const file={path:'Two.txt',patch:'@@ -1,2 +1,3 @@\n one\n+two\n three\n@@ -6,2 +7,2 @@\n-seven!\n+seven\n eight'}
     const data={path:file.path,afterSha:'a',oldLength:7,
       after:['one','two','three','four','five','six','seven','eight'],removed:['seven!'],

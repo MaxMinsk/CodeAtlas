@@ -15,6 +15,7 @@ import {reviewCache,mergeReview} from './review-cache.js'
 import {reviewPositions} from './review-position.js'
 import {pickPullCommit} from './pull-commits.js'
 import {commitGraph,captureLog,restoreLog} from './commit-graph.js'
+import {attachCommitPane} from './commit-pane.js'
 import {reviewFileLayout,reviewFileTree,renderFileTree} from './review-files.js'
 import {assemblyFile,assemblyPaths,assemblyOwners,mapRequests} from './review-assemblies.js'
 
@@ -171,6 +172,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   let listRead,detailRead,fileRead,opening,checking,stale,latestMonitor
   const graphRequests=mapRequests()
   let graphOpen=false
+  let detachCommitPane
   function leaveFile(){
     diffView?.closeFind?.()
     savePosition()
@@ -277,6 +279,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     generation++;listRead?.abort();leaveDetail()
     clearInterval(refreshTimer);clearTimeout(timer)
     nav.show()
+    detachCommitPane?.()
+    detachCommitPane=null
     root.close()
     root.replaceChildren()
     history.replaceState(null,'',location.pathname+location.search+lastHash)
@@ -499,6 +503,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     }finally{if(seq===fileId)opening=null}
   }
   function shell(){
+    detachCommitPane?.()
     root.classList.remove('rv-chosen')
     root.innerHTML='<div class="rv-top">'+
       '<div class="spacer"></div><span class="rv-live"></span>'+
@@ -516,6 +521,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       '<div class="rv-side">'+(view==='pulls'?'<button type="button" data-rv="queue" class="rv-queue-toggle" aria-expanded="true" aria-controls="review-queue">'+icon('panel-left')+'<span>Pull requests</span>'+icon('chevron-right','small')+'</button>':'')+
       '<div class="rv-filters"></div><div class="rv-list" id="review-queue" aria-label="Review queue"></div>'+
       '<div class="rv-footer"></div></div><div class="rv-work"></div></div>'
+    detachCommitPane=view==='commits'?attachCommitPane(find('.rv-layout')):null
     nav.show(find('.rv-top'),view)
     if(obsolete)outdated()
   }

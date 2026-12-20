@@ -12,6 +12,7 @@
     "wwwroot/assembly-groups.js",
     "wwwroot/assembly-map.js",
     "wwwroot/commit-graph.js",
+    "wwwroot/commit-pane.js",
     "wwwroot/desktop.js",
     "wwwroot/editor-keys.js",
     "wwwroot/file-find.js",

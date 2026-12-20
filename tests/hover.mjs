@@ -15,17 +15,17 @@ const write=(path,text)=>{
   writeFileSync(join(repo,path),text)
 }
 const source='docs/processes/on-call/roles/client/oncall.md'
-const target='docs/teams/jedai/README.md'
+const target='docs/teams/demo-blue/README.md'
 write(source,`# Directory
 
 | Product | Channel | Contact |
 | --- | --- | --- |
-| SGH | [jedai](../../../../teams/jedai/README.md) | team |
-| SGH | [broken](../../../teams/jedai/README.md) | team |
-| SGH | [missing](../../../../../../private.md) | team |
-| SGH | [sirius](https://example.org/sirius?tab=team&lang=en#intro "Team channel") | team |
+| Starfall | [demo-blue](../../../../teams/demo-blue/README.md) | team |
+| Starfall | [broken](../../../teams/demo-blue/README.md) | team |
+| Starfall | [missing](../../../../../../private.md) | team |
+| Starfall | [demo-green](https://example.org/demo-green?tab=team&lang=en#intro "Team channel") | team |
 `)
-write(target,'# Jedai\n\n[Source](/Sample.cs#L4-L5)')
+write(target,'# Demo Blue\n\n[Source](/Sample.cs#L4-L5)')
 write('Sample.cs',`using System.Linq;
 class RunTools {
     static T Echo<T>(T input) => input;
@@ -61,17 +61,17 @@ try{
   const tip=at('#type-tip')
   await page.goto(base+'/#'+new URLSearchParams({file:source}))
   const link=name=>page.locator('.md-document a').filter({hasText:name})
-  await link('sirius').hover()
-  assert.equal(await tip.locator('.link-destination').innerText(),'https://example.org/sirius?tab=team&lang=en#intro')
+  await link('demo-green').hover()
+  assert.equal(await tip.locator('.link-destination').innerText(),'https://example.org/demo-green?tab=team&lang=en#intro')
   assert.match(await tip.innerText(),/Team channel/)
   assert.equal(await link('missing').getAttribute('href'),null)
   await link('broken').hover()
-  assert.equal(await tip.locator('.link-destination').innerText(),'docs/processes/teams/jedai/README.md')
+  assert.equal(await tip.locator('.link-destination').innerText(),'docs/processes/teams/demo-blue/README.md')
   await link('broken').click()
-  await at('#toast').filter({hasText:'docs/processes/teams/jedai/README.md'}).waitFor()
-  await link('jedai').hover()
+  await at('#toast').filter({hasText:'docs/processes/teams/demo-blue/README.md'}).waitFor()
+  await link('demo-blue').hover()
   assert.equal(await tip.locator('.link-destination').innerText(),target)
-  await link('jedai').click()
+  await link('demo-blue').click()
   await link('Source').hover()
   assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('file'),target)
   assert.equal(await tip.locator('.link-destination').innerText(),'Sample.cs#L4-L5')

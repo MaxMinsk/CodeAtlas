@@ -44,7 +44,7 @@ if(dom){
 [Read the source](/src/Game.cs#L4)
 [Read the docs](../README.md#intro)
 [Range](/src/Game.cs#L4-L8)
-[sirius](https://example.com/team?q=one&tab=two#channel "Team channel")
+[demo-green](https://example.com/team?q=one&tab=two#channel "Team channel")
 [Unsafe sibling](../../../secret)
 [Unsafe script](javascript:alert)
 
@@ -98,7 +98,7 @@ graph LR
   assert.equal(destinations.get('Go to setup'),path+'#setup')
   assert.equal(destinations.get('Read the docs'),'docs/README.md#intro')
   assert.equal(destinations.get('Range'),'src/Game.cs#L4-L8')
-  assert.equal(destinations.get('sirius'),'https://example.com/team?q=one&tab=two#channel')
+  assert.equal(destinations.get('demo-green'),'https://example.com/team?q=one&tab=two#channel')
   assert.equal(root.querySelector('[data-md-caption]').dataset.mdCaption,'Team channel')
   assert.equal(destinations.get('Unsafe sibling'),undefined)
   assert.equal(remote.getAttribute('rel'),'noopener noreferrer')

@@ -60,8 +60,8 @@ sealed class ReviewObjects
                 format is not ("sha1" or "sha256"))
                 throw new ReviewException(502, "Git could not locate the source object database.");
 
-            string canonicalCache = ResolveDirectory(cache);
-            if (Within(canonicalCache, ResolveDirectory(source.Root)) || Within(canonicalCache, ResolveDirectory(Path.GetDirectoryName(sourceObjects)!)))
+            string canonicalCache = DirectoryPaths.Resolve(cache);
+            if (Within(canonicalCache, DirectoryPaths.Resolve(source.Root)) || Within(canonicalCache, DirectoryPaths.Resolve(Path.GetDirectoryName(sourceObjects)!)))
                 throw new ReviewException(409, "The pull request object cache must be outside the source repository.");
 
             Stage("cache");
@@ -159,18 +159,6 @@ sealed class ReviewObjects
     {
         string relative = Path.GetRelativePath(parent, path);
         return relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !Path.IsPathRooted(relative);
-    }
-
-    private static string ResolveDirectory(string path)
-    {
-        string resolved = Path.GetPathRoot(path)!;
-        foreach (string name in path[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-        {
-            resolved = Path.Combine(resolved, name);
-            if (Directory.Exists(resolved) && new DirectoryInfo(resolved).ResolveLinkTarget(true) is { } target)
-                resolved = target.FullName;
-        }
-        return resolved;
     }
 
     private Task<string> Git(string directory,CancellationToken token,params string[] args) =>

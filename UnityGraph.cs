@@ -170,11 +170,17 @@ sealed partial class UnityGraph
         else ReadConfiguration(git,sha);
         configurationWarnings=warnings.Count;
         UnityReferences? selected=null;
-        Health=UnityHealth.Probe(projects,options.UnityRefs,out var candidate,out var firstResponses);
+        var folderPath=options.UnityRefs;
+        if (folderPath!=null && !projects.ContainsKey(Path.TrimEndingDirectorySeparator(folderPath)))
+        {
+            var resolved=DirectoryPaths.Resolve(folderPath);
+            var comparison=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
+            folderPath=projects.Keys.FirstOrDefault(key=>string.Equals(key,resolved,comparison)) ?? folderPath;
+        }
+        Health=UnityHealth.Probe(projects,folderPath,out var candidate,out var firstResponses);
         report?.Invoke(Health);
         // Only use an exact Hub version automatically. Do not infer an arbitrary
         // DLL path from the checkout or pick the newest installed Editor.
-        var folderPath=options.UnityRefs;
         bool automatic=options.Desktop || options.UnityAuto;
         if (automatic && folderPath==null && Health.ProjectsWithEditorData>1)
         {

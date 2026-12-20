@@ -1,7 +1,7 @@
 // A fresh clone can reuse external metadata, never the previous checkout's source.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,rmSync,writeFileSync} from 'node:fs'
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {dirname,join,resolve} from 'node:path'
 
@@ -50,6 +50,10 @@ try{
   check(repo,current,0)
   check(clean,current,0)
   check(clean,next,1,'--unity-refs',clean)
+  // Git returns the physical checkout root, e.g. /private/var for /var on macOS.
+  const alias=join(root,'linked clean project')
+  symlinkSync(clean,alias,process.platform==='win32'?'junction':'dir')
+  check(clean,next,1,'--unity-refs',alias,'--no-cache')
   check(clean,current,1,'--no-cache')
   const packs=join(cache,'unity-packages')
   const [pack]=readdirSync(packs)

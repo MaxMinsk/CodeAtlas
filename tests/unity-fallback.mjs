@@ -7,7 +7,7 @@ import {dirname,join,resolve} from 'node:path'
 
 const backend=resolve(process.argv[2]??'bin/Release/net10.0/CodeAtlas.dll')
 const root=mkdtempSync(join(tmpdir(),'Atlas Unity packages '))
-const repo=join(root,'import'),clean=join(root,'clean'),cache=join(root,'cache')
+const repo=join(root,'import'),clean=join(root,'clones','clean'),cache=join(root,'cache')
 const run=(cmd,args,cwd=root)=>execFileSync(cmd,args,{cwd,encoding:'utf8',stdio:'pipe'}).trim()
 const git=(...args)=>run('git',args,repo)
 function write(file,data){
@@ -51,8 +51,12 @@ try{
   check(clean,current,0)
   check(clean,next,1,'--unity-refs',clean)
   // Git returns the physical checkout root, e.g. /private/var for /var on macOS.
-  const alias=join(root,'linked clean project')
-  symlinkSync(clean,alias,process.platform==='win32'?'junction':'dir')
+  const aliases=join(root,'links')
+  mkdirSync(aliases)
+  const kind=process.platform==='win32'?'junction':'dir'
+  const viaParent=join(aliases,'parent'),alias=join(aliases,'linked clean project')
+  symlinkSync(dirname(clean),viaParent,kind)
+  symlinkSync(join(viaParent,'clean'),alias,kind)
   check(clean,next,1,'--unity-refs',alias,'--no-cache')
   check(clean,current,1,'--no-cache')
   const packs=join(cache,'unity-packages')

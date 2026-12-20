@@ -175,7 +175,7 @@ sealed partial class UnityGraph
         {
             var resolved=DirectoryPaths.Resolve(folderPath);
             var comparison=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
-            folderPath=projects.Keys.FirstOrDefault(key=>string.Equals(key,resolved,comparison)) ?? folderPath;
+            folderPath=projects.Keys.FirstOrDefault(key=>string.Equals(DirectoryPaths.Resolve(key),resolved,comparison)) ?? folderPath;
         }
         Health=UnityHealth.Probe(projects,folderPath,out var candidate,out var firstResponses);
         report?.Invoke(Health);

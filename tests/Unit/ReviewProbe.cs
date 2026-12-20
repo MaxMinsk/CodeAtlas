@@ -1,0 +1,152 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+// Exercise an actual incremental update with a shifted ID range, new references
+// to borrowed members and many files writing to the same target.
+internal static class ReviewProbe
+{
+    public static void Run(int files = 105, int rounds = 0, bool single = false)
+    {
+        if (files is < 2 or > 5000 || rounds is < 0 or > 10) throw new ArgumentOutOfRangeException();
+        var root = Directory.CreateTempSubdirectory("atlas-review-bind-");
+        try
+        {
+            var git = new GitSource(root.FullName);
+            git.Run("init", "-q", "-b", "develop");
+            git.Run("config", "core.autocrlf", "false");
+            string Folder(string name, params string[] references)
+            {
+                var dir = Directory.CreateDirectory(Path.Combine(root.FullName, "Assets", name));
+                File.WriteAllText(Path.Combine(dir.FullName, name + ".asmdef"),
+                    JsonSerializer.Serialize(new { name, references, autoReferenced = false }));
+                return dir.FullName;
+            }
+            string Commit(string label)
+            {
+                git.Run("add", "Assets");
+                git.Run("-c", "user.name=Demo", "-c", "user.email=test@example.invalid",
+                    "commit", "--no-gpg-sign", "-qm", label);
+                return git.Resolve("HEAD");
+            }
+            var client = Folder("AClient", "ZShared");
+            var shared = Folder("ZShared");
+            File.WriteAllText(Path.Combine(shared, "Contract.cs"), """
+                public interface IValue { int Read(); }
+                public class StableReader : IValue { public int Read() => 1; }
+                public class Source {
+                    public Source() {}
+                    public static int Previous() => 4;
+                    public int Next(int x) => x + 1;
+                    public int Stable() => Next(8);
+                }
+                """);
+            static string Client(int i) => $$"""
+                    class Client{{i}} : IValue {
+                        public int Read() {
+                            var source = new Source();
+                            return source.Next({{i}});
+                        }
+                    }
+                    """;
+            for (int i = 0; i < files; i++)
+                File.WriteAllText(Path.Combine(client, $"Client{i}.cs"), single && i != 0
+                    ? Client(i) : $"class Client{i} {{ public int Read() => Source.Previous(); }}");
+            string basis = Commit("base");
+            // New local declarations shift every retained ID, even for a one-file edit.
+            for (int i = 0; i < (single ? 1 : files); i++)
+                File.WriteAllText(Path.Combine(client, $"Client{i}.cs"), Client(i));
+            string head = Commit("head");
+            Options Settings(int workers) => Options.Parse(["--repo", root.FullName, "--unity",
+                "--offline", "--no-cache", "--index-workers", workers.ToString()]);
+            CodeIndex Full(string sha)
+            {
+                var options = Settings(4);
+                var graph = new UnityGraph(git, sha, options);
+                var result = CodeIndex.Build(git, sha, options, graph, _ => {}, new ErrorSummary(), null, null, null);
+                result.Unity = graph;
+                return result;
+            }
+            var parent = Full(basis);
+            parent.Profile = "review";
+            parent.CacheIdentity = "basis";
+            parent.PrepareReviews(parent.Unity!);
+            var before = IndexProbe.Digest(parent);
+            var full = Full(head);
+            var paths = git.ChangedPaths(basis, head);
+            var next = full.Symbols.Single(s => s.Name == "Next");
+            if (paths.Length != (single ? 1 : files) || next.Id == parent.Symbols.Single(s => s.Name == "Next").Id ||
+                next.Usages.Count != files + 1 || full.Errors != 0 ||
+                full.Symbols.Single(s => s.Name == "IValue").Implementations.Count != files + 1)
+                throw new InvalidOperationException("Expected ID shifts, shared calls and interface implementations");
+
+            void Verify(CodeIndex index)
+            {
+                if (index.References != full.References || index.Errors != full.Errors ||
+                    index.Symbols.Count != full.Symbols.Count || index.Files.Count != full.Files.Count)
+                    throw new InvalidOperationException("Different review totals");
+                foreach (var expected in full.Symbols)
+                {
+                    var actual = index.Symbol(expected.Id);
+                    if (expected.Declaration != actual.Declaration || expected.Signature != actual.Signature ||
+                        !expected.Usages.SequenceEqual(actual.Usages) || !expected.Calls.SequenceEqual(actual.Calls) ||
+                        !expected.Implementations.SequenceEqual(actual.Implementations))
+                        throw new InvalidOperationException($"Different review edges for {expected.Signature}. " +
+                            $"First usage {actual.Usages.FirstOrDefault()?.File}, expected {expected.Usages.FirstOrDefault()?.File}. " +
+                            $"Equal usage sets: {actual.Usages.ToHashSet().SetEquals(expected.Usages)}");
+                }
+                foreach (var (path, file) in full.Files)
+                {
+                    var actual = index.Files[path];
+                    var tokens = index.Tokens(actual);
+                    if (tokens.Length != file.Tokens.Length || !file.Hints.SequenceEqual(actual.Hints) ||
+                        file.Tokens.Where((row, line) => !row.SequenceEqual(tokens[line])).Any() ||
+                        JsonSerializer.Serialize(full.Members(file)) != JsonSerializer.Serialize(index.Members(actual)))
+                        throw new InvalidOperationException($"Different review tokens or members in {path}");
+                }
+            }
+
+            void Update(int workers, bool review, bool measure)
+            {
+                var options = Settings(workers);
+                var graph = new UnityGraph(git, head, options, previous: review ? parent.Unity : null, changedPaths: paths);
+                var timer = Stopwatch.StartNew();
+                var result = CodeIndex.Update(git, head, options, graph, parent, _ => {}, new ErrorSummary(), null, review,
+                    reason => throw new InvalidOperationException(reason), null)!;
+                timer.Stop();
+                if (result.IsOverlay != review || result.Incremental is not { Rebuilt: 1, Reused: 1 })
+                    throw new InvalidOperationException("Expected exactly one rebuilt assembly");
+                Verify(result);
+                if (measure) Console.WriteLine($"REVIEW_PROBE {workers} {timer.ElapsedMilliseconds}");
+                if (review && rounds == 0)
+                {
+                    using var bytes = new MemoryStream();
+                    result.WriteSnapshot(bytes, "review", parent);
+                    bytes.Position = 0;
+                    Verify(CodeIndex.ReadSnapshot(bytes, "review", head, git, parent));
+                }
+                if (IndexProbe.Digest(parent) != before) throw new InvalidOperationException("Review changed base data");
+            }
+            if (rounds == 0)
+            {
+                foreach (int workers in new[] { 1, 2, 4, 8 }) Update(workers, true, false);
+                Update(4, false, false);
+            }
+            else
+            {
+                Update(1, true, false);
+                Update(4, true, false);
+                for (int round = 0; round < rounds; round++)
+                    foreach (int workers in round % 2 == 0 ? new[] { 1, 4 } : new[] { 4, 1 })
+                        Update(workers, true, true);
+            }
+            Console.WriteLine($"PASS {files} callers, {full.References} references, full graph parity and immutable base");
+        }
+        finally
+        {
+            if (OperatingSystem.IsWindows())
+                foreach (var file in root.EnumerateFiles("*", SearchOption.AllDirectories))
+                    if (file.IsReadOnly) file.IsReadOnly = false;
+            root.Delete(recursive: true);
+        }
+    }
+}

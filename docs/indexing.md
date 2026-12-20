@@ -90,7 +90,9 @@ Opening a revision shows Git text first. Leaving a diff keeps started work runni
 
 ## Large repositories and worker limits
 
-Full indexing shares a worker budget across small independent assemblies of up to 12 files and batches within assemblies. The default is half the logical CPUs, clamped to 1–4. Use `--index-workers N` (1–16) per index. Results merge in file order. From 2,000 files, an assembly can publish highlighting before whole-compilation diagnostics. Changing worker count does not invalidate a cache.
+Full indexing shares a worker budget across small independent assemblies of up to 12 files and batches within assemblies. Incremental branch and review updates use the same limit for files within each rebuilt assembly. Workers collect edges using the revision's symbol IDs. A sequential merge applies them in file order and keeps the base graph available to readers.
+
+The default is half the logical CPUs, clamped to 1–4. Use `--index-workers N` (1–16) per index. From 2,000 files, an assembly can publish highlighting before whole-compilation diagnostics. Changing worker count does not invalidate a cache.
 
 - Use `--text-only` for text, tree and Blame or `--benchmark` to measure without serving the UI.
 - Repeat `--include` and `--exclude` for case-sensitive paths relative to the Git root. Filtering may drop dependencies.

@@ -62,6 +62,37 @@ In a separate check on the 307-file Unity project with Bee, alternating the old 
 
 We kept the existing stream from Git. A separate producer thread with a queue of 16 files failed to deliver a consistent benefit. The assembly prototype buffered up to 100 files per assembly. The shipped limit is deliberately smaller to bound the extra memory and allow large assemblies to use all available workers.
 
+## Incremental Unity reviews
+
+The earlier incremental path forced a single worker because looking up a retained target could change the graph. Workers now resolve revision-local IDs and collect edges per file. The ordered merge detaches borrowed targets before writing and restores assembly order for mixed incoming usages and implementations.
+
+Windows x64, .NET 10 Release, two synthetic Unity assemblies with 1,000 callers in one assembly and a shared contract in the other. The table compares worker settings on the same build. Each row uses a separate process, one warm-up per setting, then six paired runs alternating order. Times are medians for `CodeIndex.Update` with local Git objects and an in-memory base. They exclude fixture creation, graph setup, result checks, network requests and rendering.
+
+| Changed files | 1 worker | 4 workers | Speedup |
+| --- | ---: | ---: | ---: |
+| 1 of 1,000 callers | 1,088.5 ms | 622.5 ms | 1.75× |
+| All 1,000 callers | 862.5 ms | 518 ms | 1.67× |
+
+Both scenarios rebuild the caller assembly and reuse the contract assembly. Absolute timings varied during warm-up. Compare workers within each row. The results do not predict end-to-end latency on a production repository.
+
+Each measured result matched a fresh index with 6,003 references. Checks include declarations, ordered usages, calls, implementations, tokens, hints and member lists. The base digest stayed unchanged. The smaller CI fixture also compares a restored review delta at 1, 2, 4 and 8 workers and checks the branch update path.
+
+```sh
+dotnet run --project tests/Unit -c Release -- review-profile 1000 6 single
+dotnet run --project tests/Unit -c Release -- review-profile 1000 6
+```
+
+### Bounded semantic model experiment
+
+A local prototype retained Roslyn semantic models between declaration and reference passes for the first 128 or 512 eligible trees, capped at 4,194,304 source characters. Three fresh processes per setting, rotated order, four workers, 3,000 files generated with `tests/unity-scale.mjs` and `--siblings 100` or `--siblings 1000`. The table shows median full indexing times.
+
+| Layout | No retention | 128 models | 512 models |
+| --- | ---: | ---: | ---: |
+| 30 assemblies × 100 files | 2,340 ms | 2,695 ms | 2,568 ms |
+| 3 assemblies × 1,000 files | 1,827 ms | 1,837 ms | 1,834 ms |
+
+Digests agreed within each layout. Peak working sets ranged from 171 to 178 MiB. Retention showed no consistent benefit, so the prototype was left out. The existing bounded cache of Unity dependency compilations remains separate.
+
 ## Reproduce
 
 Run from the repository root with Node.js, Git and the pinned .NET SDK. The generator prints a temporary repository path. Use the same path for each pair. Remove the temporary clone when finished.

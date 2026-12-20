@@ -149,7 +149,7 @@ sealed partial class CodeIndex
 
     // A snapshot has dense IDs. Keep the previous graph immutable while translating
     // retained IDs into the same declaration order a fresh build would use.
-    private sealed class Reuse(CodeIndex previous, CodeIndex next, UnityGraph graph,
+    private sealed partial class Reuse(CodeIndex previous, CodeIndex next, UnityGraph graph,
         Dictionary<string,string?> owners, HashSet<string> rebuild, HashSet<string> boundary,
         Dictionary<string,Dictionary<(int,int),(int,int)>> moves)
     {
@@ -216,9 +216,9 @@ sealed partial class CodeIndex
             return previous.Symbols.GetRange(part.Start,part.Count);
         }
 
-        // Detach a retained target before any writes by Roslyn. Removing old edges
-        // depends on where the reference was written, not on the target's owner.
-        private SymbolEntry Writable(int id)
+        // Detach a retained target before merging any new edges into it.
+        // The origin of a reference determines whether the old edge survives.
+        public SymbolEntry Writable(int id)
         {
             var entry=next.Symbols[id];
             if(next.overlay==null || !next.overlay.Shared(entry))return entry;
@@ -235,7 +235,9 @@ sealed partial class CodeIndex
             {
                 var hit=old.Implementations[j];
                 var origin=previous.implementationOrigins.GetValueOrDefault((old.Id,j),hit.File);
-                if(Retained(origin))target.Implementations.Add(next.Implementation(hit));
+                if (!Retained(origin)) continue;
+                if (origin!=hit.File) next.implementationOrigins[(target.Id,target.Implementations.Count)]=origin;
+                target.Implementations.Add(next.Implementation(hit));
             }
         }
 
@@ -308,7 +310,7 @@ sealed partial class CodeIndex
 
         // Referenced, unchanged source units participate in compilation but skip both
         // semantic passes. Resolve their symbols via the retained declaration coordinates.
-        public SymbolEntry? Lookup(ISymbol symbol)
+        public int? LookupId(ISymbol symbol)
         {
             if (symbol.Locations.FirstOrDefault() is not { SourceTree: {} tree } loc || !Retained(tree.FilePath))
                 return null;
@@ -317,7 +319,7 @@ sealed partial class CodeIndex
             {
                 if (!piece.Declaration || piece.Start!=pos.Character || piece.Id is not int id) continue;
                 var mapped=next.overlay==null?id:Map(id);
-                if (next.Symbols[mapped].Kind==Kind(symbol)) return Writable(mapped);
+                if (next.Symbols[mapped].Kind==Kind(symbol)) return mapped;
             }
             return null;
         }

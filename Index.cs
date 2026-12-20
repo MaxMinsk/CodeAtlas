@@ -143,10 +143,7 @@ sealed partial class CodeIndex(string sha)
             [CSharpCompilation.Create("CodeAtlasSnapshot",trees,
                 standard.Concat(options.Libraries).Distinct().Select(p=>MetadataReference.CreateFromFile(p)),settings)];
         var active = compilations.Where(c=>reuse==null || reuse.Rebuild.Contains(c.AssemblyName!)).ToArray();
-        // Reuse.Lookup performs copy-on-write on the previous graph. Only a full
-        // rebuild has read-only lookup tables throughout the reference pass.
-        int workers = reuse == null ? options.IndexWorkers : 1;
-        Bind(active,active.Sum(c=>c.SyntaxTrees.Length),progress,diagnostics,reuse,unity,workers);
+        Bind(active,active.Sum(c=>c.SyntaxTrees.Length),progress,diagnostics,reuse,unity,options.IndexWorkers);
         Diagnostics = diagnostics.Snapshot();
     }
 
@@ -217,37 +214,47 @@ sealed partial class CodeIndex(string sha)
                 }
             });
         }
+        void AddImplementation(SymbolEntry target, Hit declaration, string origin)
+        {
+            reuse?.NoteImplementation(target);
+            if (declaration.File != origin)
+                implementationOrigins[(target.Id,target.Implementations.Count)] = origin;
+            target.Implementations.Add(declaration);
+        }
         foreach (var pair in bySymbol)
         {
             if (pair.Key is not INamedTypeSymbol type) continue;
-            if (type.BaseType != null && Lookup(type.BaseType) is {} parent)
-                parent.Implementations.Add(pair.Value.Declaration);
+            if (type.BaseType != null && ImplementationTarget(type.BaseType) is {} parent)
+                AddImplementation(parent,pair.Value.Declaration,pair.Value.Declaration.File);
             foreach (var contract in type.AllInterfaces)
             {
-                if (Lookup(contract) is {} definition)
-                    definition.Implementations.Add(pair.Value.Declaration);
+                if (ImplementationTarget(contract) is {} definition)
+                    AddImplementation(definition,pair.Value.Declaration,pair.Value.Declaration.File);
                 foreach (var member in contract.GetMembers())
-                    if (Lookup(member) is {} m && type.FindImplementationForInterfaceMember(member) is {} impl
-                        && Lookup(impl) is {} target)
+                    if (ImplementationTarget(member) is {} m && type.FindImplementationForInterfaceMember(member) is {} impl
+                        && ImplementationTarget(impl) is {} target)
                     {
-                        if (target.Declaration.File != pair.Value.Declaration.File)
-                            implementationOrigins[(m.Id,m.Implementations.Count)] = pair.Value.Declaration.File;
-                        m.Implementations.Add(target.Declaration);
+                        AddImplementation(m,target.Declaration,pair.Value.Declaration.File);
                     }
             }
         }
 
-        SymbolEntry? Lookup(ISymbol? s)
+        SymbolEntry Writable(int id) => reuse?.Writable(id) ?? Symbols[id];
+        SymbolEntry? ImplementationTarget(ISymbol s) => LookupId(s) is int id ? Writable(id) : null;
+
+        // A borrowed entry can still carry the base snapshot's ID. Workers
+        // resolve IDs in the current snapshot and leave the graph untouched.
+        int? LookupId(ISymbol? s)
         {
             if (s is IMethodSymbol { ReducedFrom: {} method }) s = method;
             if (s == null) return null;
             s = s.OriginalDefinition;
-            if (bySymbol.TryGetValue(s,out var entry)) return entry;
+            if (bySymbol.TryGetValue(s,out var entry)) return entry.Id;
             // Roslyn may retarget a referenced symbol to the consuming assembly's framework.
             if (s.Locations.FirstOrDefault() is { SourceTree: {} tree } loc &&
                 declarations.TryGetValue((tree,loc.SourceSpan.Start),out var original) &&
-                original.Kind == s.Kind && original.Name == s.Name) return bySymbol.GetValueOrDefault(original);
-            return reuse?.Lookup(s);
+                original.Kind == s.Kind && original.Name == s.Name) return bySymbol.GetValueOrDefault(original)?.Id;
+            return reuse?.LookupId(s);
         }
         done = 0;
         if (total > 0) progress(new(2,0,total,LineCount,Symbols.Count,Errors,Skipped,References));
@@ -262,6 +269,8 @@ sealed partial class CodeIndex(string sha)
             }
         });
 
+        reuse?.OrderIncomingEdges();
+
         void RecordReferences(CSharpCompilation compilation,AssemblyLane? lane)
         {
             var local = new ErrorSummary();
@@ -269,7 +278,7 @@ sealed partial class CodeIndex(string sha)
             OrderedTrees(compilation, workers, lane, (tree, worker) =>
             {
                 var hints=hintTables[worker];
-                var edges=new List<(SymbolEntry Target,SymbolEntry? Caller,Hit Hit)>();
+                var edges=new List<(int Target,int? Caller,Hit Hit)>();
                 var model = compilation.GetSemanticModel(tree);
                 var issues=shared ? System.Collections.Immutable.ImmutableArray<Diagnostic>.Empty : model.GetDiagnostics();
                 var file = Files[tree.FilePath];
@@ -292,34 +301,34 @@ sealed partial class CodeIndex(string sha)
                     bool decl = declarations.TryGetValue((tree,token.SpanStart),out var s);
                     if (!decl && token.Parent is SimpleNameSyntax name)
                         s = model.GetSymbolInfo(name).Symbol;
-                    var entry = Lookup(s);
+                    var id = LookupId(s);
+                    var entry = id is int symbolId ? Symbols[symbolId] : null;
                     string style = token.Text == "var" ? "kw" : s switch
                     {
                         ITypeSymbol => "type", IMethodSymbol => "method", IFieldSymbol => "field",
                         IEventSymbol or IPropertySymbol => "prop", IParameterSymbol => "param", _ => ""
                     };
-                    Paint(token.Span,style,entry?.Id,decl,hints.Add(s,entry,token.Text=="var"));
-                    if (decl || entry == null) continue;
+                    Paint(token.Span,style,id,decl,hints.Add(s,entry,token.Text=="var"));
+                    if (decl || id is not int target) continue;
                     var caller = model.GetEnclosingSymbol(token.SpanStart);
-                    var owner = Lookup(caller);
-                    var hit = At(token.GetLocation(), owner?.Signature ?? caller?.Name ?? "", entry.Kind,entry.Id);
-                    edges.Add((entry,s is IMethodSymbol?owner:null,hit));
+                    var owner = LookupId(caller);
+                    var hit = At(token.GetLocation(), owner is int from ? Symbols[from].Signature : caller?.Name ?? "", Symbols[target].Kind,target);
+                    edges.Add((target,s is IMethodSymbol?owner:null,hit));
                 }
                 // "new T()" references both the type and the specific constructor overload.
                 foreach (var creation in root.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
                 {
-                    var ctor = Lookup(model.GetSymbolInfo(creation).Symbol);
-                    if (ctor == null) continue;
-                    var owner = Lookup(model.GetEnclosingSymbol(creation.SpanStart));
+                    if (LookupId(model.GetSymbolInfo(creation).Symbol) is not int ctor) continue;
+                    var owner = LookupId(model.GetEnclosingSymbol(creation.SpanStart));
                     var token = creation is ObjectCreationExpressionSyntax explicitNew
                         ? explicitNew.Type.GetLastToken() : creation.NewKeyword;
-                    var hit = At(token.GetLocation(), owner?.Signature ?? "", ctor.Kind, ctor.Id);
+                    var hit = At(token.GetLocation(), owner is int from ? Symbols[from].Signature : "", Symbols[ctor].Kind, ctor);
                     edges.Add((ctor,owner,hit));
                     // Keep T clickable as a type. The "new" keyword links to the constructor.
                     var pos = creation.NewKeyword.GetLocation().GetLineSpan().StartLinePosition;
                     var pieces = tokens[pos.Line];
                     int at = pieces.FindIndex(t => t.Start == pos.Character);
-                    if (at >= 0) pieces[at] = pieces[at] with { Id = ctor.Id };
+                    if (at >= 0) pieces[at] = pieces[at] with { Id = ctor };
                 }
                 foreach (var trivia in root.DescendantTrivia().Where(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia)))
                     Paint(trivia.Span,"comment");
@@ -334,10 +343,12 @@ sealed partial class CodeIndex(string sha)
             {
                 foreach (var diagnostic in result.issues)
                     if (diagnostic.Severity == DiagnosticSeverity.Error) RecordError(diagnostic,tree.FilePath);
-                foreach (var (target,caller,hit) in result.edges)
+                foreach (var (id,caller,hit) in result.edges)
                 {
+                    var target=Writable(id);
+                    reuse?.NoteUsage(target);
                     target.Usages.Add(hit);
-                    caller?.Calls.Add(hit with { Label = target.Signature });
+                    if(caller is int from) Writable(from).Calls.Add(hit with { Label = target.Signature });
                 }
                 References+=result.edges.Count;
                 Preview?.Complete(result.file);

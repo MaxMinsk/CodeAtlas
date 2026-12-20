@@ -164,6 +164,11 @@ static void CheckSnapshots()
     }
 }
 
+if (args is ["review-profile", var files, var rounds, ..var mode] && mode is [] or ["single"])
+{
+    ReviewProbe.Run(int.Parse(files), int.Parse(rounds), mode.Length == 1);
+    return;
+}
 if (args is ["profile", ..var profile])
 {
     IndexProbe.Run(profile);
@@ -305,4 +310,5 @@ CheckHints();
 CheckHintCodec();
 Console.WriteLine("PASS TypeHints and snapshot hint encoding");
 CheckSnapshots();
+ReviewProbe.Run();
 Console.WriteLine("PASS SnapshotCodec and ReviewDelta");

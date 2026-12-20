@@ -10,7 +10,8 @@ The desktop app is the current priority. The repository stays private until the 
 - [x] Compare per-file diagnostics with shared declarations and whole-compilation diagnostics on 500, 1,000, 2,000 and 4,000 files, including missing dependencies. Use assembly diagnostics after token publication from 2,000 files. [Measurements and commands](PERFORMANCE.md)
 - [x] Compare independent assembly scheduling with parallelism inside assemblies under a shared worker budget. Check cross-assembly references and stable diagnostic order.
 - [x] Compare pipelined Git reads and parsing with the existing streaming pass. Retain the current stream after measuring three layouts.
-- [ ] Evaluate a bounded cache of semantic models and isolation of mutable graph data in incremental PR updates.
+- [x] Measure bounded Roslyn model retention. Keep per-pass models after testing limits of 128 and 512. Isolate graph writes and parallelize files during incremental Unity updates. [Review measurements](PERFORMANCE.md#incremental-unity-reviews)
+- [ ] Measure the remaining cost of rebinding a large assembly after a one-file edit. Compare parsing, diagnostics, reference binding and the ordered merge on representative projects.
 - [ ] On a production-size Apple Silicon project, measure cold, warm and recovered caches with 1, 2, 4 and 8 workers. Include search latency during indexing, concurrent PRs, memory pressure and return trips from Code to Review.
 
 ## Preparing for public access
@@ -27,7 +28,8 @@ The desktop app is the current priority. The repository stays private until the 
 - [x] Add CI checks for local home paths, unintended artifacts, source language and local documentation links. Preserve Unicode search, filename and diff fixtures.
 - [x] Add a [local source export](CONTRIBUTING.md#reviewing-a-source-snapshot) from a clean Git tree with a checksum, plus tests for ignored files, metadata and overwrite protection.
 - [x] Scan locally available Git history with Gitleaks and review identifiers. Review release descriptions and issue counts. The scan did not flag credentials. Older commits still contain internal project names.
-- [ ] Choose between a separate clean public repository and a reviewed history export. Review all refs, commit metadata, prior releases and their contents, workflow logs and artifacts, and any issue or PR attachments. Recheck the proposed public tree and its reachable history. Do not expose old artifacts by changing visibility prematurely.
+- [x] Keep the existing Git history for review and replace the remaining team labels in Markdown and hover fixtures with fictional examples.
+- [ ] Before changing visibility, review all refs, commit metadata, prior releases and their contents, workflow logs and artifacts, and any issue or PR attachments. Recheck the proposed public tree and its reachable history. Old commits still contain the original examples.
 - [x] Run pull request checks with read-only permissions and no signing jobs. Restrict packaging to main or matching version tags on main history in the upstream repository. Create draft releases only on tags, independent of visibility.
 - [ ] Confirm branch and tag protections, signing permissions, a private reporting channel and the final public release process on GitHub. Exercise a fork PR with no repository secrets.
 

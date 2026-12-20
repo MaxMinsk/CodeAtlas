@@ -1,4 +1,5 @@
 // Run after dotnet build -c Release. Usage: node tests/deltas.mjs [path/to/CodeAtlas.dll]
+// Optionally pass a second DLL to write the initial snapshot and delta with an older build.
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
@@ -87,13 +88,13 @@ public static class Switchboard {
   return {earlier,primary,variants}
 }
 
-async function withServer(options,run){
+async function withServer(options,run,backend=dll){
   const probe=createServer().listen(0,'127.0.0.1')
   await once(probe,'listening')
   const port=String(probe.address().port)
   await new Promise(done=>probe.close(done))
   const origin='http://127.0.0.1:'+port
-  const child=spawn('dotnet',[dll,'--repo',repo,'--unity','--offline','--cache-dir',cache,'--port',port,...options],
+  const child=spawn('dotnet',[backend,'--repo',repo,'--unity','--offline','--cache-dir',cache,'--port',port,...options],
     {windowsHide:true})
   const closed=new Promise(done=>child.once('close',done))
   let spawnError,log=''
@@ -203,7 +204,7 @@ function cacheFiles(extension,sha){
     sha?basename(path)===sha+extension:path.endsWith(extension)).map(path=>join(cache,path))
 }
 
-async function readReview(primary,earlier,expected){
+async function readReview(primary,earlier,expected,backend=dll){
   return await withServer(['--ref','develop'],async server=>{
     const main=await server.ready()
     assert.equal(main.sha,primary)
@@ -226,7 +227,7 @@ async function readReview(primary,earlier,expected){
     const anchorId=file=>file.members.find(member=>member.declaration.label.includes('Run(')).declaration.id
     assert.notEqual(anchorId(before),anchorId(after),'Fixture must shift the ID of a stable declaration')
     return await capture(server,revision)
-  })
+  },backend)
 }
 
 // Isolate these assemblies from the scale fixture, while keeping all snapshots
@@ -371,7 +372,7 @@ store.GetMethod("TrimReviewDeltas", BindingFlags.NonPublic | BindingFlags.Static
 
 try{
   const {earlier,primary,variants}=fixture()
-  const before=await readReview(primary,earlier,'saved')
+  const before=await readReview(primary,earlier,'saved',process.argv[3]?resolve(process.argv[3]):dll)
   const [delta]=cacheFiles('.delta',earlier)
   const [full]=cacheFiles('.atlas',primary)
   assert(delta && full,'Expected one review delta and a primary snapshot on disk')

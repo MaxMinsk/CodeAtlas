@@ -49,6 +49,29 @@ static void CheckComparison()
     Throws<OperationCanceledException>(() => Compare(original, new CancellationToken(true)));
 }
 
+static void CheckHintCodec()
+{
+    // Lock the wire format across two files and across a file without hints.
+    using var stream = new MemoryStream();
+    using var output = new BinaryWriter(stream);
+    var writer = new SnapshotHints.Writer(output);
+    writer.WriteFile([new("int", null)]);
+    writer.WriteFile([]);
+    writer.WriteFile([new("int", "F()")]);
+    byte[] expected = [1, 1, 3, 105, 110, 116, 0, 0, 1, 2, 1, 3, 70, 40, 41];
+    Check(stream.ToArray().SequenceEqual(expected), "Changed snapshot hint format");
+    stream.Position = 0;
+    using var input = new BinaryReader(stream);
+    var reader = new SnapshotHints.Reader(input);
+    Check(reader.ReadFile() is [{ Type: "int", Signature: null }] && reader.ReadFile() is []
+        && reader.ReadFile() is [{ Type: "int", Signature: "F()" }], "Lost cross-file string reference");
+    foreach (byte[] invalid in new byte[][] { [1, 0], [1, 2], [1, 1, 0, 3], [255, 255, 255, 255, 15] })
+    {
+        using var source = new BinaryReader(new MemoryStream(invalid));
+        Throws<InvalidDataException>(() => new SnapshotHints.Reader(source).ReadFile());
+    }
+}
+
 static void CheckSnapshots()
 {
     var root = Directory.CreateTempSubdirectory("atlas-codec-");
@@ -118,9 +141,11 @@ static void CheckSnapshots()
     }
 }
 
-CheckHints();
-Console.WriteLine("PASS TypeHints");
 CheckComparison();
-Console.WriteLine("PASS SemanticComparer");
+SemanticTests.Run();
+if (args is ["semantic"]) return;
+CheckHints();
+CheckHintCodec();
+Console.WriteLine("PASS TypeHints and snapshot hint encoding");
 CheckSnapshots();
 Console.WriteLine("PASS SnapshotCodec and ReviewDelta");

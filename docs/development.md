@@ -53,6 +53,8 @@ ASP.NET Core отдаёт файлы и результаты запросов. R
 
 - `node tests/cache-robustness.mjs` проверяет параллельную запись и очистку кэша. `node tests/reviews.mjs` проверяет доступность локальной истории при медленном GitHub и диагностику 502 вместе с `node tests/diagnostics.mjs`.
 
+- `dotnet run --project tests/Unit -c Release` проверяет подсказки типов, сравнение C#, сохранение индекса и восстановление дельты со сменой ID символов. Нужны Git и .NET SDK. Тесты создают отдельный временный репозиторий.
+- Для проверки совместимости кэша выполните `node tests/deltas.mjs <новый-CodeAtlas.dll> <предыдущий-CodeAtlas.dll>`. Предыдущая сборка записывает индекс и дельту. Новая должна прочитать их из кэша и получить те же связи, что и при полном анализе. Для сравнения нужны одинаковые версии SDK, среды выполнения и схемы кэша.
 - `dotnet build Sample/Starfall.slnx` собирает тестовое решение.
 - `dotnet build -c Release` и затем `node tests/cache.mjs` проверяют кэш, восстановление, прогресс и диагностику на временном клоне.
 - `node tests/diff-pairing.mjs` проверяет выравнивание строк и подсветку. `node tests/semantic-comparer.mjs` проверяет разбор C# и переносы методов. Браузерные тесты `node tests/smart-diff.mjs` и `node tests/diff-folding.mjs` проверяют контекст, кэш, фильтры и комментарии. Настройка Playwright описана в `tests/review-switch.mjs`.

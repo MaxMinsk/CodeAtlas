@@ -37,15 +37,7 @@ sealed partial class CodeIndex
         }
 
         var fileIds = new Dictionary<string,int>(files.Count);
-        var hintStrings = new Dictionary<string,int>(StringComparer.Ordinal);
-        void WriteHintString(string? text)
-        {
-            if (text==null) { w.Write7BitEncodedInt(0); return; }
-            if (hintStrings.TryGetValue(text,out var id)) { w.Write7BitEncodedInt(id); return; }
-            hintStrings.Add(text,hintStrings.Count+2);
-            w.Write7BitEncodedInt(1);
-            w.Write(text);
-        }
+        var hintWriter = new SnapshotHints.Writer(w);
         w.Write(files.Count);
         for (int index=0;index<files.Count;index++)
         {
@@ -73,12 +65,7 @@ sealed partial class CodeIndex
         void WriteFile(SourceFile file,bool sameText)
         {
             w.Write(file.Path);
-            w.Write7BitEncodedInt(file.Hints.Length);
-            foreach (var hint in file.Hints)
-            {
-                WriteHintString(hint.Type);
-                WriteHintString(hint.Signature);
-            }
+            hintWriter.WriteFile(file.Hints);
             w.Write(file.Lines.Length);
             for (int i=0; i<file.Lines.Length; i++)
             {
@@ -173,18 +160,7 @@ sealed partial class CodeIndex
         for (int i=0;i<origins;i++)
             index.implementationOrigins.Add((r.ReadInt32(),r.ReadInt32()),r.ReadString());
         HashSet<string> changed=new(StringComparer.Ordinal);
-        List<string> hintStrings=[];
-        string? ReadHintString()
-        {
-            int id=r.Read7BitEncodedInt();
-            if (id==0) return null;
-            if (id<0 || id>1 && id-2>=hintStrings.Count)
-                throw new InvalidDataException("Invalid type hint string reference.");
-            if (id>1) return hintStrings[id-2];
-            var text=r.ReadString();
-            hintStrings.Add(text);
-            return text;
-        }
+        var hintReader = new SnapshotHints.Reader(r);
         int fileCount=r.ReadInt32();
         for (int n=0; n<fileCount; n++)
         {
@@ -198,10 +174,7 @@ sealed partial class CodeIndex
             }
             bool sameText=delta!=null && r.ReadBoolean();
             string path=r.ReadString();
-            int hintCount=r.Read7BitEncodedInt();
-            TypeHint[] hints=hintCount==0 ? [] : new TypeHint[hintCount];
-            for(int i=0;i<hints.Length;i++)
-                hints[i]=new(ReadHintString() ?? throw new InvalidDataException("Missing hover type"),ReadHintString());
+            var hints=hintReader.ReadFile();
             int lineCount=r.ReadInt32();
             var file=new SourceFile(path,sameText ? parent!.Files[path].Lines : new string[lineCount]) { Hints=hints };
             if (!sameText && delta!=null) changed.Add(path);

@@ -1808,7 +1808,7 @@ function statsPanel(compactView=false){
     ${p.errors||p.skipped?'<div class="warn">'+number(p.errors)+' Roslyn errors · '+number(p.skipped)+' skipped files. Navigation may be incomplete.</div>':''}`
   if(compactView)return '<div class="telemetry">'+summary+btn('status','Backend statistics','layers','Backend statistics','detailsButton')+'</div>'
   const stagesMs={graphMs:'Unity graph',readCacheMs:'Read cache',prepareMs:'Preparation',
-    declarationsMs:'Declarations',referencesMs:'References',saveCacheMs:'Save cache'}
+    declarationsMs:'Declarations',referencesMs:'References',firstSemanticFileMs:'First semantic file',saveCacheMs:'Save cache'}
   const timings=Object.entries(stagesMs).filter(([key])=>Number.isFinite(s.timings?.[key]))
     .map(([key,label])=>metric(label,number(s.timings[key])+' ms')).join('')
   return `<div class="telemetry">${summary}

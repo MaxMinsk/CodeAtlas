@@ -25,7 +25,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
     // Publish only phase boundaries. A diagnostic capture during a long
     // compilation samples the active phase without retaining the compilation.
     private sealed record Clock(GitSource.BlobReads Reads,long Graph=-1,long Cache=-1,long Build=-1,
-        long Declarations=-1,long References=-1,long Saving=-1,long Saved=-1)
+        long Declarations=-1,long References=-1,long FirstSemanticFile=-1,long Saving=-1,long Saved=-1)
     {
         public object Sample(long now,bool fetchedObjects)
         {
@@ -38,6 +38,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             long graph=Graph<0?cache:Graph;
             return new { graphMs=graph, readCacheMs=build-cache,prepareMs=cache-graph+declarations-build,
                 declarationsMs=references-declarations,referencesMs=finish-references,saveCacheMs,
+                firstSemanticFileMs=FirstSemanticFile<0?(long?)null:FirstSemanticFile,
                 Reads.SourceFiles,Reads.OtherObjects,localBytes=Reads.Bytes,fetchedObjects };
         }
     }
@@ -174,6 +175,8 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             if(next.Partial)partial=true;
             if(next.Number==1 && clock is {Declarations:<0} d)clock=d with {Declarations=elapsed.ElapsedMilliseconds};
             if(next.Number==2 && clock is {References:<0} r)clock=r with {References=elapsed.ElapsedMilliseconds};
+            if(next.Number==2 && next.Done>0 && clock is {FirstSemanticFile:<0} f)
+                clock=f with {FirstSemanticFile=elapsed.ElapsedMilliseconds};
             Progress(next);
         }
         Volatile.Write(ref target,sha);
@@ -263,7 +266,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
                     Console.Error.WriteLine("Incremental update failed, retrying full index: "+ex.Message);
                     fullReason="incrementalError";
                     partial=false;
-                    clock=clock with {Declarations=-1,References=-1};
+                    clock=clock with {Declarations=-1,References=-1,FirstSemanticFile=-1};
                     Volatile.Write(ref diagnostics,new ErrorSummary());
                 }
                 if (next==null && unity.ActiveNames.Length>0) unity=LoadGraph();

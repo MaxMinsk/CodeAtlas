@@ -31,12 +31,14 @@ for(let round=0;round<rounds;round++){
     baseline=identity
     const t=m.Timings
     const result={round:round+1,workers:n,ms:m.ms,cpuMs:m.cpuMs,peakMiB:m.peakMiB,
-      graphMs:t.graphMs,prepareMs:t.prepareMs,declarationsMs:t.declarationsMs,referencesMs:t.referencesMs}
+      graphMs:t.graphMs,prepareMs:t.prepareMs,declarationsMs:t.declarationsMs,referencesMs:t.referencesMs,
+      firstSemanticFileMs:t.firstSemanticFileMs}
     results.push(result)
     console.log(JSON.stringify(result))
   }
 }
 function median(data){
+  if(data.includes(null))return null
   data.sort((a,b)=>a-b)
   return (data[Math.floor(data.length/2)]+data[Math.floor((data.length-1)/2)])/2
 }

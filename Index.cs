@@ -267,12 +267,13 @@ sealed partial class CodeIndex(string sha)
 
         void RecordReferences(CSharpCompilation compilation, ErrorSummary local)
         {
+            bool shared = compilation.SyntaxTrees.Length >= FileDiagnostics.SharedThreshold;
             OrderedTrees(compilation, workers, (tree, worker) =>
             {
                 var hints=hintTables[worker];
                 var edges=new List<(SymbolEntry Target,SymbolEntry? Caller,Hit Hit)>();
                 var model = compilation.GetSemanticModel(tree);
-                var issues=model.GetDiagnostics();
+                var issues=shared ? System.Collections.Immutable.ImmutableArray<Diagnostic>.Empty : model.GetDiagnostics();
                 var file = Files[tree.FilePath];
                 var tokens = file.Lines.Select(_ => new List<Piece>()).ToArray();
                 var root = tree.GetRoot();
@@ -334,16 +335,7 @@ sealed partial class CodeIndex(string sha)
             }, (tree,result) =>
             {
                 foreach (var diagnostic in result.issues)
-                {
-                    if (diagnostic.Severity != DiagnosticSeverity.Error) continue;
-                    // Use the compiler identity, never parse or export names from CS0012 messages.
-                    MissingKind? missing=diagnostic.Id=="CS0012" && unity!=null
-                        ? unity.MissingReference(compilation.GetUnreferencedAssemblyIdentities(diagnostic).FirstOrDefault()?.Name)
-                        : null;
-                    diagnostics.Add(diagnostic,tree.FilePath,missing);
-                    local.Add(diagnostic,tree.FilePath,missing);
-                    if (++Errors <= 3) Console.WriteLine($"Roslyn: {diagnostic.Id} at {tree.FilePath}:{diagnostic.Location.GetLineSpan().StartLinePosition.Line+1}");
-                }
+                    if (diagnostic.Severity == DiagnosticSeverity.Error) RecordError(diagnostic,tree.FilePath);
                 foreach (var (target,caller,hit) in result.edges)
                 {
                     target.Usages.Add(hit);
@@ -351,8 +343,26 @@ sealed partial class CodeIndex(string sha)
                 }
                 References+=result.edges.Count;
                 Preview?.Complete(result.file);
-                if (++done % 10 == 0) progress(new(2,done,total,LineCount,Symbols.Count,Errors,Skipped,References));
+                if (++done == 1 || done % 10 == 0) progress(new(2,done,total,LineCount,Symbols.Count,Errors,Skipped,References));
             });
+            if (shared)
+            {
+                progress(new(2,done,total,LineCount,Symbols.Count,Errors,Skipped,References) { CheckingDiagnostics=true });
+                foreach (var error in FileDiagnostics.InFileOrder(compilation))
+                    RecordError(error,error.Location.SourceTree!.FilePath);
+                progress(new(2,done,total,LineCount,Symbols.Count,Errors,Skipped,References));
+            }
+
+            void RecordError(Diagnostic diagnostic,string path)
+            {
+                // Use the compiler identity, never parse or export names from CS0012 messages.
+                MissingKind? missing=diagnostic.Id=="CS0012" && unity!=null
+                    ? unity.MissingReference(compilation.GetUnreferencedAssemblyIdentities(diagnostic).FirstOrDefault()?.Name)
+                    : null;
+                diagnostics.Add(diagnostic,path,missing);
+                local.Add(diagnostic,path,missing);
+                if (++Errors <= 3) Console.WriteLine($"Roslyn: {diagnostic.Id} at {path}:{diagnostic.Location.GetLineSpan().StartLinePosition.Line+1}");
+            }
         }
     }
 

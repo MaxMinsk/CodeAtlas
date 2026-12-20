@@ -384,6 +384,7 @@ static class LocalSession
 
 record Stage(int Number, int Done, int Total, int Lines, int Symbols, int Errors, int Skipped, long Links=0)
 {
+    public bool CheckingDiagnostics { get; init; }
     public bool Partial { get; init; }
     // Count file passes, not elapsed time. Reserve the last percent for publication.
     public double Overall(bool textOnly) => Number switch
@@ -392,5 +393,5 @@ record Stage(int Number, int Done, int Total, int Lines, int Symbols, int Errors
         _ => Math.Round(99.0 * (Number + (Total == 0 ? 0 : (double)Done / Total)) / (textOnly ? 1 : 3),1)
     };
     public string Label => Number switch { -1=>"Opening snapshot", 0 when Partial=>"Preparing changes", 0=>"Reading Git", 1=>"Declarations",
-        2=>"References", 4=>"Saving snapshot", _=>"Indexed" };
+        2 when CheckingDiagnostics=>"Checking diagnostics", 2=>"References", 4=>"Saving snapshot", _=>"Indexed" };
 }

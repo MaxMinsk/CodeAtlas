@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {assemblyMap} from '../wwwroot/assembly-map.js'
 import {createLayout} from '../wwwroot/assembly-layout.js'
-import {assemblyPreferences} from '../wwwroot/assembly-preferences.js'
+import {assemblyPreferences,storedPrefixes} from '../wwwroot/assembly-preferences.js'
 
 const map=assemblyMap([
   {name:'Features.Chat.Public',path:'Assets/Features/Chat/Public/F.asmdef',lines:3,files:1,references:['Core','Core','Missing']},
@@ -87,14 +87,16 @@ test('excluded members contribute no lines or edges and search reveals only the 
 
 test('prefix defaults and overrides are isolated per project with storage unavailable',()=>{
   const a=assemblyPreferences({repositoryKey:'a'})
-  assert.equal(a.prefix,'Common.')
+  assert.deepEqual(a.prefixes,['Common.','Zenject','UniTask'])
   assert.equal(a.ignore,true)
   a.setIgnore(false)
-  a.setPrefix(' Studio.Shared. ')
-  assert.equal(assemblyPreferences({repositoryKey:'a'}).prefix,'Studio.Shared.')
+  a.setPrefixes([' Studio.Shared. ','','Studio.Shared.','Other'])
+  assert.deepEqual(assemblyPreferences({repositoryKey:'a'}).prefixes,['Studio.Shared.','Other'])
   const b=assemblyPreferences({repositoryKey:'b'})
-  assert.equal(b.prefix,'Common.')
+  assert.deepEqual(b.prefixes,['Common.','Zenject','UniTask'])
   assert.equal(b.ignore,true)
-  a.setPrefix('  ')
-  assert.equal(a.prefix,'Common.')
+  a.setPrefixes([])
+  assert.deepEqual(a.prefixes,[])
+  assert.deepEqual(storedPrefixes({prefix:'Core.'}),['Core.','Zenject','UniTask'])
+  assert.deepEqual(storedPrefixes({prefixes:[]}),[])
 })

@@ -86,8 +86,12 @@ function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,open
       '<option value="" disabled>Jump to change…</option>'+options+'</select></div>')
     $('.ag-changes select').onchange=e=>select(+e.target.value,true)
   }
-  const common=new Set(map.units.filter(n=>n.name.startsWith(preferences.prefix)).map(n=>n.i))
-  const excluded=preferences.ignore?common:null
+  const prefixes=preferences.prefixes
+  const matching=new Set(map.units.filter(n=>prefixes.some(p=>n.name.startsWith(p))).map(n=>n.i))
+  const excluded=preferences.ignore&&prefixes.length?matching:null
+  const filterLabel=prefixes.includes('Common.')?'Ignore Common':'Ignore prefixes'
+  const extra=filterLabel==='Ignore Common'&&prefixes.length>1?' +'+(prefixes.length-1):''
+  const filterTitle=(prefixes.join(', ')||'No prefixes')+' · '+fmt(matching.size)+' matching assemblies · Edit in Project settings → Assemblies'
   const initial=map.byName.get(assembly)||changed[0]||map.units.find(n=>n.path&&n.path===assembly)
   const candidates=map.units.filter(n=>!excluded?.has(n.i))
   const degree=node=>node.refs.length+node.used.length
@@ -154,12 +158,13 @@ function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,open
       el.setAttribute('aria-pressed',String(mode==='focus'?state.focus:mode==='groups'?state.clustered:!state.clustered&&!state.focus))
     }
     $('.category').innerHTML=types.map((t,i)=>'<button data-type="'+i+'" aria-pressed="'+!state.hidden.has(i)+'" title="Show or hide '+t+'">'+dot(i)+t+'</button>').join('')+
-      '<button data-op="common" aria-label="Ignore Common" aria-pressed="'+!!state.excluded+'" title="'+esc(preferences.prefix)+'… · '+fmt(common.size)+' matching assemblies · Change prefix in Project settings">Ignore Common</button>'
+      '<button data-op="common" aria-label="'+filterLabel+'" aria-pressed="'+!!state.excluded+'" title="'+esc(filterTitle)+'"'+
+      (prefixes.length?'':' disabled')+'>'+filterLabel+extra+'</button>'
     $('.counts').textContent=count(graph.visible,'assembly','assemblies')+' · '+count(graph.references,'reference')+
       (state.clustered?' · '+count([...graph.nodes.values()].filter(n=>n.members).length,'constellation'):'')
     if(graph.current)details()
     else{
-      selection.innerHTML='<h2>No visible assemblies</h2><div class="path">Turn off Ignore Common or search for an assembly.</div>'
+      selection.innerHTML='<h2>No visible assemblies</h2><div class="path">Turn off the prefix filter or search for an assembly.</div>'
       links.innerHTML=warningsMarkup(warnings)
       onSelect?.('')
     }
@@ -231,7 +236,7 @@ function mount(root,{sha,map,warnings},{assembly,name,icon,onClose,onSelect,open
     if(node!=null)return select(+node,true)
     if(op==='close')return onClose()
     if(op==='common'){
-      state.excluded=state.excluded?null:common
+      state.excluded=state.excluded?null:matching
       state.revealed=-1
       preferences.setIgnore(!!state.excluded)
       if(state.expanded.size&&!map.all[[...state.expanded][0]].members.some(visible))state.expanded.clear()

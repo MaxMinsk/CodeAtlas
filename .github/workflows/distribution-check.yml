@@ -2,6 +2,11 @@ name: Verify local distribution
 
 on:
   workflow_dispatch:
+    inputs:
+      source_only:
+        description: Verify the source ZIP and staged backend without building installers
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,28 +37,37 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-      - name: Extract only the committed source tree
+      - name: Export and verify a local source ZIP
         run: |
           test "$(node -p process.arch)" = "${{ matrix.arch }}"
-          node tests/repository-hygiene.mjs
-          source_dir="$RUNNER_TEMP/source"
-          if [[ "$RUNNER_OS" == Windows ]]; then source_dir=$(cygpath -u "$source_dir"); fi
-          mkdir "$source_dir"
-          git archive --format=tar 'HEAD^{tree}' | tar -xf - -C "$source_dir"
-          cd "$source_dir"
+          npm run source:export
+          cd .atlas/public-audit
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            sha256sum -c *.zip.sha256
+            pwsh -NoProfile -Command 'Expand-Archive -Path "*.zip" -DestinationPath $env:RUNNER_TEMP -ErrorAction Stop'
+            cd "$(cygpath -u "$RUNNER_TEMP")/CodeAtlas"
+          else
+            shasum -a 256 -c *.zip.sha256
+            unzip -q *.zip -d "$RUNNER_TEMP"
+            cd "$RUNNER_TEMP/CodeAtlas"
+          fi
           test ! -e .git
           rustup default stable
           npm ci
           npm run test:quick
-          dotnet run -c Release --no-launch-profile -- --benchmark
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            ./atlas --benchmark
+          else
+            dotnet run -c Release --no-launch-profile -- --benchmark
+          fi
           dotnet run --project tests/Unit -c Release
           npm run desktop:prepare
           node tests/distribution.mjs desktop/backend
       - name: Build and install the Windows package in the disposable runner
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !inputs.source_only
         shell: pwsh
         run: |
-          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'source')
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'CodeAtlas')
           npm run desktop:bundle -- --no-sign
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $files = @(Get-ChildItem -LiteralPath 'desktop/target/release/bundle/nsis' -Filter '*.exe' -File)
@@ -66,9 +80,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node tests/desktop.mjs (Join-Path $backend 'CodeAtlas.exe')
       - name: Build, mount and copy the application from the Mac image
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && !inputs.source_only
         run: |
-          cd "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/CodeAtlas"
           APPLE_SIGNING_IDENTITY=- npm run desktop:bundle
           shopt -s nullglob
           images=(desktop/target/release/bundle/dmg/*.dmg)

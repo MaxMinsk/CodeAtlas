@@ -28,6 +28,8 @@ Find installers in `desktop/target/release/bundle/nsis/` on Windows or `desktop/
 - [Verify local distribution](../.github/workflows/distribution-check.yml) runs manually on main. It extracts committed sources without Git history and tests both target platforms. It installs the Windows package silently or copies the Mac app from a mounted disk image. It checks the packaged notices and exercises the installed backend, including recovery. It uses no release signing credentials, uploads no installers and creates no release. It does not exercise the native UI or a signed upgrade.
 - [CodeAtlas Desktop](../.github/workflows/desktop.yml) is for maintainers in the upstream repository. A manual run on main produces downloadable artifacts with checksums. A matching version tag in main history creates a draft. Artifacts and drafts have different access and retention rules.
 
+For a shorter manual check, enable `source_only` in **Verify local distribution**. Both platforms verify the ZIP checksum, run the sample, test the extracted sources and check staged backend notices. The installer steps are skipped.
+
 ## Preparing a release
 
 1. Update `desktop/tauri.conf.json` and `desktop/Cargo.toml` together. After staging, run `cargo check --manifest-path desktop/Cargo.toml` and include the updated lockfile. Review tests and package notices.

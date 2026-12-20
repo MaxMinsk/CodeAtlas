@@ -18,12 +18,14 @@ The desktop app is the current priority. The repository stays private until the 
 ### Ownership and distribution
 
 - [x] Add the MIT license, package metadata and [third-party notice index](THIRD_PARTY_NOTICES.md). Include installed runtime notices and a target-specific Rust dependency inventory in desktop staging.
+- [x] Automate [local distribution checks](desktop/DISTRIBUTION.md#choosing-a-workflow) on Windows x64 and macOS arm64. Verify staged and installed resources, licenses, runtime notices and backend recovery without release credentials or uploads.
 - [ ] Confirm the copyright attribution, code ownership, sample content, logo and rights to redistribute all bundled components with the owner. Review the final Windows and macOS notice files against the installers. Keep Unity DLLs and project caches out of distribution.
 
 ### Privacy and release controls
 
 - [x] Replace private project identifiers in tracked examples and performance notes. Capture the README screenshot from the bundled sample.
 - [x] Add CI checks for local home paths, unintended artifacts, source language and local documentation links. Preserve Unicode search, filename and diff fixtures.
+- [x] Add a [local source export](CONTRIBUTING.md#reviewing-a-source-snapshot) from a clean Git tree with a checksum, plus tests for ignored files, metadata and overwrite protection.
 - [x] Scan locally available Git history with Gitleaks and review identifiers. Review release descriptions and issue counts. The scan did not flag credentials. Older commits still contain internal project names.
 - [ ] Choose between a separate clean public repository and a reviewed history export. Review all refs, commit metadata, prior releases and their contents, workflow logs and artifacts, and any issue or PR attachments. Recheck the proposed public tree and its reachable history. Do not expose old artifacts by changing visibility prematurely.
 - [x] Run pull request checks with read-only permissions and no signing jobs. Restrict packaging to main or matching version tags on main history in the upstream repository. Create draft releases only on tags, independent of visibility.
@@ -32,9 +34,12 @@ The desktop app is the current priority. The repository stays private until the 
 ### Documentation and verification
 
 - [x] Provide an English [README](README.md), [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md), benchmarks and roadmap. Document setup, Unity limitations, diagnostics and local storage.
-- [ ] Provide English versions of the remaining detailed Russian reference guides. Check the links and commands on both operating systems.
+- [x] Provide English and Russian detailed guides. Check tracked link targets, case and heading anchors. Add issue and PR templates that keep private data out of reports.
+- [x] Automate demo startup, unit tests and backend staging from the exported source ZIP on both target platforms.
+- [ ] Walk through the remaining interactive guide examples with fresh desktop profiles, including multiple accounts, reference packs and manual upgrades.
 - [x] Omit authorization headers for anonymous GitHub release downloads and preserve explicit account selection.
-- [ ] Verify a fresh checkout, installation and signed update on Windows x64 and macOS arm64. Test public downloads without a GitHub account, plus separate access to private project repositories.
+- [x] Test platform-specific updater pairs, draft and prerelease exclusion, pinned versions, size limits and download digests with synthetic GitHub metadata.
+- [ ] Verify native first launch and a signed update on Windows x64 and macOS arm64. Test public downloads without a GitHub account, plus separate access to private project repositories.
 - [ ] Obtain owner approval before opening the repository. Verify public clone, README images and downloads after publication.
 
 ## Maintainability

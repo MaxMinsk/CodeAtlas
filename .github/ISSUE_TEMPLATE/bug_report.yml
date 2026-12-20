@@ -1,0 +1,44 @@
+name: Bug report
+description: Report a reproducible problem with CodeAtlas
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a sensitive report follow [SECURITY.md](https://github.com/MaxMinsk/CodeAtlas/blob/main/SECURITY.md).
+        Use Starfall or a synthetic repository where possible. Omit private paths, URLs, source,
+        names and account details. Keep diagnostics ZIPs, caches, credentials and logs private.
+  - type: input
+    id: environment
+    attributes:
+      label: Version, operating system and architecture
+      placeholder: CodeAtlas desktop 0.7.0, macOS arm64
+    validations:
+      required: true
+  - type: dropdown
+    id: project
+    attributes:
+      label: Project type
+      options:
+        - Starfall demo
+        - Plain C#
+        - Unity with local Bee data
+        - Unity with Git or automatic fallback
+        - Unity with a reference pack
+        - Documentation only
+        - Other or no project open
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include the starting view, branch or review mode and whether this happens on a warm cache.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior
+      description: For slow operations include approximate file count, elapsed time and the visible stage.
+    validations:
+      required: true

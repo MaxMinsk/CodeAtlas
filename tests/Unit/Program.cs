@@ -152,6 +152,7 @@ static void CheckSnapshots()
         foreach (int workers in new[] { 2, 4, 8 })
             Check(IndexProbe.Digest(Index(workers)) == digest, $"Index changed with {workers} workers");
         Console.WriteLine("PASS identical semantic results with 1, 2, 4 and 8 workers");
+        CheckSiblingAssemblies(git,root.FullName);
     }
     finally
     {
@@ -168,6 +169,41 @@ if (args is ["profile", ..var profile])
     IndexProbe.Run(profile);
     return;
 }
+static void CheckSiblingAssemblies(GitSource git,string root)
+{
+    void Assembly(string name,string[] references,string source)
+    {
+        string folder=Directory.CreateDirectory(Path.Combine(root,"Assets",name)).FullName;
+        File.WriteAllText(Path.Combine(folder,name+".asmdef"),
+            System.Text.Json.JsonSerializer.Serialize(new {name,references}));
+        File.WriteAllText(Path.Combine(folder,name+".cs"),source);
+    }
+    // Declaration order places consumers before their dependencies.
+    Assembly("Shared",[],"public static class Core { public static int Read() => 1; }");
+    for (int i=0;i<9;i++)
+        Assembly("Client"+i,["Shared"],$"public class Client{i} {{ public int Read() => Core.Read(); Missing{i} field; }}");
+    Assembly("App",["Client0"],"class App { int Go() => new Client0().Read(); }");
+    git.Run("add","Assets");
+    git.Run("-c","user.name=Test","-c","user.email=test@example.invalid","commit","--no-gpg-sign","-qm","asmdef levels");
+    var sha=git.Resolve("HEAD");
+    CodeIndex Build(int workers)
+    {
+        var options=Options.Parse(["--repo",root,"--unity","--offline","--no-cache","--include","Assets","--index-workers",workers.ToString()]);
+        var graph=new UnityGraph(git,sha,options);
+        var index=CodeIndex.Build(git,sha,options,graph,_=>{},new ErrorSummary(),null,null,null);
+        var depths=graph.CompilationDepths();
+        Check(depths["Shared"]==0 && depths["Client0"]==1 && depths["App"]==2,"Incorrect assembly depth");
+        return index;
+    }
+    var serial=Build(1);
+    Check(serial.Errors==9 && serial.Symbols.Any(s=>s.Name=="Read" && s.Usages.Count==9),
+        "Missing sibling errors or incoming cross-assembly edges");
+    var expected=IndexProbe.Digest(serial);
+    foreach (int workers in new[]{2,4,8})
+        Check(IndexProbe.Digest(Build(workers))==expected,"Parallel assemblies changed the snapshot");
+    Console.WriteLine("PASS ordered diagnostics and shared call targets across independent Unity assemblies");
+}
+
 static void CheckFileDiagnostics()
 {
     string[] files =

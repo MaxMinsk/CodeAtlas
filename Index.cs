@@ -170,20 +170,24 @@ sealed partial class CodeIndex(string sha)
         }
         // Bind declarations across the entire project before recording any edges.
         int done = 0;
-        var active = compilations.ToDictionary(c=>c.AssemblyName!);
-        foreach (var name in reuse?.Graph.AssemblyOrder ?? active.Keys)
+        var active = reuse==null ? null : compilations.ToDictionary(c=>c.AssemblyName!);
+        var depths = reuse==null && workers>1 && compilations.Length>1 ? unity?.CompilationDepths() : null;
+        void Visit(Action<CSharpCompilation,AssemblyLane?> bind,Action<string> retain)
         {
-            if (!active.TryGetValue(name,out var compilation))
+            if (reuse==null)
             {
-                reuse!.RetainSymbols(name);
-                continue;
+                VisitAssemblies(compilations,workers,depths,bind);
+                return;
             }
-            Declare(compilation);
+            foreach (var name in reuse.Graph.AssemblyOrder)
+                if (active!.TryGetValue(name,out var compilation)) bind(compilation,null);
+                else retain(name);
         }
+        Visit(Declare,name=>reuse!.RetainSymbols(name));
         reuse?.RestoreEdges();
-        void Declare(CSharpCompilation compilation)
+        void Declare(CSharpCompilation compilation,AssemblyLane? lane)
         {
-            OrderedTrees(compilation, workers, (tree, _) =>
+            OrderedTrees(compilation, workers, lane, (tree, _) =>
             {
                 var found = new List<(ISymbol,Location,string)>();
                 var model = compilation.GetSemanticModel(tree);
@@ -248,27 +252,21 @@ sealed partial class CodeIndex(string sha)
         done = 0;
         if (total > 0) progress(new(2,0,total,LineCount,Symbols.Count,Errors,Skipped,References));
         var hintTables = Enumerable.Range(0,workers).Select(_=>new TypeHints()).ToArray();
-        foreach (var name in reuse?.Graph.AssemblyOrder ?? active.Keys)
+        Visit(RecordReferences,name=>
         {
-            if (!active.TryGetValue(name,out var compilation))
+            if (reuse!.Previous.assemblyErrors.TryGetValue(name,out var errors))
             {
-                if (reuse!.Previous.assemblyErrors.TryGetValue(name,out var errors))
-                {
-                    assemblyErrors[name]=errors;
-                    diagnostics.Merge(errors);
-                    Errors+=errors.Sum(g=>g.Count);
-                }
-                continue;
+                assemblyErrors[name]=errors;
+                diagnostics.Merge(errors);
+                Errors+=errors.Sum(g=>g.Count);
             }
-            var local = new ErrorSummary();
-            RecordReferences(compilation,local);
-            if (local.Snapshot() is {Length:>0} groups) assemblyErrors[name]=groups;
-        }
+        });
 
-        void RecordReferences(CSharpCompilation compilation, ErrorSummary local)
+        void RecordReferences(CSharpCompilation compilation,AssemblyLane? lane)
         {
+            var local = new ErrorSummary();
             bool shared = compilation.SyntaxTrees.Length >= FileDiagnostics.SharedThreshold;
-            OrderedTrees(compilation, workers, (tree, worker) =>
+            OrderedTrees(compilation, workers, lane, (tree, worker) =>
             {
                 var hints=hintTables[worker];
                 var edges=new List<(SymbolEntry Target,SymbolEntry? Caller,Hit Hit)>();
@@ -351,6 +349,14 @@ sealed partial class CodeIndex(string sha)
                 foreach (var error in FileDiagnostics.InFileOrder(compilation))
                     RecordError(error,error.Location.SourceTree!.FilePath);
                 progress(new(2,done,total,LineCount,Symbols.Count,Errors,Skipped,References));
+            }
+
+            if (lane==null) SaveErrors();
+            else lane.Merges.Add(SaveErrors);
+
+            void SaveErrors()
+            {
+                if (local.Snapshot() is {Length:>0} groups) assemblyErrors[compilation.AssemblyName!]=groups;
             }
 
             void RecordError(Diagnostic diagnostic,string path)

@@ -372,6 +372,20 @@ sealed partial class UnityGraph
 
     private IEnumerable<Unit> Active => units.Values.Where(u=>u.Files>0);
     public IEnumerable<string> AssemblyOrder => Active.Select(unit=>unit.Name);
+    // compilationOrder is topological. AssemblyOrder instead determines stable
+    // symbol IDs, so compute depths separately and never reorder that sequence.
+    internal Dictionary<string,int> CompilationDepths()
+    {
+        var depths = new Dictionary<string,int>(StringComparer.Ordinal);
+        foreach (var unit in compilationOrder)
+        {
+            int depth = 0;
+            foreach (var dep in unit.Dependencies)
+                if (units[dep].Files>0) depth = Math.Max(depth,depths[dep]+1);
+            depths.Add(unit.Name,depth);
+        }
+        return depths;
+    }
     public string[] ActiveNames => Active.Select(unit=>unit.Name).Order(StringComparer.Ordinal).ToArray();
 
     public bool CanCompareBee(UnityGraph basis) => profile!=null && basis.profile!=null &&

@@ -44,6 +44,24 @@ Earlier measurements on the same Windows machine with 16 logical processors. Med
 
 In a separate local desktop test, a source file was readable after 5.38 s from process start. The 420-assembly index took 13.2 s on the backend clock including snapshot storage. Each of four single-file edits reused 419 assemblies. The median time to verified source was 398 ms for a new delta, 20 ms for an in-memory hit and 322 ms for a disk hit. No GitHub network time was involved.
 
+## Many small assemblies
+
+The scheduler can assign adjacent assemblies of at most 12 files to separate workers when their dependency depths match. They cannot depend on one another. A batch uses the same worker budget as file analysis, with a combined limit of 1,048,576 source characters. Each worker collects results locally. The merge updates symbol IDs, calls, error summaries and preview state in stable order.
+
+In the sibling fixture, every feature references one shared module. All runs used four workers. The prototype numbers below are medians from three runs per mode, with rotated order.
+
+| Layout | Parallel files | Parallel assemblies | Pipelined Git reads |
+| --- | ---: | ---: | ---: |
+| 400 modules × 10 files | 8.410 s | 2.785 s | 8.194 s |
+| 40 modules × 100 files | 2.355 s | 2.087 s | 2.461 s |
+| 420 chained modules × 100 files | 15.799 s | — | 16.157 s |
+
+The final scheduler on the 400-module fixture took 2.537, 2.685 and 2.694 s. A separate control run without assembly scheduling took 8.084 s. Median peak memory with the scheduler was 201 MiB versus 210 MiB in that control run. The 7,998 references and 3,999 calls matched. On 200 modules with 1,000 unresolved types, 1, 4 and 8 workers produced the same digest including diagnostic summaries.
+
+In a separate check on the 307-file Unity project with Bee, alternating the old and new scheduler produced 21.645 and 21.173 s for the old scheduler and 21.710 and 21.505 s for the new one. There was no measurable benefit on this project. The digest including 140,758 usages and 14,130 calls was identical. Machine load varied across series, so compare timings within each series only.
+
+We kept the existing stream from Git. A separate producer thread with a queue of 16 files failed to deliver a consistent benefit. The assembly prototype buffered up to 100 files per assembly. The shipped limit is deliberately smaller to bound the extra memory and allow large assemblies to use all available workers.
+
 ## Reproduce
 
 Run from the repository root with Node.js, Git and the pinned .NET SDK. The generator prints a temporary repository path. Use the same path for each pair. Remove the temporary clone when finished.
@@ -54,6 +72,8 @@ INDEX_WORKERS=4 INDEX_ROUNDS=1 node tests/index-performance.mjs --repo "$REPO" -
 node tests/index-performance.mjs --repo "$REPO" --ref HEAD --unity
 BROKEN=$(node tests/unity-scale.mjs 4000 --missing)
 node tests/index-performance.mjs --repo "$BROKEN" --ref HEAD
+SIBLINGS=$(node tests/unity-scale.mjs 4000 --siblings 10)
+node tests/index-performance.mjs --repo "$SIBLINGS" --ref HEAD --unity
 dotnet build -c Release
 node tests/review-performance.mjs bin/Release/net10.0/CodeAtlas.dll --preview
 ```

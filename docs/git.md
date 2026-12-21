@@ -6,7 +6,7 @@
 
 ## Local review
 
-Available in source builds after 0.8.0. Open **Projects** and find the agent's worktree by folder or branch. Up to three recently changed checkouts appear first. Click the file count or choose **Local changes** in the editor. This view follows the local checkout even when **Code** is pinned elsewhere.
+Open **Projects** and find the agent's worktree by folder or branch. Up to three recently changed checkouts appear first. Click the file count or choose **Local changes** in the editor. This view follows the local checkout even when **Code** is pinned elsewhere.
 
 1. **All edits** compares HEAD with disk. **Staged** compares HEAD with the index. **Unstaged** compares the index with disk. Untracked files appear in the disk views. Ignored files are excluded. For committed work select **Branch changes**, enter the base ref and press Enter. This compares the merge base with disk.
 2. Click **+** on either side of a diff, select up to 20 consecutive visible lines and choose **Save locally**. Saved comments belong to this worktree and branch and survive a restart. Drafts stay in the current tab. Use **Comments** to revisit or resolve feedback. Review the original excerpt if its location becomes ambiguous.
@@ -26,7 +26,7 @@ Agents can open a changed file, read open comments and reply through the [agent 
 
 ## Pull the current branch
 
-In source builds after 0.8.0, choose **Code** on **HEAD** or the checked-out local branch. Click **Pull** (down arrow in compact windows), check the displayed upstream, then confirm **Pull fast-forward**. This updates files on disk. Wait for **Open update** to read the new revision. Branch previews use the refreshed SHA directly.
+Choose **Code** on **HEAD** or the checked-out local branch. Click **Pull** (down arrow in compact windows), check the displayed upstream, then confirm **Pull fast-forward**. This updates files on disk. Wait for **Open update** to read the new revision. Branch previews use the refreshed SHA directly.
 
 Pull requires a clean worktree including untracked files, an upstream and no pending Git operation. It stops on a stale snapshot or divergent history. CodeAtlas does not auto-stash, rebase, create merge commits or switch branches. Fetch may update the upstream tracking ref even when the checkout cannot advance. Use your Git client to reconcile changes. Offline mode, remote views, detached checkouts and PR revisions have no Pull action.
 

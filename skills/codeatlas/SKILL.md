@@ -5,7 +5,7 @@ description: Use when editing or refactoring C# in a Git worktree to automatical
 
 # CodeAtlas
 
-Run `python "<skill-folder>/scripts/atlas.py" COMMAND ... --repo "<worktree-root>"` (or `python3`). The wrapper adds `agent`. Use `--help` to inspect the installed commands. If Python is unavailable, run the CodeAtlas **backend** executable with `agent COMMAND ...` directly. For a source build set `CODEATLAS_BIN` to the absolute backend executable or DLL. Version 0.8.0 predates these commands.
+Run `python "<skill-folder>/scripts/atlas.py" COMMAND ... --repo "<worktree-root>"` (or `python3`). The wrapper adds `agent`. Use `--help` to inspect the installed commands. If Python is unavailable, run the CodeAtlas **backend** executable with `agent COMMAND ...` directly. For a source build set `CODEATLAS_BIN` to the absolute backend executable or DLL. These commands require CodeAtlas 0.9.0 or later.
 
 Use the worktree the user is reviewing. Check `git rev-parse --show-toplevel` and `git status --short --branch` there. Use paths relative to that root and 1-based lines and columns. Read the JSON response and exit code. Never treat an error as zero results.
 

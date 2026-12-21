@@ -2,7 +2,7 @@
 
 # CodeAtlas
 
-Read C# code, follow calls across Unity assemblies and review GitHub pull requests without changing your checkout. CodeAtlas reads a **committed Git revision**. Your uncommitted files stay out of the index.
+Read C# code, follow calls across Unity assemblies and review GitHub pull requests without changing your checkout. **Code** shows a committed Git revision. **Changes** indexes local edits separately for review.
 
 [Windows x64](https://github.com/MaxMinsk/CodeAtlas/releases/latest/download/CodeAtlas-windows-x64.exe) · [macOS Apple Silicon](https://github.com/MaxMinsk/CodeAtlas/releases/latest/download/CodeAtlas-macos-arm64.dmg) · [All releases](https://github.com/MaxMinsk/CodeAtlas/releases) · [Roadmap](roadmap.md)
 
@@ -11,7 +11,7 @@ Read C# code, follow calls across Unity assemblies and review GitHub pull reques
 ## Open a project
 
 1. Install Git and download CodeAtlas above. On macOS drag CodeAtlas into Applications. On Windows run the installer. The desktop app includes .NET. Downloads are public.
-2. In **Projects**, choose **Open folder** or **Clone from GitHub**. Select `HEAD` to follow the current checkout or pin a revision such as `origin/develop`. In 0.8.0 this setting is **Branch or ref**. In newer source builds it is **Open Code on**.
+2. In **Projects**, choose **Open folder** or **Clone from GitHub**. Use **Open Code on** to follow the current checkout (`HEAD`) or pin a revision such as `origin/develop`.
 3. For Unity, select **Unity project**. Start with **Unity references folder** empty. Click **Open project** and start browsing while the backend builds the index.
 
 | Task | Where to start |
@@ -19,9 +19,9 @@ Read C# code, follow calls across Unity assemblies and review GitHub pull reques
 | Find a file or symbol | Ctrl/⌘ K searches the current revision. Ctrl/⌘ F searches the current file or diff. |
 | Follow a method call | Hover for return types. Ctrl/⌘ click jumps to a declaration. Alt/Option click lists usages. |
 | Review a PR | Choose **Pull requests**, filter by author and select a PR or one of its commits. Once **Symbols ready** appears, navigate from the head side of the diff. |
-| Review local edits (source builds after 0.8.0) | Open **Changes**, follow C# symbols, check **Impact** for affected tests, mark files viewed and use [Copy for agent](docs/git.md#local-review) to share local comments. |
-| Update the checkout (source builds after 0.8.0) | In **Code**, select the checked-out branch and use [Pull](docs/git.md#pull-the-current-branch) to confirm a fast-forward. |
-| Use a coding agent (source builds after 0.8.0) | [Run the CLI](docs/agent.md#inspect-work-in-progress) or install the [CodeAtlas skill](skills/codeatlas/SKILL.md) to inspect local edits, trace calls and query the committed graph. |
+| Review local edits | Open **Changes**, follow C# symbols, check **Impact** for affected tests, mark files viewed and use [Copy for agent](docs/git.md#local-review) to share local comments. |
+| Update the checkout | In **Code**, select the checked-out branch and use [Pull](docs/git.md#pull-the-current-branch) to confirm a fast-forward. |
+| Use a coding agent | [Run the CLI](docs/agent.md#inspect-work-in-progress) or install the [CodeAtlas skill](skills/codeatlas/SKILL.md) to inspect local edits, trace calls and query the committed graph. |
 | Comment on a line | Click **+**, check **Posting as**, then **Publish to GitHub**. This sends the comment to GitHub. |
 | Compare file versions | Open **History**, then select **From** and **To**. Open **Blame** for individual lines. |
 | Explore dependencies | Open **Assemblies**. Search can reveal a hidden assembly. Edit hidden prefixes under **Project settings → Assemblies**. |

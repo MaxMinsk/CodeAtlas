@@ -2,7 +2,7 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
-## Local review with an agent · in main after 0.8.0
+## Local review with an agent · 0.9.0
 
 An agent starts a branch in a worktree. Open that checkout from **Projects**, review its edits before a push, leave line comments and hand the agent one path to read. The entire flow should work offline.
 
@@ -41,7 +41,7 @@ Handbook         ⎇ main                             2d ago
 - [x] Copy a ready-to-paste request with the absolute path, e.g. “Read the review in `<path>/review-42.md`. Check that this is the right checkout and the lines still match. Address each open comment and report by ID.” No running server or login required. Offer **Copy as text** for sandboxed or remote agents. Keep resolution under the reviewer's control.
 - [x] Test two worktrees on different branches, a clean checkout with local commits, staged and unstaged edits in one file, renames, a new commit mid-review and an agent moving the commented lines. Verify the handoff survives closing CodeAtlas and leaves Git status unchanged.
 
-## Agent tools and checkout updates · in main after 0.8.0
+## Agent tools and checkout updates · 0.9.0
 
 - [x] Use the [agent CLI](docs/agent.md) and [skill](skills/codeatlas/SKILL.md) to open the desktop project, file range, local patch, PR, commit or assembly. Query the running Roslyn graph or warm the disk cache. Keep local comments and working tree diffs independent of indexing.
 - [x] Offer an explicit upstream fast-forward in Code for a clean, checked-out branch. Keep the agent commands read-only with respect to Git.

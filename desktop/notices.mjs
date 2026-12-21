@@ -31,6 +31,9 @@ export function writeNotices(root,backend){
   const notices=[],texts=new Map()
   // These locked crates publish the terms upstream, outside the crate archive.
   const supplemental=new Map([
+    ...['block2 0.6.2','dispatch2 0.3.1','objc2 0.6.5','objc2-encode 4.1.0','objc2-exception-helper 0.1.1',
+      ...['app-kit','core-foundation','core-graphics','foundation','io-surface','osa-kit','quartz-core','web-kit']
+        .map(framework=>'objc2-'+framework+' 0.3.2')].map(label=>[label,'objc2']),
     ['alloc-stdlib 0.3.0','alloc-stdlib'],
     ['tauri-plugin 2.8.1','tauri-plugin'],
     ['webview2-com 0.39.1','webview2-com'],

@@ -15,6 +15,10 @@ for(const name of ['tauri','tauri-plugin-updater','serde','zip']){
   assert(rust.includes('https://crates.io/crates/'+name+'/'),'Missing Rust notice for '+name)
 }
 assert.match(rust,/Permission is hereby granted/)
+if(rust.includes('https://crates.io/crates/objc2/')){
+  const notice=readFileSync('desktop/licenses/objc2.txt','utf8').trim().replaceAll('\r\n','\n')
+  assert(rust.replaceAll('\r\n','\n').includes(notice),'Missing objc2 MIT notice in macOS bundle')
+}
 const dotnet=read('DOTNET-NOTICES.txt')
 assert(dotnet.includes('.NET SDK (Roslyn)'))
 const deps=JSON.parse(read('CodeAtlas.deps.json'))

@@ -1,21 +1,14 @@
 // Optional browser regression. Uses the Playwright setup from tests/review-switch.mjs.
 // node tests/editor-ux.mjs [path/to/CodeAtlas.dll]
 import assert from 'node:assert/strict'
-import {createRequire} from 'node:module'
-import {resolve} from 'node:path'
+import {launchBrowser} from './browser.mjs'
 import {spawn} from 'node:child_process'
-import {once} from 'node:events'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {setTimeout as wait} from 'node:timers/promises'
 
-const {chromium}=createRequire(resolve('.atlas/browser/package.json'))('playwright-core')
-const probe=createServer().listen(0,'127.0.0.1')
-await once(probe,'listening')
-const {port}=probe.address()
-await new Promise(done=>probe.close(done))
+const port=await testPort()
 const base='http://127.0.0.1:'+port
-const browser=await chromium.launch({executablePath:process.env.CODEATLAS_CHROMIUM||
-  process.env['ProgramFiles(x86)']+'/Microsoft/Edge/Application/msedge.exe',headless:true})
+const browser=await launchBrowser()
 const server=spawn('dotnet',[process.argv[2]||'bin/Release/net10.0/CodeAtlas.dll','--port',String(port),'--watch','0'],{windowsHide:true})
 server.stderr.on('data',data=>process.stderr.write(data))
 try{

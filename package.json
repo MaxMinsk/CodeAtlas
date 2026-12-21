@@ -5,7 +5,10 @@
   "scripts": {
     "lint": "eslint \"wwwroot/*.js\" \"desktop/ui/*.js\" \"tests/*.mjs\" \"frontend/*.mjs\" \"scripts/*.mjs\" && tsc -p jsconfig.json",
     "source:export": "node scripts/export-source.mjs",
-    "test:quick": "node --test tests/file-find.mjs tests/drafts.mjs tests/review-navigation.mjs tests/review-assemblies.mjs tests/editor-desktop.mjs tests/diff-preferences.mjs tests/diff-pairing.mjs tests/repository-settings.mjs tests/assembly-groups.mjs tests/assembly-map.mjs tests/commit-graph.mjs && node tests/markdown.mjs",
+    "check": "node tests/repository-hygiene.mjs && node tests/source-export.mjs && npm run lint && npm run test:quick && npm run test:backend",
+    "test:quick": "node scripts/checks.mjs quick",
+    "test:backend": "node scripts/checks.mjs backend",
+    "test:ui": "node scripts/checks.mjs browser",
     "assets:markdown": "node frontend/build-vendor.mjs",
     "assets:icons": "node frontend/build-icons.mjs",
     "desktop:prepare": "node desktop/build.mjs prepare",
@@ -24,6 +27,7 @@
     "lucide-static": "^1.94.0",
     "markdown-it": "^15.1.0",
     "mermaid": "^11.17.2",
+    "playwright-core": "1.66.1",
     "typescript": "5.9"
   }
 }

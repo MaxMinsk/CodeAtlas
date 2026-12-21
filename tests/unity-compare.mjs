@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {readFileSync,writeFileSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {once} from 'node:events'
 import {setTimeout as pause} from 'node:timers/promises'
 
@@ -22,11 +22,8 @@ async function capture(){
   const sampleAt=args.indexOf('--sample')
   const sample=sampleAt<0?null:read(args.splice(sampleAt,2)[1])
   assert(args.includes('--repo')&&args.includes('--ref'),'Pass --repo and --ref')
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const origin='http://127.0.0.1:'+probe.address().port
-  const port=String(probe.address().port)
-  await new Promise(done=>probe.close(done))
+  const port=String(await testPort())
+  const origin='http://127.0.0.1:'+port
   const cache=args.includes('--cache-dir')?[]:['--no-cache']
   const child=spawn('dotnet',[backend,'--unity','--offline',...cache,'--watch','0','--port',port,...args],{windowsHide:true})
   const closed=once(child,'close')

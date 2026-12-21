@@ -4,6 +4,8 @@ The desktop app is the current priority. CodeAtlas is public under the MIT licen
 
 ## Incremental review and agent efficiency · 0.11.0 (unreleased)
 
+- [x] Share [test profiles](CONTRIBUTING.md#local-checks) between local runs and CI. Run offline review UI checks on pull requests and verify toolbar alignment across workspace sizes.
+- [x] Isolate CLI option validation and review retention rules. Cover conflicting flags, memory thresholds, active readers and eviction order.
 - [x] Preserve the scroll position in Commits when details arrive late. Cover dragging the separator after scrolling.
 - [x] Rebind a small batch of method edits across Unity assemblies. Verify fresh graph parity, cached deltas and fallback for mixed edits. [Batch measurements](docs/performance.md#editing-several-method-bodies)
 - [x] Add opt-in [table output](docs/agent.md#spend-fewer-tokens-on-graph-results) to the agent CLI. Compare response sizes and verify paths, roles, coverage and page cursors.

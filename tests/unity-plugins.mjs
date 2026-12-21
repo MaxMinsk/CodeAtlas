@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {copyFileSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -30,10 +30,7 @@ function revision(explicit,enabled){
   return git('rev-parse','HEAD')
 }
 async function check(sha,expected,state){
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const {port}=probe.address()
-  await new Promise(done=>probe.close(done))
+  const port=await testPort()
   const child=spawn('dotnet',[dll,'--repo',repo,'--ref',sha,'--unity','--offline',
     '--cache-dir',join(root,'cache'),'--port',String(port)],{windowsHide:true})
   const closed=once(child,'close')

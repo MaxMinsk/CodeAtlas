@@ -46,7 +46,7 @@ ASP.NET Core serves the UI, source and queries. The backend builds a Roslyn symb
 
 ## Verification
 
-Start with [local checks](../CONTRIBUTING.md#local-checks) using Node.js 24. [CI](../.github/workflows/checks.yml) runs on pull requests and pushes to main. Build the backend first with `dotnet build -c Release`. Run individual scripts with `node tests/<name>.mjs`.
+Start with [local checks](../CONTRIBUTING.md#local-checks) using Node.js 24. [CI](../.github/workflows/checks.yml) runs on pull requests and pushes to main. Run `npm ci` and `npm run check` for the source and backend checks. Use `npm run test:ui` for browser coverage or select suites with `npm run test:ui -- review-loading review-return`. For standalone scripts outside these profiles, build with `dotnet build -c Release` and run `node tests/<name>.mjs`.
 
 | Area | Tests |
 | --- | --- |

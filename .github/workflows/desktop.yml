@@ -75,29 +75,13 @@ jobs:
           npm ci
           npm run lint
           npm run test:quick
-          dotnet build -c Release -o .atlas/test-backend
-          node tests/commits.mjs .atlas/test-backend/CodeAtlas.dll
-          node tests/local-review.mjs .atlas/test-backend/CodeAtlas.dll
-          node tests/agent.mjs .atlas/test-backend/CodeAtlas.dll
-          node tests/branches.mjs .atlas/test-backend/CodeAtlas.dll
-          node tests/deltas.mjs .atlas/test-backend/CodeAtlas.dll
-          node tests/review-queue.mjs .atlas/test-backend/CodeAtlas.dll
-          node tests/unity.mjs .atlas/test-backend/CodeAtlas.dll
-          node tests/unity-compilations.mjs .atlas/test-backend/CodeAtlas.dll
-          node tests/unity-defines.mjs .atlas/test-backend/CodeAtlas.dll
-          node tests/unity-plugins.mjs .atlas/test-backend/CodeAtlas.dll
-          node tests/unity-fallback.mjs .atlas/test-backend/CodeAtlas.dll
+          node scripts/checks.mjs desktop
           npm run desktop:prepare
           node tests/distribution.mjs desktop/backend
           host=desktop/backend/CodeAtlas
           if [[ "$RUNNER_OS" == Windows ]]; then host="$host.exe"; fi
           if [[ "$RUNNER_OS" == Windows ]]; then
-            npm install --prefix .atlas/browser --no-save --ignore-scripts playwright-core@1.66.1
-            node tests/hover.mjs .atlas/test-backend/CodeAtlas.dll
-            node tests/assembly-browser.mjs .atlas/test-backend/CodeAtlas.dll
-            node tests/review-context.mjs .atlas/test-backend/CodeAtlas.dll
-            node tests/file-history.mjs .atlas/test-backend/CodeAtlas.dll
-            node tests/diff-workflow.mjs .atlas/test-backend/CodeAtlas.dll
+            npm run test:ui -- --dll .atlas/test-backend/CodeAtlas.dll
             node tests/desktop.mjs "$host" --history-resume
           else
             lipo "$host" -verify_arch arm64

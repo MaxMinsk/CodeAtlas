@@ -51,7 +51,7 @@ ASP.NET Core отдаёт файлы и результаты запросов. R
 
 В [CodeAtlas checks](../.github/workflows/checks.yml) на PR и push в main сначала выполняются проверки интерфейса, затем сборка backend и тесты на локальных репозиториях с имитацией GitHub. Завершающий этап проверяет Tauri с подготовленным backend. Workflow не публикует релизы.
 
-Для проверки UI локально выполните `npm ci`, `npm run lint` и `npm run test:quick` с Node.js 24. ESLint проверяет собственные скрипты. Список модулей с проверкой типов через TypeScript находится в `jsconfig.json`. Для запуска тестов Desktop нужны [зависимости сборки](../desktop/DISTRIBUTION.ru.md).
+С Node.js 24 выполните `npm ci` и `npm run check` для проверки исходников и backend. Браузерные тесты запускаются командой `npm run test:ui`. Для проверки загрузки PR и возврата из Code достаточно `npm run test:ui -- review-loading review-return`. В Windows используется Edge. Для другого браузера укажите путь к исполняемому файлу Chromium в `CODEATLAS_CHROMIUM`. ESLint проверяет собственные скрипты. Список модулей с проверкой типов через TypeScript находится в `jsconfig.json`. Для запуска тестов Desktop нужны [зависимости сборки](../desktop/DISTRIBUTION.ru.md).
 
 - `node tests/cache-robustness.mjs` проверяет параллельную запись и очистку кэша. `node tests/reviews.mjs` проверяет доступность локальной истории при медленном GitHub и диагностику 502 вместе с `node tests/diagnostics.mjs`.
 

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {rmSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
 import {basename,dirname,join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -33,10 +33,7 @@ const interval=pace>60000?30:1
 let child,closed,base,session,log='',requests=0,slowest=0
 const report=message=>console.log(new Date().toISOString(),message)
 async function start(){
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const port=String(probe.address().port)
-  await new Promise(resolve=>probe.close(resolve))
+  const port=String(await testPort())
   base='http://127.0.0.1:'+port
   child=spawn('dotnet',[dll,'--repo',repo,'--ref','develop','--unity','--watch',String(interval),
     '--offline','--cache-dir',join(repo,'.cache'),'--port',port],{windowsHide:true})

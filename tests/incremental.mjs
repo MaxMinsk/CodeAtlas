@@ -1,9 +1,8 @@
 // Run dotnet build -c Release, then node tests/incremental.mjs [path/to/CodeAtlas.dll].
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
-import {once} from 'node:events'
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
 import {dirname,join} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -31,12 +30,7 @@ function asmdef(name,references=[]){
 }
 
 async function withServer(args,run){
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const port=String(probe.address().port)
-  const closed=once(probe,'close')
-  probe.close()
-  await closed
+  const port=String(await testPort())
   const child=spawn('dotnet',[atlas,'--repo',repo,'--unity','--max-kib','2',
     '--port',port,'--cache-dir',join(workspace,'cache'),...args],{windowsHide:true})
   let log='', spawnError

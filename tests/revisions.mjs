@@ -1,9 +1,8 @@
 // Run after dotnet build -c Release. Usage: node tests/revisions.mjs [path/to/CodeAtlas.dll]
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
-import {once} from 'node:events'
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -61,12 +60,7 @@ try{
   assert.notEqual(unreachable,primary)
   assert.equal(git('remote'),'')
 
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const port=String(probe.address().port)
-  const released=once(probe,'close')
-  probe.close()
-  await released
+  const port=String(await testPort())
   const origin='http://127.0.0.1:'+port
   child=spawn('dotnet',[dll,'--repo',repo,'--ref','main','--offline','--no-cache','--max-kib','1','--port',port],{windowsHide:true})
   closed=new Promise(done=>child.once('close',done))

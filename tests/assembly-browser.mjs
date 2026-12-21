@@ -3,12 +3,11 @@ import assert from 'node:assert/strict'
 import {testAssemblyMotion,testAssemblyWorker} from './assembly-motion.mjs'
 import {execFileSync,spawn} from 'node:child_process'
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
-import {createRequire} from 'node:module'
-import {join,resolve} from 'node:path'
+import {launchBrowser} from './browser.mjs'
+import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {setTimeout as pause} from 'node:timers/promises'
 
-const {chromium}=createRequire(resolve('.atlas/browser/package.json'))('playwright-core')
 const root=mkdtempSync(join(tmpdir(),'CodeAtlas assembly graph '))
 const repo=join(root,'repo')
 const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GIT_/i.test(key))),
@@ -65,8 +64,7 @@ try{
     if(!base)await pause(75)
   }
   assert(base,'Desktop handshake missing')
-  browser=await chromium.launch({executablePath:process.env.CODEATLAS_CHROMIUM||
-    process.env['ProgramFiles(x86)']+'/Microsoft/Edge/Application/msedge.exe',headless:true})
+  browser=await launchBrowser()
   const page=await browser.newPage({viewport:{width:1260,height:800}})
   page.setDefaultTimeout(10000)
   page.on('pageerror',err=>errors.push(err.message))

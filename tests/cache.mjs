@@ -5,18 +5,13 @@ import {once} from 'node:events'
 import {mkdtempSync,writeFileSync,readdirSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {setTimeout as pause} from 'node:timers/promises'
 
 const repo=execFileSync(process.execPath,['tests/fixture.mjs','120'],{encoding:'utf8'}).trim()
 const cache=mkdtempSync(join(tmpdir(),'CodeAtlas cache '))
 const common=['bin/Release/net10.0/CodeAtlas.dll','--repo',repo,'--cache-dir',cache]
-const portProbe=createServer()
-portProbe.listen(0,'127.0.0.1')
-await once(portProbe,'listening')
-const port=String(portProbe.address().port)
-portProbe.close()
-await once(portProbe,'close')
+const port=String(await testPort())
 let child
 async function stop(){
   if(child && child.exitCode===null && child.signalCode===null){

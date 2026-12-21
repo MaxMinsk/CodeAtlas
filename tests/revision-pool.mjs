@@ -1,9 +1,8 @@
 // Run dotnet build -c Release, then node tests/revision-pool.mjs [path/to/CodeAtlas.dll].
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
-import {once} from 'node:events'
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -29,10 +28,7 @@ try{
   const d=commit('RevisionD')
   const primary=commit('Primary')
 
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const {port}=probe.address()
-  await new Promise(done=>probe.close(done))
+  const port=await testPort()
   const origin='http://127.0.0.1:'+port
   child=spawn('dotnet',[dll,'--repo',repo,'--ref','main','--offline','--no-cache','--watch','1','--port',String(port)],{windowsHide:true})
   closed=new Promise(done=>child.once('close',done))

@@ -1,5 +1,5 @@
 // Optional browser integration. See tests/review-switch.mjs for Playwright setup.
-import {createRequire} from 'node:module'
+import {launchBrowser} from './browser.mjs'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
@@ -8,7 +8,6 @@ import {tmpdir} from 'node:os'
 import {once} from 'node:events'
 import {setTimeout as wait} from 'node:timers/promises'
 
-const {chromium}=createRequire(path.resolve('.atlas/browser/package.json'))('playwright-core')
 const exe=path.resolve(process.argv[2]||'bin/Release/net10.0/CodeAtlas.dll')
 const baseDir=fs.mkdtempSync(path.join(tmpdir(),'atlas-review-'))
 const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GIT_/i.test(key))),
@@ -35,7 +34,7 @@ try{
   child.stderr.pipe(process.stderr)
   let address
   child.stdout.on('data',b=>{address=b.toString().match(/http:\/\/127.0.0.1:\d+/)?.[0]||address})
-  browser=await chromium.launch({executablePath:process.env.CODEATLAS_CHROMIUM||process.env['ProgramFiles(x86)']+'/Microsoft/Edge/Application/msedge.exe'})
+  browser=await launchBrowser()
   const p=await browser.newPage({viewport:{width:1260,height:640}})
   const errors=[]
   p.on('pageerror',e=>{errors.push(e.message);console.log(e.message)})

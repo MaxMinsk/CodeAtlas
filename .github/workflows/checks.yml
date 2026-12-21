@@ -30,20 +30,12 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-      - name: Check the frontend
-        run: |
-          node tests/repository-hygiene.mjs
-          node tests/source-export.mjs
-          npm ci
-          npm run lint
-          npm run test:quick
-      - name: Build and test the backend
-        run: |
-          dotnet run --project tests/Unit -c Release
-          dotnet build -c Release -o .atlas/test-backend
-          for suite in cache-robustness branches local-review agent agent-size markdown-assets unity-fallback incremental deltas reviews diagnostics; do
-            node "tests/$suite.mjs" .atlas/test-backend/CodeAtlas.dll
-          done
+      - name: Install test tools
+        run: npm ci
+      - name: Check sources, frontend and backend
+        run: npm run check
+      - name: Exercise offline review UI in Edge
+        run: node scripts/checks.mjs smoke --dll .atlas/test-backend/CodeAtlas.dll
       - name: Cache Rust dependencies
         uses: actions/cache@v5
         with:

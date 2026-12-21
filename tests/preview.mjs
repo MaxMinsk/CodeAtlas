@@ -1,9 +1,8 @@
 // Run after dotnet build -c Release.
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
-import {once} from 'node:events'
 import {rmSync,writeFileSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
 import {basename,dirname,join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -27,12 +26,7 @@ try{
   writeFileSync(join(repo,path),'// changed in the checkout')
   writeFileSync(join(repo,untracked),'public class Untracked {}')
 
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const port=String(probe.address().port)
-  const closed=once(probe,'close')
-  probe.close()
-  await closed
+  const port=String(await testPort())
 
   child=spawn('dotnet',[dll,'--repo',repo,'--ref','develop','--no-cache','--port',port],{windowsHide:true})
   exited=new Promise(resolve=>child.once('close',resolve))

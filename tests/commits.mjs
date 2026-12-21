@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {execFileSync, spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -94,10 +94,7 @@ function fixture(){
 }
 
 async function withServer(task,options=['--offline']){
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const {port}=probe.address()
-  await new Promise(resolve=>probe.close(resolve))
+  const port=await testPort()
   const child=spawn('dotnet',[atlas,'--repo',repo,'--port',port,...options,'--text-only','--no-cache'],
     {env:{...env,GIT_TRACE:gitTrace},windowsHide:true})
   const exited=once(child,'exit')

@@ -2,9 +2,8 @@
 // Optionally pass a second DLL to write the initial snapshot and delta with an older build.
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
-import {once} from 'node:events'
 import {existsSync,mkdirSync,mkdtempSync,readdirSync,rmSync,statSync,symlinkSync,utimesSync,writeFileSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
 import {basename,dirname,join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -89,10 +88,7 @@ public static class Switchboard {
 }
 
 async function withServer(options,run,backend=dll){
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const port=String(probe.address().port)
-  await new Promise(done=>probe.close(done))
+  const port=String(await testPort())
   const origin='http://127.0.0.1:'+port
   const child=spawn('dotnet',[backend,'--repo',repo,'--unity','--offline','--cache-dir',cache,'--port',port,...options],
     {windowsHide:true})

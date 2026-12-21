@@ -1,13 +1,9 @@
 // Run with the browser setup documented in tests/review-switch.mjs.
 import assert from 'node:assert/strict'
-import {createRequire} from 'node:module'
+import {launchBrowser} from './browser.mjs'
 import {resolve} from 'node:path'
 
-const {chromium}=createRequire(resolve('.atlas/browser/package.json'))('playwright-core')
-const browser=await chromium.launch({
-  executablePath:process.env.CODEATLAS_CHROMIUM||process.env['ProgramFiles(x86)']+'/Microsoft/Edge/Application/msedge.exe',
-  headless:true,args:['--disable-background-networking']
-})
+const browser=await launchBrowser()
 const page=await browser.newPage({viewport:{width:1450,height:900}})
 const errors=[]
 page.on('pageerror',e=>errors.push(e.message))

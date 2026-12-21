@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {execFileSync, spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
 import {delimiter, join} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -237,10 +237,7 @@ return 0;
 `
 
 async function withServer(options, task){
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const {port}=probe.address()
-  await new Promise(resolve=>probe.close(resolve))
+  const port=await testPort()
   const address='http://127.0.0.1:'+port
   const watch=options.includes('--watch-prs')
   const storage=watch?['--cache-dir',cache]:['--no-cache']

@@ -11,6 +11,7 @@ export default [{
     'no-import-assign':'error',
     'no-unsafe-finally':'error',
     'no-unreachable':'error',
+    'no-unused-vars':['error',{ignoreRestSiblings:true}],
     'no-unexpected-multiline':'error',
     'no-async-promise-executor':'error',
     'valid-typeof':'error'

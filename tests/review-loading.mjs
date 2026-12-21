@@ -1,12 +1,8 @@
 // Optional Playwright test, same browser setup as review-switch.mjs.
 import assert from 'node:assert/strict'
-import {createRequire} from 'node:module'
+import {launchBrowser} from './browser.mjs'
 import {resolve} from 'node:path'
-const {chromium}=createRequire(resolve('.atlas/browser/package.json'))('playwright-core')
-const browser=await chromium.launch({
-  executablePath:process.env.CODEATLAS_CHROMIUM||process.env['ProgramFiles(x86)']+'/Microsoft/Edge/Application/msedge.exe',
-  args:['--disable-background-networking']
-})
+const browser=await launchBrowser()
 try{
   const page=await browser.newPage({viewport:{width:1160,height:600}})
   page.setDefaultTimeout(5000)
@@ -37,7 +33,6 @@ try{
     const icon=(name,cls='')=>'<svg class="'+cls+'"><use href="/icons.svg#'+name+'"/></svg>'
     const getStatus=()=>({sha:'a'.repeat(40),stats:{name:'Starfall',branch:'origin/develop',serverId:'fixture',textOnly:true}})
     const reviews=createReviews({esc:String,icon,getStatus})
-    reviews.snapshot('Starfall','origin/develop',getStatus().sha)
     void reviews.open()
   })
   const card=page.locator('.rv-read-card')

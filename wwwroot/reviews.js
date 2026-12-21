@@ -1430,7 +1430,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         if(feed&&route==='status')return feed.status(()=>request(route,params,body,detailRead.signal))
         return request(route,params,body,signal)
       }
-      async function jump(hit,action){
+      async function jump(hit){
         activate()
         if(row.number){
           const index=data.files.findIndex(f=>f.path===hit.file)

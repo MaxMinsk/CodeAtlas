@@ -198,7 +198,7 @@ node tests/unity-compilations.mjs <папка-0.2.0>/CodeAtlas.dll
 node tests/review-queue.mjs <папка-0.2.0>/CodeAtlas.dll
 ```
 
-Для браузерного теста установите `playwright-core` через `npm install --prefix .atlas/browser --no-save playwright-core`, при необходимости задайте `CODEATLAS_CHROMIUM` с путём к Chrome или Edge. Запустите `node tests/review-switch.mjs <папка-0.2.0>/CodeAtlas.dll <папка-0.1.11>/wwwroot`.
+Для браузерного теста установите `playwright-core` через `npm ci`, при необходимости задайте `CODEATLAS_CHROMIUM` с путём к Chrome или Edge. Запустите `node tests/review-switch.mjs <папка-0.2.0>/CodeAtlas.dll <папка-0.1.11>/wwwroot`.
 
 Тест `deltas.mjs` сопоставляет все файлы, объявления, токены, usages, вызовы и реализации с независимым полным индексом. В сценарии с переносом метода и вставкой локальной переменной проверены 111 файлов, 597 символов, 405 использований, 201 вызов и 2 реализации. Проверка повторяется после перезапуска с дисковой дельтой и контролирует неизменность индекса develop.
 

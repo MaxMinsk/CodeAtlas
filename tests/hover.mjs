@@ -2,12 +2,11 @@
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
-import {createRequire} from 'node:module'
-import {resolve,join,dirname} from 'node:path'
+import {launchBrowser} from './browser.mjs'
+import {join,dirname} from 'node:path'
 import {tmpdir} from 'node:os'
 import {setTimeout as pause} from 'node:timers/promises'
 
-const {chromium}=createRequire(resolve('.atlas/browser/package.json'))('playwright-core')
 const root=mkdtempSync(join(tmpdir(),'CodeAtlas hover '))
 const repo=join(root,'repo')
 const write=(path,text)=>{
@@ -50,8 +49,7 @@ for(const stream of [server.stdout,server.stderr])stream.on('data',chunk=>output
 try{
   for(let i=0;i<300&&!base;i++){base=/CODEATLAS_READY (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1];if(!base)await pause(70)}
   assert(base,output)
-  browser=await chromium.launch({executablePath:process.env.CODEATLAS_CHROMIUM||
-    process.env['ProgramFiles(x86)']+'/Microsoft/Edge/Application/msedge.exe',headless:true})
+  browser=await launchBrowser()
   const page=await browser.newPage({viewport:{width:1170,height:770}})
   page.setDefaultTimeout(6500)
   const errors=[],requests=[]

@@ -4,7 +4,7 @@ import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
 import {createServer as createHttpServer} from 'node:http'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
 import {dirname,join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -71,10 +71,7 @@ try{
   write(picture,'uncommitted replacement')
   write('Docs/untracked.png',red)
 
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const {port}=probe.address()
-  await new Promise(done=>probe.close(done))
+  const port=await testPort()
   const base='http://127.0.0.1:'+port
   child=spawn('dotnet',[dll,'--repo',repo,'--ref','main','--offline','--no-cache','--max-kib','1',
     '--include','Docs','--exclude','Docs/excluded.png','--port',String(port)],{env,windowsHide:true})

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -55,10 +55,7 @@ async function start(desktop,caching=false){
   let address
   const mode=desktop?['--desktop']:[]
   if(!desktop){
-    const portProbe=createServer().listen(0,'127.0.0.1')
-    await once(portProbe,'listening')
-    const {port}=portProbe.address()
-    await new Promise(done=>portProbe.close(done))
+    const port=await testPort()
     address='http://127.0.0.1:'+port
     mode.push('--port',String(port))
   }

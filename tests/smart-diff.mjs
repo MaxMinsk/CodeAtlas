@@ -3,13 +3,12 @@ import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync,readdirSync} from 'node:fs'
-import {createRequire} from 'node:module'
-import {createServer} from 'node:net'
+import {launchBrowser} from './browser.mjs'
+import {testPort} from './loopback.mjs'
 import {tmpdir} from 'node:os'
-import {join,resolve} from 'node:path'
+import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 
-const {chromium}=createRequire(resolve('.atlas/browser/package.json'))('playwright-core')
 const temp=mkdtempSync(join(tmpdir(),'Atlas comparison '))
 const repo=join(temp,'repo'), cache=join(temp,'cache')
 const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GIT_/i.test(key))),
@@ -51,10 +50,7 @@ const errors=[]
 try {
   git('init','-b','develop')
   const parent=commit(false), sha=commit(true)
-  const probe=createServer().listen(0,'127.0.0.1')
-  await once(probe,'listening')
-  const {port}=probe.address()
-  await new Promise(done=>probe.close(done))
+  const port=await testPort()
   const base='http://127.0.0.1:'+port
   const dll=process.argv[2]||'bin/Release/net10.0/CodeAtlas.dll'
   server=spawn('dotnet',[dll,'--repo',repo,'--port',String(port),'--offline','--cache-dir',cache],{env,windowsHide:true})
@@ -99,8 +95,7 @@ try {
   assert.deepEqual((await compare('Old Clock.cs')).moves,cross.moves)
   assert.equal((await compare('Third.cs')).moves.length,0,'Ambiguous transfers stay visible')
   assert.equal((await compare('Adjust.cs')).moves.length,1)
-  browser=await chromium.launch({executablePath:process.env.CODEATLAS_CHROMIUM||
-    process.env['ProgramFiles(x86)']+'/Microsoft/Edge/Application/msedge.exe',headless:true})
+  browser=await launchBrowser()
   const page=await browser.newPage({viewport:{width:1560,height:960}})
   page.on('pageerror',e=>errors.push(e.message))
   page.setDefaultTimeout(6000)

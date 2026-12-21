@@ -8,13 +8,21 @@ Use Git, Node.js 24 and the .NET SDK in [global.json](global.json). Run from the
 
 ```sh
 npm ci
-npm run lint
-npm run test:quick
-dotnet run --project tests/Unit -c Release
-dotnet build -c Release -o .atlas/test-backend
-node tests/preview.mjs .atlas/test-backend/CodeAtlas.dll
-node tests/incremental.mjs .atlas/test-backend/CodeAtlas.dll
+npm run check
+npm run test:ui
 ```
+
+`npm run check` runs repository and export checks, lint and type checks, quick tests, then the backend suites. The browser tests use Microsoft Edge on Windows. For another Chromium installation, set `CODEATLAS_CHROMIUM` to its executable path.
+
+| Task | Command |
+| --- | --- |
+| Run quick tests, including all `tests/*.test.mjs` files | `npm run test:quick` |
+| List suites | `npm run test:backend -- --list` or `npm run test:ui -- --list` |
+| Check CLI and review scheduling | `npm run test:backend -- agent revision-pool review-queue` |
+| Run the offline browser checks from pull requests | `node scripts/checks.mjs smoke` |
+| Reuse a built backend for one browser suite | `npm run test:ui -- --dll .atlas/test-backend/CodeAtlas.dll review-return` |
+
+The [runner](scripts/checks.mjs) builds the backend once when needed. Omit `--dll` after changing backend code. Each profile stops at the first failure and reports suite timings in the terminal and GitHub Actions summary. The Windows desktop workflow runs the full browser profile.
 
 - **Backend** starts in [src/Program.cs](src/Program.cs). The project file stays at the root so the usual build commands keep working. Compare changes with a full build and a warm cache. See [benchmarks](docs/performance.md).
   - [Indexing](src/Indexing) contains Roslyn analysis and index publication. [Unity](src/Unity) resolves assemblies and [Storage](src/Storage) owns snapshots and deltas.

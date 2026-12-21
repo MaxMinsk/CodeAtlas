@@ -5,7 +5,7 @@ import {once} from 'node:events'
 import {copyFileSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
-import {createServer} from 'node:net'
+import {testPort} from './loopback.mjs'
 import {setTimeout as pause} from 'node:timers/promises'
 
 const cwd=mkdtempSync(join(tmpdir(),'CodeAtlas Unity '))
@@ -35,11 +35,7 @@ git('add','.')
 git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','--no-gpg-sign','-qm','initial')
 write('pkg/Base.asmdef','broken working copy')
 
-const probe=createServer().listen(0,'127.0.0.1')
-await once(probe,'listening')
-const port=String(probe.address().port)
-probe.close()
-await once(probe,'close')
+const port=String(await testPort())
 async function check(state,extra=[],cycle=false,fallback=false,isolated=false){
   const proc=spawn('dotnet',[dll,'--repo',cwd,'--unity',
     '--cache-dir',join(cwd,'cache'),'--port',port,...extra],{windowsHide:true})

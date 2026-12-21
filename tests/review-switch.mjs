@@ -1,28 +1,20 @@
 // Optional browser benchmark. Run from the repo root after dotnet build -c Release.
-// npm install --prefix .atlas/browser --no-save playwright-core
+// npm ci
 // Set CODEATLAS_CHROMIUM to the Chrome/Edge executable if not using Edge on Windows.
 // node tests/review-switch.mjs [path/to/CodeAtlas.dll] [optional 0.1.11 wwwroot directory]
 // The optional baseline is just the old UI. Both use one demo backend and identical
 // mocked PR responses. The 350ms delay is synthetic. No remote account is needed.
-import {createRequire} from 'node:module'
-import {createServer} from 'node:net'
-import {once} from 'node:events'
+import {launchBrowser} from './browser.mjs'
+import {testPort} from './loopback.mjs'
 import {spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import {resolve} from 'node:path'
 
-const {chromium}=createRequire(resolve('.atlas/browser/package.json'))('playwright-core')
 const baseline=process.argv[3]
-const probe=createServer().listen(0,'127.0.0.1')
-await once(probe,'listening')
-const {port}=probe.address()
-await new Promise(done=>probe.close(done))
+const port=await testPort()
 const base='http://127.0.0.1:'+port
-const browser=await chromium.launch({
-  executablePath:process.env.CODEATLAS_CHROMIUM||process.env['ProgramFiles(x86)']+'/Microsoft/Edge/Application/msedge.exe',
-  headless:true,args:['--disable-background-networking']
-})
+const browser=await launchBrowser()
 const server=spawn('dotnet',[process.argv[2]||'bin/Release/net10.0/CodeAtlas.dll','--port',String(port),'--watch','0'],{windowsHide:true})
 server.stderr.on('data',data=>process.stderr.write(data))
 let page

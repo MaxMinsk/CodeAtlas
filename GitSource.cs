@@ -91,6 +91,21 @@ sealed class GitSource
             "-c","fetch.writeCommitGraph=false","fetch","--quiet","--atomic","--no-tags","--no-prune","--no-prune-tags",
             "--no-recurse-submodules","--no-write-fetch-head","--no-auto-maintenance","--refmap=","--","origin",
             "+refs/heads/*:refs/remotes/origin/*","^refs/heads/HEAD");
+        await RunFetch(info,token);
+    }
+
+    public async Task FetchUpstream(string remote,string source,string tracking,CancellationToken token)
+    {
+        var hooks=OperatingSystem.IsWindows()?"NUL":"/dev/null";
+        var info=StartInfo("-c","credential.interactive=false","-c","core.askPass=","-c","core.hooksPath="+hooks,
+            "-c","fetch.writeCommitGraph=false","fetch","--quiet","--atomic","--no-tags","--no-prune","--no-prune-tags",
+            "--no-recurse-submodules","--no-write-fetch-head","--no-auto-maintenance","--refmap=","--",remote,
+            "+"+source+":"+tracking);
+        await RunFetch(info,token);
+    }
+
+    private async Task RunFetch(ProcessStartInfo info,CancellationToken token)
+    {
         info.Environment.Remove("GIT_ASKPASS");
         info.Environment["SSH_ASKPASS_REQUIRE"]="never";
         info.Environment["GCM_INTERACTIVE"]="never";

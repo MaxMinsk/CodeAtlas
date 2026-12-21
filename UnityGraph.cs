@@ -480,6 +480,17 @@ sealed partial class UnityGraph
                 fallbackAssemblies,assembliesWithoutCore,cachedConfig,cachedProfile,cachedAssemblies,cachedFiles);
         }
     }
+    public IEnumerable<object> AgentAssemblies(string? name)
+    {
+        foreach(var unit in Active.OrderBy(u=>u.Name,StringComparer.Ordinal))
+        {
+            if(name!=null&&!unit.Name.Equals(name,StringComparison.OrdinalIgnoreCase))continue;
+            if(name==null)yield return new {unit.Name,unit.Path,unit.Files,unit.Lines};
+            else yield return new {unit.Name,unit.Path,unit.Files,unit.Lines,
+                dependencies=unit.Dependencies.Where(n=>units[n].Files>0).Order(StringComparer.Ordinal),
+                dependents=Active.Where(u=>u.Dependencies.Contains(unit.Name)).Select(u=>u.Name).Order(StringComparer.Ordinal)};
+        }
+    }
     public object Details => new {
         warnings,
         assemblies=Active.OrderBy(u=>u.Name,StringComparer.Ordinal).Select(u=>new {

@@ -7,6 +7,7 @@ import {editorKeys,shortcut} from './editor-keys.js'
 import {createReviews} from './reviews.js'
 import {workspaceNav} from './workspace-nav.js'
 import {localReview} from './local-review.js'
+import {checkoutPull} from './checkout-pull.js'
 import {assemblyBrowser} from './assembly-browser.js'
 import {assemblyPreferences,assemblySettings} from './assembly-preferences.js'
 import {indexLabel} from './review-navigation.js'
@@ -159,7 +160,8 @@ const fileFind=createFileFind({code,getFile:()=>file,cursor:()=>({line,col}),sho
   }
 })
 const nav=workspaceNav(icon)
-const local=localReview({nav,icon,esc,getStatus:()=>status})
+const pull=checkoutPull({modal,dialog,esc,toast,revision,revisionBranch,getStatus:()=>status})
+const local=localReview({nav,icon,esc,getStatus:()=>status,onCheckout:pull.update})
 const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet,chooseReviewAccount,branches,search,
   nav,assemblies:showAssemblies})
 const keys = {'Pull requests':'Alt 9','Next / previous file in review':'J / K','Mark file viewed locally in PR':'V','Git history':'Alt 8','Search Everywhere':'Ctrl / ⌘ K','Find in File':'Ctrl / ⌘ F','Find in Files':'Ctrl / ⌘ Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
@@ -1509,6 +1511,7 @@ function side(m){
 }
 Object.assign(actions,{
   reviews:()=>reviewLabel?location.assign($('#reviewBack').href):reviews.open('pulls'),
+  pull:pull.open,
   branches,
   commits:()=>reviews.open('commits'),
   fileHistory:()=>{
@@ -1864,6 +1867,7 @@ function showStats(){
   const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped||s.cache.warning||s.autoFetchError
   setProjectName?.(s.name)
   nav.snapshot(s.name,revisionBranch||reviewLabel||local.label(s.branch,status.sha),status.sha,s.unityMode,status.ready)
+  pull.update()
   branchUpdates(s)
   if(revisionBranch&&s.mainBranch&&!returnRoute.has('pr')&&!returnRoute.has('commit')){
     $('#reviewBack').textContent='← '+s.mainBranch
@@ -1978,6 +1982,7 @@ async function refresh(){
     }else if(!status?.files&&update.files){
       status=update
       await start()
+      await agentRoute()
     }else if(status?.preview&&update.ready){
       await finishPreview(update)
     }else if(!status?.files)status=update
@@ -2049,6 +2054,29 @@ async function start(){
     console.warn('[CodeAtlas] Initial file unavailable',error)
   }
 }
+async function agentRoute(){
+  if(!status?.files||!window.atlasPendingRoute)return
+  const hash=new URLSearchParams(window.atlasPendingRoute)
+  delete window.atlasPendingRoute
+  if(hash.has('local')&&local.active())return local.open(hash)
+  if(local.active()&&!local.close())return
+  closeAssemblies()
+  if(reviews.active()){reviews.close();if(reviews.active())return}
+  if(dialog.open)return toast('Close the active dialog before navigating from an agent.')
+  requestedAssembly=null
+  if(hash.has('local'))return local.open(hash)
+  if(revision)return location.assign('/#'+hash)
+  if(hash.has('pr')||hash.has('commit'))return reviews.fromLink(hash)
+  if(hash.has('assemblies')){
+    const name=hash.get('assemblies')
+    if(!status.ready){requestedAssembly=name;return}
+    if(!status.stats.unityMode)return toast('Assembly graph requires Unity mode')
+    return showAssemblies(name||undefined)
+  }
+  if(hash.has('file'))await openFile({file:hash.get('file'),line:Number(hash.get('line'))||1,
+    column:Number(hash.get('col'))||1,endLine:Number(hash.get('endLine'))||undefined,source:hash.has('source')})
+}
+window.addEventListener('atlas-route',()=>agentRoute().catch(error=>toast(error.message)))
 async function finishPreview(update){
   const extra=status.stats.documentsOnly?[]:status.files.filter(path=>!isCs(path))
   status={...status,...update,preview:false}

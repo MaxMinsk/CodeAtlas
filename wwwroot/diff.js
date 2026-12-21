@@ -88,12 +88,13 @@ function githubLink(value) {
   }
 }
 
-function displayComment(comment, locations) {
+function displayComment(comment, locations, outdated) {
   const card = element('article', 'rd-comment')
   const heading = element('div', 'rd-comment-heading')
   const author = element('strong', '', comment.author || 'GitHub user')
   author.insertAdjacentHTML('afterbegin', avatar(comment.author, comment.avatarId))
   heading.append(author)
+  if(outdated)heading.append(element('span','rd-outdated','Outdated'))
   const date = new Date(comment.date || '')
   if (!Number.isNaN(date.valueOf())) {
     const time = element('time', '', date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))
@@ -917,7 +918,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       }
       const side = normalizeSide(anchor.side)
       const row = anchor.outdated || anchor.fileLevel ? undefined : byLine.get(side + ':' + anchor.line)
-      const card = displayComment(comment, locations)
+      const card = displayComment(comment, locations, !anchor.fileLevel && (anchor.outdated||!anchor.line) && comment===anchor)
       card.tabIndex = -1
       commentCards.set(key, { card, row, side })
       const threadKey = anchor.inReplyToId ? String(anchor.inReplyToId) : commentKey(anchor)
@@ -934,7 +935,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
           notes.insertBefore(node, notes.querySelector(':scope > .rd-composer'))
         } else {
           const label = anchor.fileLevel ? 'File comment' :
-            anchor.outdated || !anchor.line ? 'Outdated line' : 'Line not shown in this patch'
+            anchor.outdated || !anchor.line ? 'Original line' : 'Line not shown in this patch'
           node.append(element('div', 'rd-comment-anchor', label + (threadLine ? ' · ' + threadLine : '')))
           outsideNotes().append(node)
         }

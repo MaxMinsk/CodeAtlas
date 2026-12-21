@@ -130,6 +130,7 @@ button.rd-hunk[aria-expanded=false]::after{content:attr(data-fold-label);font:12
 .rd-outside>h3{font-size:13px;font-weight:600;color:var(--muted);margin:0 0 3px}
 .rd-comment,.rd-composer{width:100%;max-width:740px;min-width:0;background:#25272c;border:1px solid var(--border);border-radius:7px}
 .rd-comment-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 10px;padding:7px 10px;border-bottom:1px solid var(--border)}
+.rd-outdated{color:#f0c488;background:#c4873422;border:1px solid #c4873460;border-radius:9px;padding:1px 7px;font:600 11px/1.4 system-ui;white-space:nowrap}
 .rd-comment-heading time,.rd-submit-hint{color:var(--muted);font-size:11px}
 .rd-comment-link{margin-left:auto;color:#95bafa;font-size:12px;text-decoration:none}
 .rd-comment-link:hover{text-decoration:underline}

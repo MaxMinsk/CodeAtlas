@@ -41,7 +41,7 @@ jobs:
         run: |
           dotnet run --project tests/Unit -c Release
           dotnet build -c Release -o .atlas/test-backend
-          for suite in cache-robustness branches local-review markdown-assets unity-fallback incremental deltas reviews diagnostics; do
+          for suite in cache-robustness branches local-review agent markdown-assets unity-fallback incremental deltas reviews diagnostics; do
             node "tests/$suite.mjs" .atlas/test-backend/CodeAtlas.dll
           done
       - name: Cache Rust dependencies

@@ -34,6 +34,7 @@ sealed class BranchUpdates(GitSource git, Options options, IndexSession main, Di
 
     public void Map(WebApplication app,string serverId)
     {
+        new CheckoutPull(git,options,main,fetching,wake,shutdown).Map(app,serverId);
         app.MapPost("/api/branches/fetch",async Task<IResult>(HttpRequest request)=>
         {
             if (!LocalSession.Valid(request,serverId)||options.Demo||options.Offline) return Results.StatusCode(403);

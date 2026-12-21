@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod backend;
 mod diagnostics;
 mod projects;
@@ -268,7 +269,7 @@ async fn switch_project(app: AppHandle, id: String) -> Reply<()> {
             .into_iter()
             .find_map(|(project, _)| (project.path == path).then_some(project))
             .ok_or("Project not found. Open the project list again.")?;
-        open_editor(app.clone(), project, false).map_err(|error| {
+        open_editor(app.clone(), project, None).map_err(|error| {
             let _ = app.emit_to("main", "backend-error", error);
             "Could not open the project. Check its settings in the project launcher.".into()
         })
@@ -349,7 +350,7 @@ fn external_link(url: &Url) {
     }
 }
 
-fn open_editor(app: AppHandle, project: Project, local: bool) -> Reply<()> {
+fn open_editor(app: AppHandle, project: Project, route: Option<&str>) -> Reply<()> {
     let editors = app.state::<Editors>();
     let label = format!("editor-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     {
@@ -367,9 +368,10 @@ fn open_editor(app: AppHandle, project: Project, local: bool) -> Reply<()> {
                 .get_webview_window(&id)
                 .ok_or("This project is starting. Try again shortly.")?;
             let _ = window.unminimize();
-            if local {
+            if let Some(fragment) = route {
+                let value = serde_json::to_string(fragment).map_err(|e| e.to_string())?;
                 window
-                    .eval("window.dispatchEvent(new Event('atlas-local-review'))")
+                    .eval(format!("window.atlasPendingRoute={value};window.dispatchEvent(new Event('atlas-route'))"))
                     .map_err(|e| e.to_string())?;
             }
             window.set_focus().map_err(|e| e.to_string())?;
@@ -388,9 +390,7 @@ fn open_editor(app: AppHandle, project: Project, local: bool) -> Reply<()> {
     diagnostics::event(&label, "opening", None);
     let opened = (|| {
         let (server, mut url) = Server::start(&executable(&app)?, &project, label.clone())?;
-        if local {
-            url.set_fragment(Some("local"));
-        }
+        url.set_fragment(route);
         diagnostics::event(&label, "backend-ready", None);
         app.state::<Projects>()
             .update(&project.path, Some(&project), true)?;
@@ -472,7 +472,7 @@ fn watch_server(app: AppHandle, label: String, mut server: Server) {
 
 #[tauri::command]
 async fn open_project(app: AppHandle, project: Project, local: Option<bool>) -> Reply<()> {
-    blocking(move || open_editor(app, project, local.unwrap_or(false))).await
+    blocking(move || open_editor(app, project, local.unwrap_or(false).then_some("local"))).await
 }
 
 fn main() {
@@ -498,8 +498,10 @@ fn main() {
         diagnostics::export_diagnostics
     ];
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            show_launcher(app)
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !agent::dispatch(app, args) {
+                show_launcher(app)
+            }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
@@ -507,6 +509,7 @@ fn main() {
             app.manage(Editors::default());
             app.manage(ProjectIds::default());
             diagnostics::event("main", "started", None);
+            agent::dispatch(app.handle(), std::env::args().collect());
             Ok(())
         })
         .on_window_event(|window, event| {

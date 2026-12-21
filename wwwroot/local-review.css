@@ -18,12 +18,23 @@
 .lc-list button{display:flex;align-items:center;justify-content:flex-start;min-height:30px;width:100%;font-size:12px;gap:6px}
 .lc-list .lc-file{padding:4px 8px 4px calc(9px + min(var(--depth),6)*12px)}
 .lc-list .lc-file[aria-current=true]{background:var(--select)}
+#localReview .lc-file{min-width:0;flex:1}
+#localReview .rv-check{width:26px;justify-content:center;padding:0}
+#localReview .rv-file-row:has([aria-current=true]){background:var(--select)}
+#localReview .rv-progress{color:var(--muted);font-size:12px}
 .lc-file b{font:12px var(--mono);color:var(--blue);min-width:14px}
 .lc-file :is(.added,.untracked){color:#8dcfa6}
 .lc-file .removed{color:#ed9f9f}
 .lc-file small{margin-left:auto;color:var(--accent)}
 .lc-private,.lc-list p{padding:9px;color:var(--muted);font-size:12px}
 .lc-diff{flex:1;overflow:hidden}
+#localReview .lc-diff.rv-stream{display:block;overflow:auto}
+#localReview .rv-files[hidden]{display:none}
+#localReview .rv-filesbar [data-full]{margin-left:auto;border:1px solid var(--border)}
+#localReview .rv-filesbar [data-full][aria-pressed=true]{color:var(--blue)}
+.lc-dir{display:block;color:var(--muted);font-size:11px}
+.lc-list .lc-file>span{min-width:0;text-align:left}
+#localReview .rv-slot:not(.rd-host){color:var(--muted);overflow-wrap:anywhere}
 #localReview .lc-range{justify-self:start;padding:2px 6px;font-size:12px}
 .lc-empty{margin:auto;text-align:center}
 .lc-empty p,.lc-preview p,.lc-notes small{color:var(--muted)}
@@ -42,6 +53,6 @@
 #localReview .lc-controls [data-agent]:enabled svg{color:inherit}
 @media(max-width:1280px){
   .workspaceNav [data-rv=local] span{display:none}
-  .workspaceNav [data-rv=local]::after{content:"Local"}
+  .workspaceNav [data-rv=local]::after{content:"Changes"}
 }
 @media(max-width:900px){header .workspaceNav [data-rv=local]::after{display:none}}

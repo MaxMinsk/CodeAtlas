@@ -3,7 +3,7 @@ using System.Text;
 
 sealed class LocalCheckout(GitSource git)
 {
-    public record Entry(string Path,string Status,string? PreviousPath=null);
+    public record Entry(string Path,string Status,string? PreviousPath=null,string? Version=null);
     public record Checkout(string Path,string Branch,string Head,int Count,long Changed);
     public record State(string Branch,string Head);
 
@@ -42,6 +42,16 @@ sealed class LocalCheckout(GitSource git)
         var lines=(await Read(token,["rev-parse","--verify","HEAD"],128)).Trim();
         var branch=(await Read(token,["rev-parse","--symbolic-full-name","HEAD"],8192)).Trim();
         return new(branch.StartsWith("refs/heads/",StringComparison.Ordinal)?branch[11..]:"detached@"+lines[..8],lines);
+    }
+
+    public async Task<string> Basis(State state,string view,string? target,CancellationToken token)
+    {
+        if(view!="branch")return state.Head;
+        target=target?.Trim();
+        if(string.IsNullOrWhiteSpace(target)||target.StartsWith('-')||target.Length>1024||target.Any(char.IsControl))
+            throw new InvalidDataException("Choose a local branch or remote-tracking ref.");
+        var sha=(await Read(token,["rev-parse","--verify","--end-of-options",target+"^{commit}"],128)).Trim();
+        return (await Read(token,["merge-base",sha,state.Head],128)).Trim();
     }
 
     public async Task<string> SuggestedBase(State state,CancellationToken token)
@@ -106,21 +116,31 @@ sealed class LocalCheckout(GitSource git)
     public async Task<Entry[]> Files(string view,string basis,CancellationToken token,string? pathFilter=null,string? previousFilter=null)
     {
         string[] paths=pathFilter==null?[]:previousFilter==null?[pathFilter]:[pathFilter,previousFilter];
-        var fields=(await Read(token,[..Diff(view,basis),"--name-status","-z","--",..paths])).Split('\0');
+        // Raw records include index object IDs. Unstaged destinations have a
+        // zero ID, so also sample their file metadata for viewed-state refresh.
+        var fields=(await Read(token,[..Diff(view,basis),"--raw","--no-abbrev","-z","--",..paths])).Split('\0');
+        string Version(string path,string record)
+        {
+            if(view=="staged"||pathFilter!=null)return record;
+            var file=new FileInfo(Path.Join(git.Root,path));
+            try{return file.Exists?$"{record}:{file.LastWriteTimeUtc.Ticks}:{file.Length}":record;}
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException){return record;}
+        }
         var files=new List<Entry>();
         for(int i=0;i+1<fields.Length && fields[i].Length>0;)
         {
-            char kind=fields[i++][0];
+            string record=fields[i++];
+            char kind=record[record.LastIndexOf(' ')+1];
             string? previous=kind=='R'?fields[i++]:null;
             var path=fields[i++];
             if(!GitSource.ValidFilePath(path)||previous!=null&&!GitSource.ValidFilePath(previous))continue;
-            files.Add(new(path,kind switch {'R'=>"renamed",'A'=>"added",'D'=>"removed",'U'=>"conflict",_=>"modified"},previous));
+            files.Add(new(path,kind switch {'R'=>"renamed",'A'=>"added",'D'=>"removed",'U'=>"conflict",_=>"modified"},previous,Version(path,record)));
         }
         if(view!="staged")
         {
             var untracked=await Read(token,["ls-files","--others","--exclude-standard","-z","--",..paths]);
             foreach(string path in untracked.Split('\0').Where(GitSource.ValidFilePath))
-                files.Add(new(path,"untracked"));
+                files.Add(new(path,"untracked",Version:Version(path,"?")));
         }
         return files.DistinctBy(f=>f.Path).OrderBy(f=>f.Path,StringComparer.Ordinal).ToArray();
     }

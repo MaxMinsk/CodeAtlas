@@ -1,3 +1,16 @@
+export function reviewFlowControls(icon){
+  return '<div class="rv-flow" role="group" aria-label="Diff display">'+
+    '<button type="button" data-flow="all" title="Scroll through all files" aria-label="All files">'+icon('files','small')+'<span>All files</span></button>'+
+    '<button type="button" data-flow="single" title="Show the selected file in full with its own scrollbar" aria-label="One file">'+icon('panel-right','small')+'<span>One file</span></button></div>'
+}
+
+export function reviewLayoutControls(icon){
+  return '<div class="rv-layout-tools"><div class="rv-layout-choice" role="group" aria-label="Changed file layout">'+
+    '<button type="button" data-layout="tree" title="Directory tree">'+icon('list-tree')+'Tree</button>'+
+    '<button type="button" data-layout="list" title="Flat file list">'+icon('list')+'List</button></div>'+
+    '<button type="button" data-rv="folders" hidden></button></div>'
+}
+
 // Keep the provider's file indices intact. Comments, lazy patches and drafts
 // use those indices even when the tree groups files in a different order.
 export function reviewFileTree(files){

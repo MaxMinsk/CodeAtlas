@@ -78,6 +78,7 @@ jobs:
           dotnet build -c Release -o .atlas/test-backend
           node tests/commits.mjs .atlas/test-backend/CodeAtlas.dll
           node tests/local-review.mjs .atlas/test-backend/CodeAtlas.dll
+          node tests/agent.mjs .atlas/test-backend/CodeAtlas.dll
           node tests/branches.mjs .atlas/test-backend/CodeAtlas.dll
           node tests/deltas.mjs .atlas/test-backend/CodeAtlas.dll
           node tests/review-queue.mjs .atlas/test-backend/CodeAtlas.dll

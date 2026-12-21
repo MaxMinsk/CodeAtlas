@@ -1,6 +1,6 @@
 // One scrollport for a PR. Keep a measured spacer for each distant file so
 // jumping or scrolling back does not require loading the preceding patches.
-export function reviewStream(port,files,{render,activate,remember,compact}){
+export function reviewStream(port,files,{render,activate,remember,compact,label='Pull request changes'}){
   const loaded=new Map()
   let status
   const slots=files.map((file,index)=>{
@@ -19,7 +19,7 @@ export function reviewStream(port,files,{render,activate,remember,compact}){
   port.classList.remove('rd-host')
   port.classList.add('rv-stream')
   port.tabIndex=0
-  port.setAttribute('aria-label','Pull request changes')
+  port.setAttribute('aria-label',label)
   function stabilize(){
     // Source analysis and comments may resize earlier files after a jump.
     if(active?.node.isConnected && port.clientHeight){

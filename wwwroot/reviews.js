@@ -17,7 +17,7 @@ import {reviewPositions} from './review-position.js'
 import {pickPullCommit} from './pull-commits.js'
 import {commitGraph,captureLog,restoreLog} from './commit-graph.js'
 import {attachCommitPane} from './commit-pane.js'
-import {reviewFileLayout,reviewFileTree,renderFileTree} from './review-files.js'
+import {reviewFileLayout,reviewFileTree,renderFileTree,reviewFlowControls,reviewLayoutControls} from './review-files.js'
 import {assemblyFile,assemblyPaths,assemblyOwners,mapRequests} from './review-assemblies.js'
 
 const draftPrefix='atlas.reviewDraft.'
@@ -870,9 +870,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         '</div></div><div class="rv-trail" hidden></div><div class="rv-filterbar" hidden></div>'+
         '<div class="rv-filesbar">'+control('toggle-files',files.length>1?'<span class="rv-counter"></span>':files.length?'Files':'0 files','list-tree')+
         (files.length>1?control('prev','','arrow-up')+control('next','','arrow-down'):'')+
-        (multi()?'<div class="rv-flow" role="group" aria-label="Diff display">'+
-          '<button type="button" data-flow="all" title="Scroll through all files" aria-label="All files">'+icon('files','small')+'<span>All files</span></button>'+
-          '<button type="button" data-flow="single" title="Show the selected file in full with its own scrollbar" aria-label="One file">'+icon('panel-right','small')+'<span>One file</span></button></div>':'')+
+        (multi()?reviewFlowControls(icon):'')+
         '<span class="rv-green">+'+sum('additions')+'</span><span class="rv-red">−'+sum('deletions')+'</span>'+
         (showChanged?control('change-map','Changed assemblies','layers'):'')+
         (showParent?control('parent-map','Parent map','git-commit-horizontal'):'')+
@@ -880,10 +878,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         '<div class="spacer"></div>'+(p&&files.length>1?'<span class="rv-progress" role="status"></span>'+control('unread','Next unread'):'')+
         (p&&files.length?control('viewed','Mark viewed'):'')+'</div>'+
         '<div class="rv-main'+(files.length<=1?' rv-collapsed':'')+'"><div class="rv-files" id="rv-tree">'+
-        (hierarchy?'<div class="rv-layout-tools"><div class="rv-layout-choice" role="group" aria-label="Changed file layout">'+
-          '<button type="button" data-layout="tree" title="Directory tree">'+icon('list-tree')+'Tree</button>'+
-          '<button type="button" data-layout="list" title="Flat file list">'+icon('list')+'List</button></div>'+
-          '<button type="button" data-rv="folders" hidden></button></div>':'')+
+        (hierarchy?reviewLayoutControls(icon):'')+
         (p&&files.length>1?'<button data-rv="hide-viewed" aria-pressed="false">Hide viewed</button>':'')+
         (files.length>4?'<input id="rv-findfile" type="search" placeholder="Filter files" aria-label="Filter changed files">':'')+
         '<div class="rv-filelist" role="group" aria-label="Files · arrows to navigate, Enter to open, V to mark viewed"></div></div><div class="rv-diff"></div></div>'
@@ -962,7 +957,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const matched=commentFiles.has(c)
     const row=document.createElement(matched?'button':'article')
     const location=esc(c.path||'File unavailable')+(c.fileLevel?' · File comment':
-      c.outdated||!c.line?' · Outdated'+(c.originalLine?' line '+esc(c.originalLine):''):' · Line '+esc(c.line))
+      c.outdated||!c.line?' <span class="rd-outdated">Outdated</span>'+(c.originalLine?' · Line '+esc(c.originalLine):''):' · Line '+esc(c.line))
     const author=avatar(c.author,c.avatarId)+esc(c.author||'GitHub user')
     row.innerHTML='<strong>'+location+'</strong><small>'+author+' · </small>'
     const body=renderCommentBody(c.body,matched?null:commentLocations())

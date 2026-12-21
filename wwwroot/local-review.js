@@ -1,12 +1,13 @@
 import {renderDiff} from './diff.js'
 import {patchModel} from './diff-model.js'
 import {anchorAt,localDrafts,placeNote} from './local-anchors.js'
-import {reviewFileTree,renderFileTree} from './review-files.js'
+import {reviewFileLayout,reviewFileTree,renderFileTree,reviewFlowControls,reviewLayoutControls} from './review-files.js'
+import {reviewStream} from './review-stream.js'
 
 const views={all:['HEAD','Working tree'],staged:['HEAD','Index'],unstaged:['Index','Working tree'],branch:['Merge base','Working tree']}
 const statusLabel={added:'A',removed:'D',modified:'M',renamed:'R',untracked:'?',conflict:'!'}
 
-export function localReview({nav,icon,esc,getStatus}){
+export function localReview({nav,icon,esc,getStatus,onCheckout}){
   const tab=document.querySelector('.workspaceNav [data-rv=local]')
   const tabs=tab.closest('.workspaceNav')
   const root=document.createElement('dialog')
@@ -16,17 +17,36 @@ export function localReview({nav,icon,esc,getStatus}){
     '<div class="lc-controls"><strong>'+icon('git-branch')+'<span></span></strong>'+
     '<select aria-label="Compare changes"><option value="all">All edits</option><option value="staged">Staged</option><option value="unstaged">Unstaged</option><option value="branch">Branch changes</option></select>'+
     '<input aria-label="Base ref" placeholder="Base branch" hidden><button data-reload title="Refresh local changes">'+icon('refresh-cw')+'</button>'+
-    '<span class="lc-meta clip"></span><button data-full aria-pressed="false">Full file</button>'+
+    '<span class="lc-meta clip"></span>'+
     '<button data-notes aria-pressed="false">Comments</button><button data-agent disabled>'+icon('copy')+'Copy for agent</button></div>'+
-    '<div class="lc-notice" role="status" hidden></div><div class="lc-main"><div class="rv-files rv-tree-mode">'+
+    '<div class="lc-notice" role="status" hidden></div>'+
+    '<div class="rv-filesbar"><button data-rv="toggle-files" aria-expanded="true" aria-controls="lc-tree">'+icon('list-tree')+'<span class="rv-counter">Files</span></button>'+
+    '<button data-step="-1" title="Previous file (K)">'+icon('arrow-up')+'</button><button data-step="1" title="Next file (J)">'+icon('arrow-down')+'</button>'+
+    reviewFlowControls(icon)+'<button data-full aria-pressed="false">Full file</button>'+
+    '<div class="spacer"></div><span class="rv-progress"></span><button data-rv="unread">Next unread</button>'+
+    '<button data-rv="viewed" aria-pressed="false">Mark viewed</button></div>'+
+    '<div class="lc-main"><div class="rv-files rv-tree-mode" id="lc-tree">'+reviewLayoutControls(icon)+
+    '<button data-rv="hide-viewed" aria-pressed="false">Hide viewed</button>'+
     '<input type="search" aria-label="Filter local files" placeholder="Filter files"><div class="lc-list"></div><div class="lc-private">Local only · No GitHub posts</div></div>'+
-    '<div class="lc-diff"></div></div>'
+    '<div class="lc-diff rv-diff"></div></div>'
   document.body.append(root)
   const find=s=>root.querySelector(s)
   const mode=find('select'),base=find('[aria-label="Base ref"]'),filters=find('[type=search]'),diff=find('.lc-diff')
   const list=find('.lc-list'),agent=find('[data-agent]'),notesButton=find('[data-notes]'),fullButton=find('[data-full]')
-  const collapsed=new Set()
-  let state,path,full=false,showNotes=false,prior,request=0,controller,timer,busy=false,activeView='all',target='',rendered,checkout
+  const collapsed=new Set(),layout=reviewFileLayout(),expanded=new Set()
+  let state,path,showNotes=false,prior,request=0,controller,timer,busy=false,activeView='all',target='',rendered,checkout
+  let stream,order=[],continuous=true
+  const viewed=new Map()
+  let hideViewed=false,reviewScope
+  try{continuous=localStorage.getItem('atlas.localFlow')!=='single'}catch{}
+  const isFull=name=>continuous===expanded.has(name)
+  function release(){
+    stream?.dispose()
+    stream=null
+    rendered=null
+    diff.classList.remove('rd-host')
+    delete diff.dataset.stamp
+  }
   function notice(text=''){
     find('.lc-notice').textContent=text
     find('.lc-notice').hidden=!text
@@ -36,7 +56,7 @@ export function localReview({nav,icon,esc,getStatus}){
       headers:{'Content-Type':'application/json','X-CodeAtlas-Session':getStatus().stats.serverId},
       body:JSON.stringify({action,view:activeView,target,...(action==='list'||action==='context'?{}:{head:state.head,branch:state.branch}),...data})})
     const result=await response.json().catch(()=>null)
-    if(!response.ok)throw Error(result?.error||'Local review unavailable. Refresh to retry.')
+    if(!response.ok)throw Object.assign(Error(result?.error||'Local review unavailable. Refresh to retry.'),{missing:result?.missing})
     return result
   }
   function canLeave(){
@@ -49,19 +69,30 @@ export function localReview({nav,icon,esc,getStatus}){
     request++
     controller?.abort()
     clearInterval(timer)
+    release()
     root.close()
     nav.show(prior.host,prior.view)
-    if(location.hash==='#local')history.replaceState(null,'',location.pathname+location.search)
+    if(new URLSearchParams(location.hash.slice(1)).has('local'))history.replaceState(null,'',location.pathname+location.search)
     diff.replaceChildren()
     state=null
     return true
   }
-  function open(){
-    if(tab.hidden||root.open)return
+  function open(hash){
+    if(tab.hidden||root.open&&!canLeave())return
+    let focus=null
+    if(hash){
+      mode.value=Object.hasOwn(views,hash.get('local'))?hash.get('local'):'all'
+      if(hash.has('base'))base.value=hash.get('base')
+      path=hash.get('diff')
+      filters.value=''
+      showNotes=false
+      if(path)focus={path,agent:true,line:Number(hash.get('diffLine'))||null,side:'RIGHT'}
+    }
+    if(root.open){void refresh(false,focus);return}
     prior={host:tabs.parentNode,view:tabs.querySelector('[aria-current=page]')?.dataset.rv||'close'}
     nav.show(find('.rv-top'),'local')
     root.showModal()
-    void refresh()
+    void refresh(false,focus)
     timer=setInterval(()=>{if(!document.hidden&&!busy&&!diff.querySelector('.rd-composer')&&!root.querySelector('dialog[open]'))void refresh(true)},15000)
   }
   tabs.addEventListener('click',event=>{
@@ -75,52 +106,128 @@ export function localReview({nav,icon,esc,getStatus}){
   },true)
   root.addEventListener('keydown',event=>{
     event.stopPropagation()
+    if(!event.ctrlKey&&!event.metaKey&&!event.altKey&&!event.target.closest('input,textarea,select,dialog.lc-preview')){
+      if(['j','k'].includes(event.key.toLowerCase())){event.preventDefault();step(event.key.toLowerCase()==='j'?1:-1);return}
+      if(event.key.toLowerCase()==='v'){event.preventDefault();toggleViewed(path);return}
+    }
     if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'&&!event.target.closest('textarea')){
       event.preventDefault();rendered?.find()
     }
   })
   root.addEventListener('cancel',e=>{e.preventDefault();close()})
   find('[data-exit]').onclick=close
-  window.addEventListener('atlas-local-review',open)
   function openNotes(){return state.notes.filter(note=>!note.resolved)}
+  function updateSelection(reveal=false){
+    const index=state.files.findIndex(f=>f.path===path),pos=order.indexOf(index)
+    const previous=list.querySelector('[aria-current=true]'),next=list.querySelector('[data-file="'+index+'"]')
+    if(previous!==next){
+      previous?.setAttribute('aria-current','false')
+      next?.setAttribute('aria-current','true')
+      if(reveal&&next){
+        for(let group=next.closest('.rv-folder');group;group=group.parentElement.closest('.rv-folder')){
+          group.hidden=false
+          const parent=group.previousElementSibling
+          parent.setAttribute('aria-expanded','true')
+          collapsed.delete(Number(parent.dataset.rvdir))
+        }
+        next.scrollIntoView({block:'nearest'})
+      }
+    }
+    find('.rv-counter').textContent=pos<0?'Files · '+order.length:'File '+(pos+1)+' of '+order.length
+    for(const button of root.querySelectorAll('[data-step]'))button.disabled=order.length<2
+    fullButton.disabled=!path||showNotes
+    fullButton.setAttribute('aria-pressed',String(isFull(path)))
+    fullButton.textContent=isFull(path)?'Changes only':'Full file'
+    find('.rv-progress').textContent=viewed.size+' of '+state.files.length+' viewed'
+    const viewedButton=find('[data-rv=viewed]')
+    viewedButton.disabled=!path||showNotes||pos<0
+    viewedButton.setAttribute('aria-pressed',String(viewed.has(path)))
+    viewedButton.textContent=viewed.has(path)?'Viewed':'Mark viewed'
+    find('[data-rv=unread]').disabled=!order.some(i=>!viewed.has(state.files[i].path))
+    find('[data-rv=hide-viewed]').setAttribute('aria-pressed',String(hideViewed))
+  }
   function renderList(){
     const notes=openNotes()
     notesButton.textContent='Comments · '+notes.length
+    notesButton.setAttribute('aria-pressed',String(showNotes))
     agent.disabled=!notes.length
-    const query=filters.value.toLowerCase()
-    const files=state.files
-    const {tree}=reviewFileTree(files)
-    const html=renderFileTree(tree,(index,depth)=>{
-      const f=files[index]
-      if(!f.path.toLowerCase().includes(query))return ''
+    const query=filters.value.toLowerCase(),files=state.files,tree=layout.mode==='tree'
+    const hierarchy=reviewFileTree(files)
+    order=(tree?hierarchy.order:files.map((_,i)=>i)).filter(i=>files[i].path.toLowerCase().includes(query)&&(!hideViewed||!viewed.has(files[i].path)))
+    const included=new Set(order)
+    for(const button of root.querySelectorAll('[data-flow]'))button.setAttribute('aria-pressed',String((button.dataset.flow==='all')===continuous))
+    for(const button of root.querySelectorAll('[data-layout]'))button.setAttribute('aria-pressed',String(button.dataset.layout===layout.mode))
+    find('.rv-files').classList.toggle('rv-tree-mode',tree)
+    const folders=find('[data-rv=folders]')
+    folders.hidden=!tree||!hierarchy.tree.folders.length||!!query
+    folders.title=collapsed.size?'Expand all folders':'Collapse all folders'
+    folders.setAttribute('aria-label',folders.title)
+    folders.innerHTML=icon(collapsed.size?'chevron-right':'chevron-down')
+    const row=(index,depth=0)=>{
+      if(!included.has(index))return ''
+      const f=files[index],name=f.path.split('/').pop()
       const count=notes.filter(n=>n.path===f.path).length
-      return '<button class="lc-file" data-file="'+index+'" style="--depth:'+depth+'" aria-current="'+(f.path===path)+'" title="'+esc(f.path)+'">'+
-        '<b class="'+f.status+'">'+statusLabel[f.status]+'</b><span class="clip">'+esc(f.path.split('/').pop())+'</span>'+(count?'<small>'+count+'</small>':'')+'</button>'
-    },query?new Set():collapsed,icon,esc)
-    list.innerHTML=html||'<p>'+(files.length?'No matching files':'No changes')+'</p>'
+      return '<div class="rv-file-row"><button class="lc-file" data-file="'+index+'" style="--depth:'+depth+'" aria-current="'+(f.path===path)+'" title="'+esc(f.path)+'">'+
+        '<b class="'+f.status+'">'+statusLabel[f.status]+'</b><span class="clip">'+esc(name)+
+        (tree?'':'<span class="lc-dir clip">'+esc(f.path.slice(0,-name.length))+'</span>')+'</span>'+(count?'<small>'+count+'</small>':'')+'</button>'+
+        '<button class="rv-check" data-viewed="'+index+'" aria-label="Viewed '+esc(f.path)+'" aria-pressed="'+viewed.has(f.path)+'">'+icon('check','small')+'</button></div>'
+    }
+    const html=tree?renderFileTree(hierarchy.tree,row,query?new Set():collapsed,icon,esc):order.map(i=>row(i)).join('')
+    list.innerHTML=html||'<p>'+(files.length?hideViewed&&viewed.size===files.length?'All files viewed':'No matching files':'No changes')+'</p>'
     const count=files.length
     find('.lc-meta').textContent=(activeView==='branch'?state.basis.slice(0,8)+' → ':'')+state.head.slice(0,8)+' · '+count+(count===1?' file':' files')
     find('.lc-controls strong span').textContent=state.branch
     find('.lc-controls strong').title=state.root
-    fullButton.disabled=!path||showNotes
-    fullButton.setAttribute('aria-pressed',String(full))
-    notesButton.setAttribute('aria-pressed',String(showNotes))
+    updateSelection()
+    stream?.sync(order)
+  }
+  function filePatch(entry,full,signal){
+    return post('file',{path:entry.path,full,previousPath:entry.previousPath},signal)
+  }
+  async function checkNotes(container,signal){
+    const groups=new Map()
+    for(const note of openNotes()){
+      const key=JSON.stringify([note.path,note.view,note.view==='branch'?note.base:''])
+      if(!groups.has(key))groups.set(key,[])
+      groups.get(key).push(note)
+    }
+    for(const notes of groups.values()){
+      if(!container.isConnected||signal.aborted)return
+      const first=notes[0]
+      const entry=state.files.find(f=>f.path===first.path)
+      try{
+        const file=await post('file',{path:first.path,view:first.view,target:first.base,full:true,previousPath:entry?.previousPath},signal)
+          .catch(error=>{if(!error.missing)throw error})
+        const model=file&&patchModel(file)
+        for(const note of notes){
+          const badge=container.querySelector('[data-note-id="'+CSS.escape(note.id)+'"] .rd-outdated')
+          if(badge)badge.hidden=!!file&&!placeNote(note,file,model,note.view).outdated
+        }
+      }catch{/* An unreadable file does not prove that the line has changed. */}
+    }
   }
   function renderNotes(){
     rendered=null
     diff.innerHTML='<div class="lc-notes"><h2>Open local comments</h2>'+
-      (openNotes().map((note,i)=>'<article><button data-go="'+i+'">'+esc(note.path)+' · '+note.line+(note.endLine>note.line?'–'+note.endLine:'')+' · '+note.view+'</button><small>'+note.head.slice(0,8)+'</small>'+
-        '<button data-resolve="'+i+'">'+icon('check')+'Resolve</button><p>'+esc(note.body)+'</p><code>'+esc(note.text)+'</code></article>').join('')||'<p>Use + beside a diff line to leave a private comment.</p>')+'</div>'
+      (openNotes().map((note,i)=>'<article data-note-id="'+esc(note.id)+'"><button data-go="'+i+'">'+esc(note.path)+' · '+note.line+(note.endLine>note.line?'–'+note.endLine:'')+' · '+note.view+'</button><small>'+note.head.slice(0,8)+'</small>'+
+        ' <span class="rd-outdated" hidden>Outdated</span><button data-resolve="'+i+'">'+icon('check')+'Resolve</button><p>'+esc(note.body)+'</p><code>'+esc(note.text)+'</code>'+
+        (note.replies||[]).map(reply=>'<p><strong>Agent · local</strong> '+esc(reply.body)+'</p>').join('')+'</article>').join('')||'<p>Use + beside a diff line to leave a private comment.</p>')+'</div>'
+    void checkNotes(diff.firstElementChild,controller.signal)
   }
-  function renderFile(file,focus){
+  function renderFile(file,focus,host=diff,slot){
     const model=patchModel(file)
     const place=n=>placeNote(n,file,model,activeView)
-    const comments=openNotes().filter(n=>n.path===file.path).map(place)
-    const mark=focus&&place(focus)
-    rendered=renderDiff(diff,{
+    const comments=openNotes().filter(n=>n.path===file.path&&n.view===activeView).flatMap(note=>{
+      const parent=place(note)
+      return [parent,...(note.replies||[]).map(reply=>({...reply,path:file.path,inReplyToId:note.id,author:'Agent · local'}))]
+    })
+    const mark=focus?.agent?focus:focus&&place(focus)
+    const full=isFull(file.path),draftStore=localDrafts(state.reviewId,activeView,file.path)
+    const view=renderDiff(host,{
+      viewport:slot?diff:null,folds:slot?.folds,focusDraft:slot&&draftStore.load()?.target,
       file,comments,canComment:!file.binary,reviewer:{local:true},sides:{left:views[activeView][0],right:views[activeView][1]},
       focusLine:mark&&!mark.outdated?mark.line:undefined,focusSide:mark?.side,
-      draftStore:localDrafts(state.reviewId,activeView,file.path),
+      draftStore,
       onDraftChange:message=>notice(message||''),
       async onComment(comment){
         const {notes,added}=await post('add',{...comment,previousPath:file.previousPath,patch:file.stamp,full,...anchorAt(model,comment.side,comment.line,comment.endLine)})
@@ -130,6 +237,43 @@ export function localReview({nav,icon,esc,getStatus}){
       }
     })
     if(mark?.outdated)notice('Outdated comment · the line no longer matches uniquely. See Comments for the original text.')
+    return {...view,stamp:file.stamp}
+  }
+  async function startStream(focus,restore){
+    const files=state.files,index=files.findIndex(f=>f.path===path)
+    diff.replaceChildren()
+    stream=reviewStream(diff,files,{
+      label:'Local changes',compact:()=>{},remember:()=>{},
+      activate(i,view){
+        if(i<0){rendered=null;return}
+        path=files[i].path
+        rendered=view
+        updateSelection(true)
+      },
+      async render(i,position,draft,host,signal,slot){
+        try{
+          const file=await filePatch(files[i],isFull(files[i].path),signal)
+          if(!signal.aborted){
+            const mark=i===index?focus:null
+            if(mark)focus=null
+            return renderFile(file,mark,host,slot)
+          }
+        }catch(error){
+          if(!signal.aborted)host.textContent=files[i].path+' · '+error.message
+        }
+      }
+    })
+    stream.sync(order)
+    if(order.includes(index))await stream.jump(index,null,null,restore)
+  }
+  async function streamChanged(signal){
+    const mounted=[]
+    stream.each((view,index)=>mounted.push([view,index]))
+    for(const [view,index] of mounted){
+      const entry=state.files[index]
+      if((await filePatch(entry,isFull(entry.path),signal)).stamp!==view.stamp)return true
+    }
+    return false
   }
   async function refresh(background=false,focus=null,onlyFile=false){
     if(!background&&!canLeave()){mode.value=activeView;return}
@@ -156,24 +300,48 @@ export function localReview({nav,icon,esc,getStatus}){
       }
       const nextPath=next.files.find(f=>f.path===path)?.path||next.files[0]?.path
       const unchanged=background&&JSON.stringify(state)===JSON.stringify(next)
+      if(unchanged&&stream&&!(await streamChanged(signal)))return
+      if(id!==request||diff.querySelector('.rd-composer'))return
+      const restore=background&&stream?Math.max(0,diff.scrollTop-(diff.querySelector('.rv-active-file')?.offsetTop||0)):0
+      if(!unchanged||stream)release()
       checkout=next
+      onCheckout?.(next)
       state=next
+      const scope=JSON.stringify([next.reviewId,activeView,next.head,next.basis])
+      if(scope!==reviewScope){viewed.clear();reviewScope=scope}
+      if(focus)hideViewed=false
+      if(viewed.size){
+        const versions=new Map(next.files.map(f=>[f.path,f.version]))
+        for(const [name,version] of viewed)if(versions.get(name)!==version)viewed.delete(name)
+      }
+      if(focus?.agent&&path!==nextPath){
+        notice('The requested file is not in the current diff.')
+        path=null
+        renderList()
+        diff.textContent='Choose a changed file from the list.'
+        return
+      }
       if(focus&&path!==nextPath){
         showNotes=true
         notice('The file is no longer in this comparison. The original comment is still available.')
       }
       path=nextPath
-      if(!unchanged)renderList()
-      if(showNotes){if(!unchanged)renderNotes();return}
+      if(!unchanged||continuous)renderList()
+      if(showNotes){
+        if(!unchanged)renderNotes()
+        else if(diff.firstElementChild)void checkNotes(diff.firstElementChild,signal)
+        return
+      }
       if(!path){
         if(!unchanged)diff.innerHTML='<div class="lc-empty"><strong>No changes in this view</strong><p>Already committed? Compare this branch with its base.</p><button data-branch>Branch changes</button></div>'
         return
       }
+      if(continuous){await startStream(focus,restore);return}
       if(!background){diff.textContent='Reading changes…';rendered=null}
-      const file=await post('file',{path,full,previousPath:state.files.find(f=>f.path===path)?.previousPath},signal)
+      const file=await filePatch(state.files.find(f=>f.path===path),isFull(path),signal)
       if(id!==request||diff.querySelector('.rd-composer'))return
       if(unchanged&&file.stamp===diff.dataset.stamp)return
-      renderFile(file,focus)
+      rendered=renderFile(file,focus)
       diff.dataset.stamp=file.stamp
       const el=diff.querySelector('.rd-scroll')
       if(background&&el&&scroll)el.scrollTop=scroll
@@ -181,6 +349,7 @@ export function localReview({nav,icon,esc,getStatus}){
       if(id!==request)return
       notice(e.message)
       if(!background){
+        release()
         diff.textContent='Refresh to retry.'
         if(!onlyFile){state=null;list.replaceChildren();agent.disabled=true}
       }
@@ -197,9 +366,69 @@ export function localReview({nav,icon,esc,getStatus}){
   mode.onchange=()=>{if(!canLeave()){mode.value=activeView;return}selectView(mode.value)}
   base.onkeydown=event=>{if(event.key==='Enter')void refresh()}
   find('[data-reload]').onclick=()=>refresh()
-  filters.oninput=()=>{if(state)renderList()}
+  filters.oninput=()=>{if(state&&canLeave())renderList()}
+  function selectFile(i){
+    if(!state||!canLeave()||!state.files[i])return
+    path=state.files[i].path
+    showNotes=false
+    if(stream)void stream.jump(i)
+    else void refresh(false,null,true)
+  }
+  function step(delta){
+    if(!state||!order.length)return
+    const pos=order.findIndex(i=>state.files[i].path===path)
+    selectFile(order[(pos+delta+order.length)%order.length])
+  }
+  function toggleViewed(name){
+    const entry=state?.files.find(f=>f.path===name)
+    if(!entry||showNotes||!canLeave())return
+    if(viewed.has(name))viewed.delete(name)
+    else viewed.set(name,entry.version)
+    renderList()
+    if(!stream&&hideViewed&&viewed.has(path)&&order.length)selectFile(order[0])
+  }
+  find('[data-rv=hide-viewed]').onclick=()=>{
+    if(!state||!canLeave())return
+    hideViewed=!hideViewed
+    renderList()
+    if(!stream&&hideViewed&&viewed.has(path)&&order.length&&!showNotes)selectFile(order[0])
+  }
+  find('.rv-filesbar').onclick=e=>{
+    const b=e.target.closest('button')
+    if(!b||!state)return
+    if(b.dataset.step)return step(Number(b.dataset.step))
+    if(b.dataset.rv==='viewed')return toggleViewed(path)
+    if(b.dataset.rv==='unread'){
+      const start=order.findIndex(i=>state.files[i].path===path)+1
+      return selectFile([...order.slice(start),...order.slice(0,start)].find(i=>!viewed.has(state.files[i].path)))
+    }
+    if(b.dataset.rv==='toggle-files'){
+      const panel=find('.rv-files')
+      panel.hidden=!panel.hidden
+      b.setAttribute('aria-expanded',String(!panel.hidden))
+    }
+    if(b.dataset.flow&&canLeave()){
+      const all=b.dataset.flow==='all'
+      if(continuous===all&&!showNotes)return
+      continuous=all
+      expanded.clear()
+      try{localStorage.setItem('atlas.localFlow',b.dataset.flow)}catch{}
+      showNotes=false
+      void refresh(false,null,true)
+    }
+  }
+  find('.rv-layout-tools').onclick=e=>{
+    const b=e.target.closest('button')
+    if(!b||!state||!canLeave())return
+    if(b.dataset.layout)layout.set(b.dataset.layout)
+    else if(collapsed.size)collapsed.clear()
+    else for(const item of list.querySelectorAll('[data-rvdir]'))collapsed.add(Number(item.dataset.rvdir))
+    renderList()
+  }
   list.onclick=e=>{
     if(!state||!canLeave())return
+    const check=e.target.closest('[data-viewed]')
+    if(check)return toggleViewed(state.files[Number(check.dataset.viewed)].path)
     const folder=e.target.closest('[data-rvdir]'),file=e.target.closest('[data-file]')
     if(folder){
       const id=Number(folder.dataset.rvdir)
@@ -207,13 +436,15 @@ export function localReview({nav,icon,esc,getStatus}){
       else collapsed.add(id)
       renderList()
     }
-    if(file){
-      path=state.files[Number(file.dataset.file)].path
-      showNotes=false
-      void refresh(false,null,true)
-    }
+    if(file)selectFile(Number(file.dataset.file))
   }
-  fullButton.onclick=()=>{if(state&&canLeave()){full=!full;void refresh(false,null,true)}}
+  fullButton.onclick=()=>{
+    if(!state||!path||!canLeave())return
+    if(expanded.has(path))expanded.delete(path)
+    else expanded.add(path)
+    if(stream)void stream.jump(state.files.findIndex(f=>f.path===path),null,null,0,true)
+    else void refresh(false,null,true)
+  }
   notesButton.onclick=()=>{if(state&&canLeave()){showNotes=!showNotes;void refresh(false,null,true)}}
   diff.addEventListener('click',async e=>{
     if(e.target.closest('[data-branch]'))selectView('branch')
@@ -221,6 +452,7 @@ export function localReview({nav,icon,esc,getStatus}){
     if(!button||!state)return
     const note=openNotes()[Number(button.dataset.resolve??button.dataset.go)]
     if(button.hasAttribute('data-go')){
+      filters.value=''
       path=note.path
       mode.value=note.view
       if(note.view==='branch')base.value=note.base
@@ -271,14 +503,15 @@ export function localReview({nav,icon,esc,getStatus}){
     }catch(error){notice(error.message)}
   }
   return {
-    active:()=>root.open,
+    active:()=>root.open,open,close,
     label:(branch,sha)=>branch==='HEAD'&&checkout?.head===sha?checkout.branch:branch,
     enable(allowed,start){
       tab.hidden=!allowed
       if(!allowed)return
-      if(start)open()
+      if(start)open(new URLSearchParams(location.hash.slice(1)))
       post('context').then(info=>{
         checkout=info
+        onCheckout?.(info)
         if(getStatus().sha===info.head&&tabs.querySelector('#branch')?.textContent==='HEAD'){
           const label=tabs.querySelector('#branch')
           label.textContent=info.branch

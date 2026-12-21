@@ -14,6 +14,16 @@ Available in source builds after 0.8.0. Open **Projects** and find the agent's w
 
 CodeAtlas sends no local comments to GitHub. Check the preview before sharing proprietary content with any agent. The search and navigation index still represents a committed revision.
 
+The **Changes** tab between **Code** and **Pull requests** is the compact label for **Local changes**. Scroll **All files** with the current file highlighted, or select **One file** to see one full file at a time. Select **Tree** or **List**, filter paths and navigate with J/K. The layout and scroll mode persist in this browser.
+
+Agents can open a changed file, read open comments and reply through the [agent CLI](agent.md). Refresh to see replies immediately. **Outdated** in a local thread means CodeAtlas cannot uniquely match the original snippet in the comparison. Open **Comments** to inspect the old text even after the file leaves the diff. GitHub review threads use GitHub's line information.
+
+## Pull the current branch
+
+In source builds after 0.8.0, choose **Code** on **HEAD** or the checked-out local branch. Click **Pull** (down arrow in compact windows), check the displayed upstream, then confirm **Pull fast-forward**. This updates files on disk. Wait for **Open update** to read the new revision. Branch previews use the refreshed SHA directly.
+
+Pull requires a clean worktree including untracked files, an upstream and no pending Git operation. It stops on a stale snapshot or divergent history. CodeAtlas does not auto-stash, rebase, create merge commits or switch branches. Fetch may update the upstream tracking ref even when the checkout cannot advance. Use your Git client to reconcile changes. Offline mode, remote views, detached checkouts and PR revisions have no Pull action.
+
 ## Which revision am I reading?
 
 The branch button in the shared toolbar identifies the Code snapshot. Open **Branches** to compare it with the default index and the current checkout. CodeAtlas reads committed Git objects. Local edits stay out of the snapshot and switching views leaves your checkout untouched.

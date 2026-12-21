@@ -5,10 +5,10 @@ using System.Text.Json;
 sealed class LocalReview(GitSource git,Options options)
 {
     readonly LocalCheckout checkout=new(git);
-    readonly SemaphoreSlim writer=new(1);
     static string Hash(string text)=>Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    public record Reply(string Id,string Body,DateTimeOffset Date);
     public record Note(string Id,string Path,string Side,int Line,string Body,string Text,string Before,string After,
-        string View,string Base,string Head,string Patch,DateTimeOffset Date,bool Resolved=false,int EndLine=0);
+        string View,string Base,string Head,string Patch,DateTimeOffset Date,bool Resolved=false,int EndLine=0,Reply[]? Replies=null);
     public record Request(string Action,string View="all",string? Target=null,string? Branch=null,string? Head=null,
         string? Path=null,string? PreviousPath=null,bool Full=false,string? Patch=null,string? Id=null,string? Body=null,string? Side=null,
         int Line=0,string? Text=null,string? Before=null,string? After=null,string? Preview=null,int? EndLine=null);
@@ -34,27 +34,63 @@ sealed class LocalReview(GitSource git,Options options)
 
     static IResult Error(string message,int code=409)=>Results.Json(new {error=message},statusCode:code);
 
+    static string StorePath(GitSource repo,string branch)
+    {
+        var data=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if(string.IsNullOrEmpty(data))throw new InvalidDataException("Local application data is unavailable.");
+        return Path.Combine(data,"CodeAtlas","local-reviews",repo.RepositoryKey,Hash(branch)[..24]+".json");
+    }
+    public static List<Note> LoadNotes(GitSource repo,string branch)
+    {
+        string path=StorePath(repo,branch);
+        if(!File.Exists(path))return [];
+        using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+        return JsonSerializer.Deserialize<List<Note>>(stream)??[];
+    }
+
+    // Desktop and CLI are independent processes. Serialize the whole read-modify-write.
+    static async Task<List<Note>> Edit(GitSource repo,LocalCheckout.State state,Action<List<Note>> edit,CancellationToken token)
+    {
+        var path=StorePath(repo,state.Branch);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        FileStream? lease=null;
+        for(int i=0;lease==null;i++){
+            try{lease=new FileStream(path+".lock",FileMode.OpenOrCreate,FileAccess.Write,FileShare.None);}
+            catch(IOException) when(i<50){await Task.Delay(40,token);}
+        }
+        using(lease){
+            if(await new LocalCheckout(repo).Current(token)!=state)throw new InvalidDataException("Checkout changed. Refresh before continuing.");
+            var notes=LoadNotes(repo,state.Branch);
+            edit(notes);
+            var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try {await File.WriteAllTextAsync(temp,JsonSerializer.Serialize(notes),token);File.Move(temp,path,true);}
+            finally {File.Delete(temp);}
+            return notes;
+        }
+    }
+    public static async Task<Reply> AgentReply(GitSource git,LocalCheckout.State state,string id,string body)
+    {
+        if(string.IsNullOrWhiteSpace(body)||body.Length>16000)throw new ArgumentException("Supply a reply of 1–16000 characters.");
+        var reply=new Reply(Guid.NewGuid().ToString("N")[..12],body.Trim(),DateTimeOffset.UtcNow);
+        await Edit(git,state,notes=>{
+            int index=notes.FindIndex(n=>n.Id==id&&!n.Resolved);
+            if(index<0)throw new ArgumentException("Open comment not found in this checkout. Run comments again.");
+            var note=notes[index];
+            notes[index]=note with {Replies=[..note.Replies??[],reply]};
+        },default);
+        return reply;
+    }
+
     async Task<IResult> Handle(Request r,CancellationToken token)
     {
         var state=await checkout.Current(token);
         if(r.Action=="context")return Results.Ok(new {state.Branch,state.Head,suggested=await checkout.SuggestedBase(state,token)});
         if(r.Branch!=null&&(r.Branch!=state.Branch||r.Head!=state.Head))
             return Error("Checkout changed. Refresh before continuing.");
-        var target=r.Target?.Trim();
-        string basis=state.Head;
-        if(r.View=="branch")
-        {
-            if(string.IsNullOrWhiteSpace(target)||target.StartsWith('-')||target.Length>1024||target.Any(char.IsControl))
-                return Error("Choose a local branch or remote-tracking ref.",400);
-            var sha=(await checkout.Read(token,["rev-parse","--verify","--end-of-options",target+"^{commit}"],128)).Trim();
-            basis=(await checkout.Read(token,["merge-base",sha,state.Head],128)).Trim();
-        }
-        var key=Hash(state.Branch)[..24];
-        var data=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if(string.IsNullOrEmpty(data))return Error("Local application data is unavailable.",500);
-        string directory=Path.Combine(data,"CodeAtlas","local-reviews",git.RepositoryKey);
-        string path=Path.Combine(directory,key+".json");
-        List<Note> Load()=>File.Exists(path)?JsonSerializer.Deserialize<List<Note>>(File.ReadAllText(path))??[]:[];
+        string basis=await checkout.Basis(state,r.View,r.Target,token);
+        string path=StorePath(git,state.Branch);
+        string key=Path.GetFileNameWithoutExtension(path);
+        List<Note> Load()=>LoadNotes(git,state.Branch);
 
         if(r.Action=="list")
         {
@@ -98,7 +134,7 @@ sealed class LocalReview(GitSource git,Options options)
             if(r.Path==null||!GitSource.ValidFilePath(r.Path)||r.PreviousPath!=null&&!GitSource.ValidFilePath(r.PreviousPath))
                 return Error("Invalid path.",400);
             var entry=(await checkout.Files(r.View,basis,token,r.Path,r.PreviousPath)).FirstOrDefault(f=>f.Path==r.Path);
-            if(entry==null)return Error("This file has changed. Refresh the file list.");
+            if(entry==null)return Results.Conflict(new {error="This file has changed. Refresh the file list.",missing=true});
             string patch=await checkout.Patch(entry,r.View,basis,r.Full,Math.Min(2048,options.MaxKiB)*1024,token);
             var stamp=Hash(patch);
             bool binary=patch.Contains("\nBinary files ",StringComparison.Ordinal);
@@ -113,24 +149,16 @@ sealed class LocalReview(GitSource git,Options options)
         }
         else if(r.Action!="resolve")return Results.BadRequest();
 
-        await writer.WaitAsync(token);
-        try
-        {
-            var notes=Load();
+        var updated=await Edit(git,state,notes=>{
             if(added!=null)notes.Add(added);
             else
             {
                 int index=notes.FindIndex(n=>n.Id==r.Id);
-                if(index<0)return Error("Comment not found.");
+                if(index<0)throw new InvalidDataException("Comment not found.");
                 notes[index]=notes[index] with {Resolved=true};
             }
-            Directory.CreateDirectory(directory);
-            var temp=Path.Combine(directory,Guid.NewGuid().ToString("N")+".tmp");
-            try {await File.WriteAllTextAsync(temp,JsonSerializer.Serialize(notes),token);File.Move(temp,path,true);}
-            finally {File.Delete(temp);}
-            return Results.Ok(new {notes,added});
-        }
-        finally {writer.Release();}
+        },token);
+        return Results.Ok(new {notes=updated,added});
     }
 
     string Markdown(Note[] notes,LocalCheckout.State state)
@@ -144,6 +172,8 @@ sealed class LocalReview(GitSource git,Options options)
             text.AppendLine($"\n## {item.Id} · {item.Path}#L{item.Line}{range} · {item.Side} · {item.View}");
             text.AppendLine($"Base {item.Base} · reviewed HEAD {item.Head} · diff {item.Patch[..12]}\n");
             text.AppendLine(item.Body).AppendLine().AppendLine("    "+item.Text.Replace("\n","\n    "));
+            foreach(var reply in item.Replies??[])
+                text.AppendLine($"\nAgent · {reply.Date:u} · {reply.Id}\n").AppendLine(reply.Body);
         }
         return text.ToString();
     }

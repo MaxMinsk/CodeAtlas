@@ -2,6 +2,11 @@ using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.Caching.Memory;
 
+if (args is ["agent",..var agentArgs])
+{
+    Environment.ExitCode=await AgentCli.Run(agentArgs);
+    return;
+}
 if (args is ["--desktop-update",..] or ["--desktop-update-accounts"])
 {
     try { await GithubReviews.RunUpdateCommand(args); }
@@ -135,6 +140,7 @@ void WakeWatcher()
 using var readers=new BranchReaders();
 var updates=new BranchUpdates(git,options,main,diagnostics,WakeWatcher,app.Lifetime.ApplicationStopping);
 updates.Map(app,serverId);
+if(!options.Demo)AgentApi.Map(app,git,main,serverId);
 new LocalReview(git,options).Map(app,serverId);
 app.MapPost("/api/index/retry",(HttpRequest request)=>
 {

@@ -70,7 +70,8 @@ Handbook         ⎇ main                             2d ago
 - [x] Keep the existing Git history for review and replace the remaining team labels in Markdown and hover fixtures with fictional examples.
 - [x] Reviewed visible refs, author metadata, release descriptions, artifact names, issue counts and Actions logs before publication. Scanned 82 commits and 38 nonempty run logs. The owner accepted historical sample names. This did not include a binary audit of every legacy installer.
 - [x] Run pull request checks with read-only permissions and no signing jobs. Restrict packaging to main or matching version tags on main history in the upstream repository. Create draft releases only on tags, independent of visibility.
-- [ ] Confirm branch and tag protections, signing permissions, a private reporting channel and the final public release process on GitHub. Exercise a fork PR with no repository secrets.
+- [x] Protect `main` against force pushes and deletion. Reserve direct pushes and creation of `v*` tags for the owner. Block changes and deletion of existing release tags for everyone. [Release workflow](desktop/DISTRIBUTION.md#preparing-a-release)
+- [ ] Confirm signing permissions, a private reporting channel and the final public release process on GitHub. Exercise a fork PR with no repository secrets.
 
 ### Documentation and verification
 

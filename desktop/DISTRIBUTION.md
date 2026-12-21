@@ -32,6 +32,10 @@ For a shorter manual check, enable `source_only` in **Verify local distribution*
 
 ## Preparing a release
 
+In the upstream repository, only the owner can push directly to `main` and create `v*` tags. Other contributors use a pull request with one approval and resolved conversations. New commits dismiss earlier approvals. Separate rules block deletion and force pushes to `main`, and block updates and deletion of existing release tags for everyone, including the owner.
+
+If a build fails, rerun it at the same tag. If the source needs a fix, publish a new version with a new tag.
+
 1. Update `desktop/tauri.conf.json` and `desktop/Cargo.toml` together. After staging, run `cargo check --manifest-path desktop/Cargo.toml` and include the updated lockfile. Review tests and package notices.
 2. Only for an approved release, tag the reviewed main commit with `v` and the exact application version. Inspect the resulting draft. An existing release with the same tag is never overwritten.
 3. Verify checksums and platform signatures, sign updater assets separately and attach the signatures. Review release notes and assets before manually publishing.

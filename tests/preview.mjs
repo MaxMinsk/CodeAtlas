@@ -36,9 +36,18 @@ try{
 
   async function get(route,query={},expected=200){
     const url='http://127.0.0.1:'+port+'/api/'+route+'?'+new URLSearchParams(query)
-    const response=await fetch(url,{signal:AbortSignal.timeout(5000)})
-    assert.equal(response.status,expected,route+' '+new URLSearchParams(query))
-    if(expected===200) return response.json()
+    // A cold runner is also indexing the 1,200-file fixture. The assertions
+    // below still require the preview to be available before index publication.
+    const started=Date.now()
+    try{
+      const response=await fetch(url,{signal:AbortSignal.timeout(20000)})
+      assert.equal(response.status,expected,route+' '+new URLSearchParams(query))
+      if(expected===200)return await response.json()
+      await response.body?.cancel()
+    }catch(error){
+      if(error.name!=='TimeoutError')throw error
+      throw new Error('Timed out after '+(Date.now()-started)+' ms requesting '+url,{cause:error})
+    }
   }
 
   async function waitForStatus(predicate,description){
@@ -108,8 +117,7 @@ try{
   assert(indexed.tokens.flat().some(token=>typeof token?.id==='number'))
   console.log('PASS: preview file list, Git text, lexical tokens, blame and file search before semantic publication')
 }catch(error){
-  error.message+='\nServer log:\n'+log
-  throw error
+  throw new Error(error.message+'\nServer log:\n'+log,{cause:error})
 }finally{
   if(child && child.exitCode===null && child.signalCode===null && !spawnError) child.kill()
   await exited

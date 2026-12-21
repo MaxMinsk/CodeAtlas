@@ -216,8 +216,13 @@ try{
   await full(1).click()
   assert.equal(await slot(1).locator('.rd-input').inputValue(),'Pending draft')
   await full(1).click()
-  await port.evaluate(el=>el.scrollTop=el.scrollHeight)
-  await page.waitForTimeout(250)
+  // Let the collapse and its ResizeObserver adjustment finish before a
+  // single drag to the bottom. Do not scroll again to force the result.
+  await slot(1).locator('.sd-full[aria-expanded=false]').waitFor()
+  await port.evaluate(async el=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+    el.scrollTop=el.scrollHeight
+  })
   await check(119)
   assert.equal(await slot(1).locator('.rd-input').inputValue(),'Pending draft')
   await file(1).click()

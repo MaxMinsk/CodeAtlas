@@ -1,5 +1,7 @@
 # CodeAtlas for coding agents
 
+Use Desktop 0.10.0 or later for the built-in skill installer, interface impact, diagnostic details, explicit local snapshots and `wait-ready`.
+
 Available in CodeAtlas Desktop 0.9.0 and later. Commands run on the computer that holds the Git worktree. Local changes and comments work without a running window or an index. Semantic queries read a **committed revision** by default. Add `--local` to include edits on top of HEAD.
 
 ## Setup

@@ -2,7 +2,7 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
-## Agent field feedback · 0.10.0 in progress
+## Agent field feedback · 0.10.0
 
 - [x] Add Index health and Agent activity to Backend statistics, including filters and source navigation.
 - [x] Install or update the Codex skill and verify the bundled CLI from Desktop settings.

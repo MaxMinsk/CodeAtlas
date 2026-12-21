@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
-import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs'
+import {mkdtempSync,writeFileSync,readFileSync,realpathSync,rmSync} from 'node:fs'
 import {once} from 'node:events'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
@@ -9,7 +9,7 @@ import {orderedProjects} from '../desktop/ui/checkout-activity.js'
 import {placeNote} from '../wwwroot/local-anchors.js'
 import {patchModel} from '../wwwroot/diff-model.js'
 
-const dir=mkdtempSync(join(tmpdir(),'Atlas worktree '))
+const dir=mkdtempSync(join(realpathSync(tmpdir()),'Atlas worktree '))
 const repo=join(dir,'Starfall'),client=join(dir,'agent')
 const exe=resolve(process.argv[2]??'bin/Release/net10.0/CodeAtlas.dll')
 const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GIT_/i.test(key))),
@@ -105,7 +105,12 @@ try{
   assert.match(delta.patch,/-.*42;/)
   assert.doesNotMatch(delta.patch,/-.*10;/)
   assert.match((await call(file('Removed.md','reviewed'))).patch,/\+restored/)
-  const pulse=await call({action:'pulse',...context})
+  // File notifications can be delivered in batches after the Git reads complete.
+  let pulse=await call({action:'pulse',...context})
+  for(let i=0;i<50&&pulse.watching&&initial.version===pulse.version;i++){
+    await pause(100)
+    pulse=await call({action:'pulse',...context})
+  }
   if(pulse.watching)assert.notEqual(initial.version,pulse.version)
   rmSync(join(client,'Removed.md'))
   change('Extra.md','untracked\n')

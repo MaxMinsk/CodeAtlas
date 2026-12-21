@@ -44,10 +44,11 @@ sealed partial class UnityGraph
     private UnityPlugins plugins=new();
     private UnityPackages packages=new();
     private bool Fallback => profile==null || profile.IsEditor;
-    private readonly List<Unit> compilationOrder = [];
+    private UnityCompilationPlan plan = UnityCompilationPlan.Empty;
+    private Unit[] compilationOrder = [];
     private int textOnly;
     private int fallbackAssemblies,assembliesWithoutCore;
-    public bool HasCycles { get; private set; }
+    public bool HasCycles => plan.Cuts.Count > 0;
     public string? ProfileKey => Fallback
         ? $"standalone-v1:{profile?.Key}:{plugins.Key}:{packages.Key}:{Environment.OSVersion.Platform}:{OperatingSystem.IsMacOS()}"
         : "bee-packages-v4:"+profile!.Key;
@@ -314,7 +315,13 @@ sealed partial class UnityGraph
             // Only that row is synthetic. Interior blank lines still count.
             unit.Lines+=lines.Length-(lines.Length>0 && lines[^1].Length==0 ? 1 : 0);
         }
-        OrderCompilations();
+        plan = new UnityCompilationPlan(AssemblyOrder, name => units[name].Dependencies);
+        compilationOrder = plan.Order.Select(name => units[name]).ToArray();
+        foreach (var (from,to) in plan.Cuts)
+        {
+            units[from].Cut(to);
+            warnings.Add($"{from} → {to} (assembly cycle, reference skipped)");
+        }
         foreach (var unit in Active)
         {
             if (profile?.HasCore(unit.Name)!=true) assembliesWithoutCore++;
@@ -329,64 +336,10 @@ sealed partial class UnityGraph
         }
     }
 
-    private void OrderCompilations()
-    {
-        // Both fresh indexes and cache hits count files before reporting the graph.
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        var visiting = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Stack<(Unit Unit, string[] Dependencies, int Index)>();
-        void Enter(Unit unit)
-        {
-            visited.Add(unit.Name);
-            visiting.Add(unit.Name);
-            pending.Push((unit, unit.Dependencies.Where(dep=>units[dep].Files>0).Order(StringComparer.Ordinal).ToArray(), 0));
-        }
-
-        foreach (var root in Active.OrderBy(unit=>unit.Name,StringComparer.Ordinal))
-        {
-            if (visited.Contains(root.Name)) continue;
-            Enter(root);
-            while (pending.TryPop(out var frame))
-            {
-                var (unit, dependencies, index) = frame;
-                if (index == dependencies.Length)
-                {
-                    visiting.Remove(unit.Name);
-                    compilationOrder.Add(unit);
-                    continue;
-                }
-
-                var dep = dependencies[index];
-                pending.Push((unit, dependencies, index+1));
-                if (visiting.Contains(dep))
-                {
-                    HasCycles=true;
-                    unit.Cut(dep);
-                    warnings.Add($"{unit.Name} → {dep} (assembly cycle, reference skipped)");
-                }
-                else if (!visited.Contains(dep))
-                    Enter(units[dep]);
-            }
-        }
-    }
-
     private IEnumerable<Unit> Active => units.Values.Where(u=>u.Files>0);
     public IEnumerable<string> AssemblyOrder => Active.Select(unit=>unit.Name);
     internal int FileCount(string assembly) => units[assembly].Files;
-    // compilationOrder is topological. AssemblyOrder instead determines stable
-    // symbol IDs, so compute depths separately and never reorder that sequence.
-    internal Dictionary<string,int> CompilationDepths()
-    {
-        var depths = new Dictionary<string,int>(StringComparer.Ordinal);
-        foreach (var unit in compilationOrder)
-        {
-            int depth = 0;
-            foreach (var dep in unit.Dependencies)
-                if (units[dep].Files>0) depth = Math.Max(depth,depths[dep]+1);
-            depths.Add(unit.Name,depth);
-        }
-        return depths;
-    }
+    internal Dictionary<string,int> CompilationDepths() => plan.Depths();
     public string[] ActiveNames => Active.Select(unit=>unit.Name).Order(StringComparer.Ordinal).ToArray();
 
     public bool CanCompareBee(UnityGraph basis) => profile!=null && basis.profile!=null &&
@@ -416,29 +369,8 @@ sealed partial class UnityGraph
         return changed;
     }
 
-    public HashSet<string> Dependents(IEnumerable<string> roots)
-    {
-        var dependents = Active.SelectMany(unit=>unit.Dependencies
-            .Where(dep=>units[dep].Files>0)
-            .Select(dep=>(Dependency:dep, Dependent:unit.Name)))
-            .ToLookup(edge=>edge.Dependency, edge=>edge.Dependent, StringComparer.Ordinal);
-        return Closure(roots, name=>dependents[name]);
-    }
-
-    public HashSet<string> Dependencies(IEnumerable<string> roots) =>
-        Closure(roots, name=>units.TryGetValue(name,out var unit) && unit.Files>0
-            ? unit.Dependencies.Where(dep=>units[dep].Files>0)
-            : []);
-
-    private static HashSet<string> Closure(IEnumerable<string> roots, Func<string,IEnumerable<string>> neighbors)
-    {
-        var result = new HashSet<string>(roots,StringComparer.Ordinal);
-        var pending = new Stack<string>(result);
-        while (pending.TryPop(out var name))
-            foreach (var neighbor in neighbors(name))
-                if (result.Add(neighbor)) pending.Push(neighbor);
-        return result;
-    }
+    public HashSet<string> Dependents(IEnumerable<string> roots) => plan.Dependents(roots);
+    public HashSet<string> Dependencies(IEnumerable<string> roots) => plan.Dependencies(roots);
 
     public bool UsesPack => profile?.IsPack == true;
     public string ProfileKind(string name) => profile switch {

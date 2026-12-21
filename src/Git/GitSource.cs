@@ -88,26 +88,19 @@ sealed class GitSource
         if (aliases.Split('\n',StringSplitOptions.RemoveEmptyEntries).Any(refname=>!refname.StartsWith("refs/remotes/origin/",StringComparison.Ordinal)))
             throw new InvalidOperationException("An origin tracking ref points outside the tracking namespace.");
 
-        string hooks=OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
-        var info=StartInfo("-c","credential.interactive=false","-c","core.askPass=","-c","core.hooksPath="+hooks,
-            "-c","fetch.writeCommitGraph=false","fetch","--quiet","--atomic","--no-tags","--no-prune","--no-prune-tags",
-            "--no-recurse-submodules","--no-write-fetch-head","--no-auto-maintenance","--refmap=","--","origin",
-            "+refs/heads/*:refs/remotes/origin/*","^refs/heads/HEAD");
-        await RunFetch(info,token);
+        await RunFetch(token,"origin","+refs/heads/*:refs/remotes/origin/*","^refs/heads/HEAD");
     }
 
-    public async Task FetchUpstream(string remote,string source,string tracking,CancellationToken token)
+    public Task FetchUpstream(string remote,string source,string tracking,CancellationToken token) =>
+        RunFetch(token,remote,"+"+source+":"+tracking);
+
+    private async Task RunFetch(CancellationToken token,string remote,params string[] refspecs)
     {
         var hooks=OperatingSystem.IsWindows()?"NUL":"/dev/null";
         var info=StartInfo("-c","credential.interactive=false","-c","core.askPass=","-c","core.hooksPath="+hooks,
             "-c","fetch.writeCommitGraph=false","fetch","--quiet","--atomic","--no-tags","--no-prune","--no-prune-tags",
-            "--no-recurse-submodules","--no-write-fetch-head","--no-auto-maintenance","--refmap=","--",remote,
-            "+"+source+":"+tracking);
-        await RunFetch(info,token);
-    }
-
-    private async Task RunFetch(ProcessStartInfo info,CancellationToken token)
-    {
+            "--no-recurse-submodules","--no-write-fetch-head","--no-auto-maintenance","--refmap=","--",remote);
+        foreach (var refspec in refspecs) info.ArgumentList.Add(refspec);
         info.Environment.Remove("GIT_ASKPASS");
         info.Environment["SSH_ASKPASS_REQUIRE"]="never";
         info.Environment["GCM_INTERACTIVE"]="never";
@@ -140,6 +133,14 @@ sealed class GitSource
         lock(documentFiles) if(documentFiles.TryGetValue(sha,out var known))return known;
         Blobs(sha,static _=>false,out var paths);
         return paths;
+    }
+    private void RememberDocuments(string sha,string[] paths)
+    {
+        lock(documentFiles)
+        {
+            if(documentFiles.Count>=8 && !documentFiles.ContainsKey(sha)) documentFiles.Remove(documentFiles.Keys.First());
+            documentFiles[sha]=paths;
+        }
     }
     public static bool IsMarkdown(string path) => path.EndsWith(".md",StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(".markdown",StringComparison.OrdinalIgnoreCase);
@@ -174,11 +175,7 @@ sealed class GitSource
             if (select(path)) entries.Add(path,row[(row.LastIndexOf(' ',tab)+1)..tab]);
         }
         paths=docs.ToArray();
-        lock(documentFiles)
-        {
-            if(documentFiles.Count>=8 && !documentFiles.ContainsKey(sha)) documentFiles.Remove(documentFiles.Keys.First());
-            documentFiles[sha]=paths;
-        }
+        RememberDocuments(sha,paths);
         return entries;
     }
 
@@ -242,11 +239,8 @@ sealed class GitSource
     public IEnumerable<(string Path,byte[]? Bytes)> ReadBlobBytes(Dictionary<string,string> entries, int maxKiB, long budget=long.MaxValue)
     {
         if(entries.Count==0)yield break;
-        var info = StartInfo();
+        var info = StartInfo("cat-file","--batch","--buffer");
         info.StandardInputEncoding = new UTF8Encoding(false);
-        info.ArgumentList.Add("cat-file");
-        info.ArgumentList.Add("--batch");
-        info.ArgumentList.Add("--buffer");
         using var proc = Process.Start(info)!;
         using var closing = StopWithDesktop(proc);
         var errors = proc.StandardError.ReadToEndAsync();
@@ -261,52 +255,22 @@ sealed class GitSource
                 if(Worktree?.Contains(oid)!=true)await stream.WriteLineAsync(oid.AsMemory());
         });
         using var input = new BufferedStream(proc.StandardOutput.BaseStream,65536);
-        byte[] header = new byte[128], discard = new byte[32768];
+        var batch = new GitBlobBatch(input,maxKiB,budget);
         try
         {
             foreach (var (path,oid) in entries)
             {
                 if(Worktree?.Contains(oid)==true){
-                    var local=Worktree.Read(oid);
-                    bool fits=local.Length<=maxKiB*1024L&&local.Length<=budget;
-                    if(fits)budget-=local.Length;
-                    yield return (path,fits?local:null);
+                    yield return (path,batch.Local(Worktree.Read(oid)));
                     continue;
                 }
-                int n = 0;
-                while (true)
-                {
-                    int b = input.ReadByte();
-                    if (b == '\n') break;
-                    if (b < 0 || n == header.Length) throw new IOException("Invalid git cat-file header");
-                    header[n++] = (byte)b;
-                }
-                string[] fields = Encoding.ASCII.GetString(header,0,n).Split(' ');
-                if (fields.Length != 3 || fields[1] != "blob" || !long.TryParse(fields[2], out long size))
-                    throw new IOException($"Missing Git object for {path}. Check that the clone contains its blobs.");
+                var bytes=batch.Read(path,out long size);
                 if(reading.Value is {} counts)
                 {
                     if(path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase))counts.SourceFiles++;
                     else counts.OtherObjects++;
                     counts.Bytes+=size;
                 }
-                byte[]? bytes = null;
-                if (size <= maxKiB * 1024L && size<=budget)
-                {
-                    bytes = new byte[(int)size];
-                    input.ReadExactly(bytes);
-                    budget-=size;
-                }
-                else
-                {
-                    while (size > 0)
-                    {
-                        int take = (int)Math.Min(size,discard.Length);
-                        input.ReadExactly(discard,0,take);
-                        size -= take;
-                    }
-                }
-                if (input.ReadByte() != '\n') throw new IOException("Invalid Git blob delimiter");
                 yield return (path,bytes);
             }
             writer.GetAwaiter().GetResult();
@@ -360,12 +324,7 @@ sealed class GitSource
         }
         var result=updated??blobs;
         if(basis.DocumentsOnly || result==null || result.Count==0) return IndexBlobs(sha,options);
-        var catalog=docs?.Order(StringComparer.Ordinal).ToArray() ?? DocumentFiles(basis.Sha);
-        lock(documentFiles)
-        {
-            if(documentFiles.Count>=8 && !documentFiles.ContainsKey(sha)) documentFiles.Remove(documentFiles.Keys.First());
-            documentFiles[sha]=catalog;
-        }
+        RememberDocuments(sha,docs?.Order(StringComparer.Ordinal).ToArray() ?? DocumentFiles(basis.Sha));
         return reorder ? result.OrderBy(p=>p.Key,StringComparer.Ordinal).ToDictionary() : result;
     }
 

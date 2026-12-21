@@ -15,6 +15,7 @@ sealed class WorktreeSnapshot(string head)
 
     public static async Task<WorktreeSnapshot> Capture(GitSource git,Options options,string head,CancellationToken token,bool staged=false)
     {
+        using var metric=AgentMetrics.Measure(AgentMetrics.Stage.Discovery);
         var checkout=new LocalCheckout(git);
         var tree=new WorktreeSnapshot(head);
         if(staged){

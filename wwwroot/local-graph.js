@@ -77,7 +77,7 @@ export function localGraph({root,post,esc,icon,jump}){
     const signal=abort.signal
     const panel=modal('Review impact')
     const host=panel.querySelector('.lc-results')
-    const labels={symbols:'Changed symbols',tests:'Affected tests',callers:'Callers',assemblies:'Assemblies',files:'Files',warnings:'Warnings'}
+    const labels={symbols:'Changed symbols',tests:'Affected tests',callers:'Callers',possibleConsumers:'Possible via interface',assemblies:'Assemblies',files:'Files',warnings:'Warnings'}
     try{
       const {snapshot}=await prepare()
       if(signal.aborted||!panel.open)return
@@ -107,8 +107,8 @@ export function localGraph({root,post,esc,icon,jump}){
             if(location){
               const previous=item.revision==='base'
               row.innerHTML='<span class="clip">'+esc(item.signature)+'</span><small class="clip">'+
-                esc(item.file+':'+item.line)+'</small><b>'+esc((previous?'Base · ':'')+(item.change||(!item.depth?'changed':item.depth===1?'direct':item.depth+' hops')))+'</b>'
-              row.title=item.file+':'+item.line
+                esc(item.file+':'+item.line+(item.contract?' · possibly via '+item.contract:''))+'</small><b>'+esc((previous?'Base · ':'')+(item.contract?'possible':item.change||(!item.depth?'changed':item.depth===1?'direct':item.depth+' hops')))+'</b>'
+              row.title=item.file+':'+item.line+(item.contract?' · possibly via '+item.contract:'')
               row.onclick=()=>{
                 panel.close()
                 void follow(item,snapshot,signal)
@@ -135,7 +135,7 @@ export function localGraph({root,post,esc,icon,jump}){
         append(first)
       }
       for(const [key,label] of Object.entries(labels)){
-        if(key==='warnings'&&!s.warnings)continue
+        if((key==='warnings'||key==='possibleConsumers')&&!s[key])continue
         const tab=document.createElement('button')
         tab.textContent=label+' · '+s[key]
         tab.dataset.group=key

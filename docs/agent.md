@@ -78,7 +78,32 @@ atlas agent changed-symbols --base origin/develop --ref HEAD
 
 Batch results include totals in `result.summary`. Follow `nextOffset` independently for `symbols`, `tests`, `callers`, `files`, `assemblies` and `warnings`. Removed declarations and old signatures are checked against the base. Locations marked `revision: base` belong to that revision. The walk defaults to depth 3 (1–4) and limits caller discovery to 5,000 symbols per revision. Review compiler errors, skipped files and truncation before relying on results. Common NUnit, Unity Test Framework, xUnit and MSTest method attributes identify possible tests. No test runner is invoked.
 
-Use `Type.Member` when a simple name is ambiguous. `--compact` reduces repeated symbol details on graph edges. Each query stays on a single snapshot. Check `sha` (the HEAD commit) and `snapshot` (local content identity) across commands. A changed snapshot means that earlier locations may have moved.
+Both impact commands follow interface implementations in reverse. `contracts` lists the matching interface members. `possibleConsumers` and `possibleFiles` are separate from direct callers and tests. For example, a change to `Flag.Enabled` can reach `Consumer.Read(IFlag)` through `IFlag.Enabled`. Check the actual binding at runtime. Use `usages IFlag.Enabled` to inspect references without an identifiable enclosing member.
+
+`summary.hasMore` indicates at least one remaining page. `summary.truncated` means the traversal reached a safety limit. Ambiguous symbols still exit with code 2 and support `--limit` and `--offset`. Use `Type.Member` to narrow a search. `impact --changed --normalized` combines callers and tests into `members` with result-local IDs and role flags.
+
+### Reuse one local snapshot
+
+Run the first command on a live backend. Substitute its returned `snapshot` for `ID`.
+
+```sh
+atlas agent changed-symbols
+atlas agent impact --changed --compact --snapshot ID
+atlas agent diagnostics --snapshot ID --file Assets/Game.cs
+atlas agent index --local
+```
+
+A pin reads the last retained worktree graph without looking for new edits. It returns `freshnessChecked: false`. The final unpinned command checks the working tree again. Compare both `sha` and `snapshot` to the first result. If either changed or the pin expired, repeat the affected checks. Each backend retains one local revision per indexed HEAD. Pins cannot start standalone builds.
+
+`snapshotInputs` (also `changedFiles` for compatibility) counts changed C# and relevant configuration inputs. `changedSources` counts C# only. The impact summary applies the optional starting file filter. Use `diff` for the full Git change count.
+
+### Diagnose incomplete results
+
+`diagnostics [ASSEMBLY] [--file PATH] [--local]` returns paged error groups, locations and skipped inputs. Both impact commands include `coverage`. Compare current and baseline errors by assembly, diagnostic code, file, position and message fingerprint. Moving a diagnostic can count as a removal and an addition. Older caches and groups beyond 2,048 sites per assembly and code can lack identities. In that case `comparable` is false. A ready index can have gaps. Only a real build can establish whether the project compiles.
+
+`assemblies NAME` distinguishes indexed dependencies, unindexed targets, external declarations and unresolved external references. An unknown assembly returns exit code 2.
+
+Successful CLI calls include `timings`. Live queries report backend durations there and client totals under `cliTimings`. Durations overlap. Git work can be inside discovery, cache reads inside indexing. Serialization measures JSON preparation before transport.
 
 Local indexing runs on demand. It reads tracked edits, including staged changes as they appear on disk, deletions and non-ignored untracked inputs. Git's staging area, refs and working files are left untouched. The limit for captured changes is 256 MiB. Linked input files are rejected. Local code can be stored in the existing private review delta cache. Keep it out of shared folders. A running backend reuses its last local index for the same HEAD. Supplying `--port` requires a matching HEAD on that server. Otherwise a standalone build can use the disk cache.
 
@@ -88,6 +113,7 @@ Unity projects reuse unaffected assemblies where possible. A single-assembly C# 
 
 ```sh
 atlas agent status
+atlas agent wait-ready --timeout 300
 atlas agent index --ref HEAD
 atlas agent search SaveGame --limit 10
 atlas agent outline Assets/SaveGame.cs
@@ -101,6 +127,8 @@ atlas agent assemblies Game.Core
 ```
 
 A query first looks for the same worktree and commit on the standard desktop or web port. Use `--port N` to require a specific server. If it is still indexing that revision, check `status` and retry. Otherwise a query without a matching server may build or load the disk cache. `--standalone` skips server discovery. Standalone mode detects Unity projects, uses default settings and accepts `--unity`, `--unity-refs DIR`, `--plain` and `--cache-dir DIR`. Use the live index for project-specific filters and compiler settings.
+
+`open` returns immediately. `status` distinguishes the checkout (`checkoutBranch`, `detached`), the request (`requestedRef`, `requested`) and the server (`indexedRef`, `indexedSha`). `wait-ready` waits up to 300 seconds by default for the same worktree and revision. Handle `starting`, `indexing`, `wrong_project`, `wrong_revision`, `failed` and `timeout` using `code`, `lastState` and `retryAfterMs`. A file link's `verified` flag checks for a regular file at the indexed commit. It is null when unchecked and says nothing about a particular line or the visible tab.
 
 Except for help, stdout contains one JSON object. Check `ok`, the returned SHA and `source` when present. Diagnostics go to stderr. Exit code 2 indicates invalid or ambiguous input, 1 indicates a runtime failure. Choose an overload from `candidates` by file and position. Use `--offset` with `nextOffset`, or check `total` for local results. Limits are 1–100 entries per page. Snippets truncate long lines.
 

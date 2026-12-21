@@ -2,6 +2,12 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
+## Agent field feedback · unreleased
+
+- [x] Separate possible interface consumers from exact impact, page ambiguous candidates and support normalized caller and test results.
+- [x] Reuse explicit local snapshots, verify checkout identity and expose per-stage timings, coverage and anonymous desktop diagnostics.
+- [ ] Repeat the warm and cold measurements on a production-sized Unity checkout on Apple Silicon. Compare live and pinned calls and verify the final unpinned snapshot after an edit.
+
 ## Local review with an agent · 0.9.0
 
 An agent starts a branch in a worktree. Open that checkout from **Projects**, review its edits before a push, leave line comments and hand the agent one path to read. The entire flow should work offline.

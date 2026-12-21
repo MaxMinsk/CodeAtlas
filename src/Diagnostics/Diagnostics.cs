@@ -3,9 +3,12 @@ using System.Globalization;
 
 record ErrorExample(string File, int Line, int Column, string Message);
 enum MissingKind { Unknown, Source, Package, Engine, Framework, Other }
-record ErrorGroup(string Code, int Count, ErrorExample[] Examples, Dictionary<MissingKind,int>? Missing=null);
+record ErrorSite(string File,int Line,int Column,string MessageId);
+record ErrorGroup(string Code, int Count, ErrorExample[] Examples, Dictionary<MissingKind,int>? Missing=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    ErrorSite[]? Sites=null);
 
-sealed class ErrorSummary
+sealed class ErrorSummary(bool captureSites=false)
 {
     private sealed class Bucket
     {
@@ -17,6 +20,7 @@ sealed class ErrorSummary
             Missing[kind]=Missing.GetValueOrDefault(kind)+count;
         }
         public readonly List<ErrorExample> Examples = [];
+        public List<ErrorSite>? Sites;
     }
     private readonly Dictionary<string,Bucket> groups = [];
 
@@ -28,11 +32,17 @@ sealed class ErrorSummary
             if (!groups.TryGetValue(error.Id,out var group)) groups[error.Id]=group=new();
             group.Count++;
             if (missing.HasValue) group.Track(missing.Value,1);
-            if (group.Examples.Count>=3) return;
+            bool capture=captureSites&&group.Count<=2048;
+            if (!capture&&group.Examples.Count>=3) return;
             var message=error.GetMessage(CultureInfo.InvariantCulture);
+            var pos=error.Location.GetLineSpan().StartLinePosition;
+            if(capture){
+                var digest=System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(message));
+                (group.Sites??=[]).Add(new(file,pos.Line+1,pos.Character+1,Convert.ToHexString(digest,0,12)));
+            }
+            if(group.Examples.Count>=3)return;
             if (message.Length>320) message=message[..320]+"…";
             if (group.Examples.Any(e=>e.Message==message)) return;
-            var pos=error.Location.GetLineSpan().StartLinePosition;
             group.Examples.Add(new(file,pos.Line+1,pos.Character+1,message));
         }
     }
@@ -59,6 +69,6 @@ sealed class ErrorSummary
         lock(groups)
             return groups.OrderByDescending(pair=>pair.Value.Count).ThenBy(pair=>pair.Key)
                 .Select(pair=>new ErrorGroup(pair.Key,pair.Value.Count,pair.Value.Examples.ToArray(),
-                    pair.Value.Missing==null?null:new(pair.Value.Missing))).ToArray();
+                    pair.Value.Missing==null?null:new(pair.Value.Missing),pair.Value.Sites?.ToArray())).ToArray();
     }
 }

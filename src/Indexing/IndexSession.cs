@@ -163,6 +163,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
 
     public void Publish(string sha, CodeIndex? baseline = null, CancellationToken token=default,string? branchName=null)
     {
+        using var measurement=AgentMetrics.Measure(AgentMetrics.Stage.Index);
         token.ThrowIfCancellationRequested();
         using var reads=new GitSource.BlobReads();
         clock=null;
@@ -217,6 +218,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         {
             try
             {
+                using var metric=AgentMetrics.Measure(AgentMetrics.Stage.Cache);
                 store = new SnapshotStore(git,options,sha,unity,parent);
                 next = store.Load(out long bytes);
                 Volatile.Write(ref disk,next == null ? new CacheStatus("miss") : new CacheStatus("hit",bytes,BaseSha:parent?.Sha));
@@ -301,6 +303,8 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         }
         token.ThrowIfCancellationRequested();
         next.Tree=preview?.Blobs ?? next.Tree;
+        next.TextOnlyIndex=options.TextOnly;
+        next.DescribeSkips(git,options,baseline);
         next.Preview = null;
         next.Profile = store?.Profile;
         next.Unity = unity;

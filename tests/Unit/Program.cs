@@ -312,6 +312,18 @@ CheckComparison();
 SemanticTests.Run();
 if (args is ["semantic"]) return;
 CheckHints();
+var journal=new AgentJournal();
+using(var metrics=new AgentMetrics(journal)){
+    metrics.Command("sensitive-input");
+    using var stage=AgentMetrics.Measure(AgentMetrics.Stage.Discovery);
+    using var nested=AgentMetrics.Measure(AgentMetrics.Stage.Git);
+    var active=System.Text.Json.JsonSerializer.Serialize(journal.Snapshot().Running);
+    Check(active.Contains("Discovery")&&active.Contains("Git")&&!active.Contains("sensitive-input"),"Unexpected active diagnostic stages");
+    metrics.Failure(new IOException("sensitive-text"));
+}
+var completed=journal.Snapshot();
+Check(completed.Active==0&&completed.Failed==1&&completed.Total==1&&
+    !System.Text.Json.JsonSerializer.Serialize(completed.Recent).Contains("sensitive"),"Unexpected diagnostic outcome");
 CheckHintCodec();
 Console.WriteLine("PASS TypeHints and snapshot hint encoding");
 CheckSnapshots();

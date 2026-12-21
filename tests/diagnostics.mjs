@@ -91,6 +91,12 @@ async function start(desktop,caching=false){
       assert.equal(response.status,200)
       assert.equal((await response.json()).sha,id)
     },
+    async queryGraph(command,expected){
+      const headers={Origin:address,'Content-Type':'application/json','X-CodeAtlas-Session':(await session.stats()).serverId}
+      const response=await fetch(address+'/api/agent/query?sha='+sha,{method:'POST',headers,body:JSON.stringify({command,value:file})})
+      assert.equal(response.status,expected)
+      await response.arrayBuffer()
+    },
     async readHistory(){
       const data=await fetch(address+'/api/file-history?'+new URLSearchParams({sha,path:'Assets/'+file,stream:true}))
       assert.equal(data.status,200)
@@ -208,8 +214,15 @@ try{
   const initial=sidecar.reports()
   assert(initial.some(report=>report.events.some(event=>event.kind==='started')))
   assert.equal((await sidecar.report()).settings.desktop,true)
+  await sidecar.queryGraph('search',200)
+  await sidecar.queryGraph(file,400)
   const count=sidecar.reports().length
-  await wait(()=>sidecar.reports().length>count,'No periodic structured report from desktop')
+  await wait(()=>sidecar.reports().length>count&&sidecar.reports().at(-1).agent.total===2,'No periodic structured agent report from desktop')
+  const journal=sidecar.reports().at(-1).agent
+  assert.equal(journal.failed,1)
+  assert.deepEqual(journal.recent.map(r=>r.operation),['search','unknown'])
+  assert.equal(journal.recent[1].outcome,'invalid')
+  assert.match((await sidecar.report()).summary,/Agent search \| ok/)
   git('update-ref','-d','refs/heads/'+branch)
   const failure=await wait(()=>sidecar.reports().at(-1)?.events.find(event=>event.kind==='indexFailed'),'Structured indexing failure missing')
   assert.equal(failure.failure,'invalidOperation')

@@ -488,6 +488,9 @@ sealed partial class UnityGraph
             if(name==null)yield return new {unit.Name,unit.Path,unit.Files,unit.Lines};
             else yield return new {unit.Name,unit.Path,unit.Files,unit.Lines,
                 dependencies=unit.Dependencies.Where(n=>units[n].Files>0).Order(StringComparer.Ordinal),
+                external=unit.External.Order(StringComparer.Ordinal),
+                unresolvedExternal=unit.External.Where(MissingExternal).Order(StringComparer.Ordinal),
+                unindexed=unit.Dependencies.Where(n=>units[n].Files==0).Order(StringComparer.Ordinal),
                 dependents=Active.Where(u=>u.Dependencies.Contains(unit.Name)).Select(u=>u.Name).Order(StringComparer.Ordinal)};
         }
     }

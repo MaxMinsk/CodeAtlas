@@ -97,7 +97,7 @@ sealed partial class CodeIndex(string sha)
             }
         }
         else staged=null;
-        using var reader=git.ReadBlobs(pending,options.MaxKiB,strictText:documentsOnly).GetEnumerator();
+        using var reader=git.ReadBlobs(pending,options.MaxKiB,strictText:documentsOnly,skips:index.SkipReasons).GetEnumerator();
         foreach (var file in blobs.Keys)
         {
             if (read % 25 == 0) progress(new(0,read,total,index.LineCount,0,0,index.Skipped));
@@ -283,7 +283,7 @@ sealed partial class CodeIndex(string sha)
 
         void RecordReferences(CSharpCompilation compilation,AssemblyLane? lane)
         {
-            var local = new ErrorSummary();
+            var local = new ErrorSummary(captureSites:true);
             bool shared = reuse?.Edit==null && compilation.SyntaxTrees.Length >= FileDiagnostics.SharedThreshold;
             OrderedTrees(compilation, workers, lane, reuse?.Edit, (tree, worker) =>
             {

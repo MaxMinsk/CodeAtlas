@@ -217,7 +217,8 @@ sealed class GitSource
     }
 
     // Read immutable objects through a single process, independent of the checkout.
-    public IEnumerable<(string Path,string? Code)> ReadBlobs(Dictionary<string,string> entries, int maxKiB, bool strictText=false)
+    public IEnumerable<(string Path,string? Code)> ReadBlobs(Dictionary<string,string> entries, int maxKiB, bool strictText=false,
+        Dictionary<string,string>? skips=null)
     {
         foreach (var (path,bytes) in ReadBlobBytes(entries,maxKiB))
         {
@@ -227,8 +228,13 @@ sealed class GitSource
                 using var reader = new StreamReader(new MemoryStream(bytes), strictText ? new UTF8Encoding(false,true) : Encoding.UTF8, true);
                 try { code = reader.ReadToEnd().ReplaceLineEndings("\n"); }
                 catch (DecoderFallbackException) when (strictText) { code=null; }
-                if (code!=null && (code.Contains('\0') || code.StartsWith("version https://git-lfs.github.com/spec/"))) code = null;
+                if(code!=null&&code.StartsWith("version https://git-lfs.github.com/spec/",StringComparison.Ordinal)){
+                    skips?.TryAdd(path,"gitLfsPointer");
+                    code=null;
+                }
+                if(code?.Contains('\0')==true)code=null;
             }
+            if(code==null)skips?.TryAdd(path,bytes==null?"sizeLimit":"binaryOrInvalidText");
             yield return (path,code);
         }
     }
@@ -420,6 +426,7 @@ sealed class GitSource
 
     public (string Output, bool Truncated) RunLimited(int limit, params string[] args)
     {
+        using var metric=AgentMetrics.Measure(AgentMetrics.Stage.Git);
         using var process = Process.Start(StartInfo(args))!;
         using var closing = StopWithDesktop(process);
         process.StandardInput.Close();
@@ -481,6 +488,7 @@ sealed class GitSource
 
     private (string Output, int ExitCode) Execute(CancellationToken token, string? author, string? date, bool allowFalse, params string[] args)
     {
+        using var metric=AgentMetrics.Measure(AgentMetrics.Stage.Git);
         token.ThrowIfCancellationRequested();
         var info = StartInfo(args);
         if (author != null)

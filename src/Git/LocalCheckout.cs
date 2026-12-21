@@ -10,6 +10,7 @@ sealed class LocalCheckout(GitSource git)
     // Bound worktree reads separately from indexing and never refresh remote refs.
     public async Task<string> Read(CancellationToken token, string[] args,int limit=8*1024*1024,bool difference=false)
     {
+        using var metric=AgentMetrics.Measure(AgentMetrics.Stage.Git);
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(25));
         var start=git.LocalReadInfo(["--literal-pathspecs","-c","core.fsmonitor=false",..args]);

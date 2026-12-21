@@ -43,6 +43,8 @@ If a previously selected account is unavailable, switch to **Automatic**. For th
 
 Before quitting, choose **Save diagnostics ZIP…** in **Project settings**, **Backend statistics** or **Desktop settings**. The launcher prioritizes the last startup failure or backend exit in the current session. The project window reports that project. Nothing is sent automatically.
 
+For a slow graph request, save once while it runs and again a few seconds after it finishes. Desktop samples the backend every four seconds. In `diagnostics.json`, `agent.running` shows active stages and `agent.recent` holds the last 16 live graph requests and local review preparations or impact checks. Inspect Git calls, discovery, cache reads, indexing, graph time and coverage. Stage durations can overlap. Separate CLI processes using standalone mode return their own timings and have no desktop journal. `index.skipReasons` groups excluded inputs and `roslyn.topAffectedAssemblies` shows anonymous error counts. The journal omits source, paths, branch names, query arguments and exception text.
+
 | Symptom | First check |
 | --- | --- |
 | Missing methods or Unity types | Read `summary.txt`. In `diagnostics.json` inspect `unity.health` for the editor version, Bee folders, matched profiles, defines and missing DLLs. |

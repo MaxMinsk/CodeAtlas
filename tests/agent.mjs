@@ -18,8 +18,8 @@ const git=(cwd,...args)=>execFileSync('git',args,{cwd,env,encoding:'utf8',stdio:
 const source='Save Game.cs'
 const change=(name,body)=>writeFileSync(join(client,name),body)
 let server,base,session
-async function launch(){
-  server=spawn('dotnet',[exe,'--desktop','--repo',client,'--no-cache','--ref','HEAD'],{env,windowsHide:true})
+async function launch(...options){
+  server=spawn('dotnet',[exe,'--desktop','--repo',client,'--no-cache','--ref','HEAD',...options],{env,windowsHide:true})
   server.stderr.pipe(process.stderr)
   let output=''
   server.stdout.on('data',s=>output+=s)
@@ -72,6 +72,13 @@ try{
   const live=(...args)=>cmd(...args,...port)
   const status=live('status')
   assert.equal(status.status.sha,sha)
+  assert.equal(status.requestedRef,'HEAD')
+  assert.equal(status.checkoutBranch,'develop')
+  assert.equal(status.status.branch,'develop')
+  assert.equal(status.detached,false)
+  assert.equal(live('wait-ready','--timeout','5').indexedSha,sha)
+  assert.equal(live('file',source,'--link').verified,true)
+  assert.equal(live('file','missing.cs','--link').verified,false)
   assert(!JSON.stringify(status).includes(session))
   assert.equal(live('index').source,'live')
   assert.equal(live('index','--local').cache,'clean')
@@ -224,6 +231,9 @@ try{
   git(client,'branch','--unset-upstream')
   await pull({...plan,sha:ahead},409)
   console.log('PASS agent CLI including local graph, trace, impact, context, changed symbols, desktop routes, local review and guarded pull')
+  await stop()
+  const {checkFieldCases}=await import('./agent-field.mjs')
+  await checkFieldCases({client,dir,git,save,change,launch:async()=>{await launch('--unity-auto');return base},cmd,run,env,exe})
 }finally{
   await stop()
   rmSync(dir,{recursive:true,force:true,maxRetries:3})

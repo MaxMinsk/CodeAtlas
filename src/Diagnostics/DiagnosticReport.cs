@@ -13,6 +13,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         ServerFailed, AccountsChecked, ReviewObjectsChecked, GitHubReviewFailed, GitReviewFailed }
 
     private const int EventLimit=32;
+    public readonly AgentJournal Agents=new();
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web) {
         Converters={new JsonStringEnumConverter<EventKind>(JsonNamingPolicy.CamelCase,allowIntegerValues:false)}
     };
@@ -100,8 +101,9 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         }
         var health=main.UnityStatus;
         bool documentsOnly=data?.DocumentsOnly??main.Preview?.DocumentsOnly??false;
-        var groups=main.ErrorGroups.Where(g=>g.Code.Length is >=4 and <=7 && g.Code.StartsWith("CS",StringComparison.Ordinal)
-            && g.Code.AsSpan(2).IndexOfAnyExceptInRange('0','9')<0).Take(100).ToArray();
+        static bool SafeCode(ErrorGroup g)=>g.Code.Length is >=4 and <=7 && g.Code.StartsWith("CS",StringComparison.Ordinal)
+            && g.Code.AsSpan(2).IndexOfAnyExceptInRange('0','9')<0;
+        var groups=main.ErrorGroups.Where(SafeCode).Take(100).ToArray();
         var byProfile=stage.Number==3 && data?.Unity!=null
             ? data.ErrorsByProfile().GroupBy(a=>a.Profile).Select(bucket=>new {
                 profile=bucket.Key, assembliesWithErrors=bucket.Count(),
@@ -150,11 +152,22 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         if (queue.CurrentBuild is {} active) ReviewSummary("Current review",active);
         if (queue.LastBuild is {} build) ReviewSummary("Last review",build);
         if (groups.Length>0) summary.AddRange(groups.Take(15).Select(g=>$"{g.Code} x {g.Count}  {Category(g.Code)} {string.Join(", ",KnownSymbols(g))}"));
+        var agent=Agents.Snapshot();
+        if(agent.Total+agent.Active>0)
+            summary.Add($"Agent queries {agent.Total} | failed {agent.Failed} | active {agent.Active} | recent {agent.Recent.Length}");
+        summary.AddRange(agent.Summary);
+        var skips=data?.SkipReasons.Values.GroupBy(reason=>reason).Select(g=>new {reason=g.Key,count=g.Count()}).ToArray();
+        if(skips is {Length:>0})summary.Add("Skipped inputs | "+string.Join(", ",skips.Select(s=>$"{s.reason} {s.count}")));
         summaryText=string.Join("\n",summary)+"\n";
         return new {
             summary=summaryText,
+            agent=new {agent.Active,agent.Total,agent.Failed,agent.Running,agent.Recent},
             accounts,
             roslyn=new {
+                diagnosticSitesComplete=data?.CompleteDiagnostics,
+                topAffectedAssemblies=data?.ErrorDetails.Where(x=>SafeCode(x.Error)).GroupBy(x=>x.Assembly)
+                    .OrderByDescending(g=>g.Sum(x=>x.Error.Count)).Take(10)
+                    .Select(g=>new {errors=g.Sum(x=>x.Error.Count),groups=g.Select(x=>new {x.Error.Code,x.Error.Count}).Take(10)}),
                 stage.Errors,groups=groups.Select(g=>new { g.Code,g.Count,category=Category(g.Code),knownSymbols=KnownSymbols(g) }),
                 assembliesWithErrors=stage.Number==3?data?.AssembliesWithErrors:null,
                 byProfile, missingAssemblyKinds=missing
@@ -172,6 +185,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
                 peakWorkingSetMiB=main.PeakMiB,uptimeSeconds=(long)uptime.Elapsed.TotalSeconds
             },
             index=new {
+                skipReasons=skips,skipDetailsComplete=data!=null&&data.SkipReasons.Count==data.Skipped,
                 state.Ready,state.Busy,state.Failed,documentsOnly,preview=main.Preview!=null,main.Timings,main.FullReason,main.Changes,
                 progress=new { stage.Number,stage.Done,stage.Total,stage.Lines,stage.Symbols,stage.Errors,stage.Skipped,stage.Links,
                     percent=stage.Overall(options.TextOnly||documentsOnly) },

@@ -20,8 +20,11 @@ sealed class AgentCli
 
         Read the C# graph without opening a window
           --local                           overlay current edits and new files on HEAD
+          --snapshot ID                     reuse a live local snapshot without checking edits
+          diagnostics [ASSEMBLY] [--file PATH]   coverage, diagnostic sites and skipped files
           impact NAME                       usages, implementations and upstream callers
           impact --changed                  deduplicated changes, callers and affected tests
+            [--normalized]                  one members page with caller and test roles
             [--file PATH] [--depth 1..4]    defaults to local edits and depth 3
             [--base REF --ref REF]          compare two commits instead
           trace FROM TO                     shortest static call path, --depth 1..12
@@ -32,6 +35,7 @@ sealed class AgentCli
           changed-symbols --base REF --ref REF   compare two committed snapshots
           index                             build or reuse the index
           status                            check for a running project, never start a build
+          wait-ready [--timeout SECONDS]    wait for a matching index (default 300 seconds)
           search QUERY [--scope symbols|files|text|all]
           outline PATH | snippet PATH [--line N]
           definition | usages | implementations | calls | callers
@@ -52,10 +56,10 @@ sealed class AgentCli
     GitSource git=null!;
     static readonly HttpClient Http=new(new HttpClientHandler {AllowAutoRedirect=false,UseProxy=false}){Timeout=TimeSpan.FromMinutes(30)};
     static readonly JsonSerializerOptions Json=JsonSerializerOptions.Web;
-    static readonly string[] Switches=["--link","--browser","--standalone","--unity","--plain","--local","--compact","--changed"];
+    static readonly string[] Switches=["--link","--browser","--standalone","--unity","--plain","--local","--compact","--changed","--normalized"];
     static readonly string[] Arguments=["--repo","--file","--line","--column","--end-line","--limit","--offset","--scope",
         "--depth","--ref","--cache-dir","--unity-refs","--view","--base","--port","--desktop-bin","--body",
-        "--budget","--to-file","--to-line","--to-column"];
+        "--budget","--to-file","--to-line","--to-column","--snapshot","--timeout"];
 
     public static async Task<int> Run(string[] args)
     {
@@ -64,11 +68,16 @@ sealed class AgentCli
         Console.SetOut(TextWriter.Null);
         try
         {
+            using var metrics=new AgentMetrics();
             var result=await new AgentCli().Execute(args);
-            output.WriteLine(JsonSerializer.Serialize(result,Json));
+            output.WriteLine(metrics.Result(result).ToJsonString(Json));
             return 0;
         }
         catch(ArgumentException ex){output.WriteLine(JsonSerializer.Serialize(AgentApi.Failure(ex),Json));return 2;}
+        catch(Unavailable ex){
+            output.WriteLine(JsonSerializer.Serialize(new {ok=false,error=ex.Message,ex.Code,ex.LastState,retryAfterMs=1000},Json));
+            return 1;
+        }
         catch(Exception ex) when(ex is not OutOfMemoryException)
         {
             output.WriteLine(JsonSerializer.Serialize(new {ok=false,error=ex.Message},Json));
@@ -109,7 +118,8 @@ sealed class AgentCli
         }
         root=Environment.GetEnvironmentVariable("ATLAS_START_DIR")??Environment.CurrentDirectory;
         if(command=="open"&&value!=null&&Has("--repo"))throw new ArgumentException("Choose one project path.");
-        if(command is "status" or "index"&&value!=null)throw new ArgumentException("Use --repo DIR for a project.");
+        if(command is "status" or "index" or "wait-ready"&&value!=null)throw new ArgumentException("Use --repo DIR for a project.");
+        if(Has("--timeout")&&command!="wait-ready")throw new ArgumentException("Use --timeout with wait-ready.");
         if(command is "comments" or "diff" or "changes"&&value!=null){
             if(Has("--file"))throw new ArgumentException("Choose one file.");
             flags["--file"]=value;
@@ -123,7 +133,8 @@ sealed class AgentCli
         }
         bool batch=command is "changed-symbols" or "impact-changes";
         bool compare=batch&&Has("--base");
-        bool local=Has("--local")||batch&&!compare;
+        bool local=Has("--local")||Has("--snapshot")||batch&&!compare;
+        if(Has("--normalized")&&command!="impact-changes")throw new ArgumentException("Use --normalized with impact --changed.");
         if(local&&(!AgentQuery.Names.Contains(command)||Has("--base")||Has("--ref")&&Arg("--ref")!="HEAD"))
             throw new ArgumentException("Use --local only with graph commands on HEAD. Omit --base and --ref.");
         if(command=="changed-symbols"&&value!=null)throw new ArgumentException("Use --file PATH to filter changed symbols.");
@@ -136,20 +147,20 @@ sealed class AgentCli
         if(Arg("--file") is {} file)flags["--file"]=Relative(file);
         if(command is "diff" or "comments" or "reply")return await Local();
         if(command is "open" or "file" or "assembly" or "changes" or "pr" or "commit")return await Show();
-        if(command!="status"&&!AgentQuery.Names.Contains(command))throw new ArgumentException("Unknown agent command. Run agent --help.");
+        bool probe=command is "status" or "wait-ready";
+        if(!probe&&!AgentQuery.Names.Contains(command))throw new ArgumentException("Unknown agent command. Run agent --help.");
         var query=new AgentQuery(command,value,command is "outline" or "snippet"?Relative(Required()):Arg("--file"),
             Number("--line"),Number("--column"),Number("--limit",1,100)??20,Number("--offset",0,1000000)??0,
             Arg("--scope")??"symbols",Number("--depth",1,command=="trace"?12:4)??(command=="trace"?6:command=="impact-changes"?3:1),
             local,destination,Arg("--to-file") is {} dest?Relative(dest):null,Number("--to-line"),Number("--to-column"),
-            Number("--budget",256,16000)??4000,Has("--compact"));
+            Number("--budget",256,16000)??4000,Has("--compact"),Arg("--snapshot"),Has("--normalized"));
         var reference=Arg("--ref")??"HEAD";
         string sha=git.Resolve(reference);
         bool standalone=compare||Has("--standalone")||Has("--unity")||Has("--plain")||Has("--unity-refs")||Has("--cache-dir");
-        if(standalone&&(Has("--port")||command=="status"))throw new ArgumentException("Choose a running port or a standalone index.");
+        if(standalone&&(Has("--port")||probe||Has("--snapshot")))throw new ArgumentException("Choose a running port or a standalone index.");
         if(Has("--plain")&&(Has("--unity")||Has("--unity-refs")))throw new ArgumentException("Choose either plain C# or Unity.");
+        if(probe)return await Status(reference,sha);
         var live=standalone?null:await Find();
-        if(command=="status")return new {ok=true,repository=git.Root,requested=sha,running=live!=null,server=live?.Url,
-            status=live==null?null:(object)live.Info.EnumerateObject().Where(p=>p.Name!="session").ToDictionary(p=>p.Name,p=>p.Value)};
         if(live!=null&&live.Info.GetProperty("sha").GetString()==sha)
         {
             using var message=new HttpRequestMessage(HttpMethod.Post,live.Url+"/api/agent/query?sha="+sha);
@@ -162,15 +173,16 @@ sealed class AgentCli
             if(response.IsSuccessStatusCode)return reply;
             if(reply.TryGetProperty("error",out var error)){
                 if(reply.TryGetProperty("candidates",out var matches)&&matches.ValueKind==JsonValueKind.Array)
-                    throw new AgentQuery.Ambiguous(matches.EnumerateArray().Cast<object>().ToArray());
+                    throw new AgentQuery.Ambiguous(matches.EnumerateArray().Cast<object>().ToArray(),
+                        reply.TryGetProperty("nextOffset",out var page)&&page.ValueKind==JsonValueKind.Number?page.GetInt32():null);
                 if((int)response.StatusCode==422)throw new IOException(error.GetString());
                 throw new ArgumentException(error.GetString());
             }
             throw new IOException("The running app could not answer this query.");
         }
         if(live!=null&&live.Info.GetProperty("target").GetString()==sha&&!live.Info.GetProperty("failed").GetBoolean())
-            throw new IOException("Indexing in progress. Check agent status and retry.");
-        if(Has("--port"))throw new IOException("No matching index on the specified port. Check agent status and --ref.");
+            throw new Unavailable("indexing","Indexing in progress. Check agent status and retry.");
+        if(Has("--port")||Has("--snapshot"))throw new Unavailable(State(live,sha),"No matching live index. Check agent status and --ref.");
         var options=new List<string>{"--repo",git.Root,"--ref",sha,"--offline"};
         if(Arg("--cache-dir") is {} cache)options.AddRange(["--cache-dir",cache]);
         if(Arg("--unity-refs") is {} refs)options.AddRange(["--unity-refs",refs]);
@@ -194,8 +206,52 @@ sealed class AgentCli
     }
 
     sealed record Server(string Url,JsonElement Info);
-    async Task<Server?> Find()
+    sealed class Unavailable(string code,string message,string? lastState=null):IOException(message)
     {
+        public string Code=>code;
+        public string? LastState=>lastState;
+    }
+    bool wrongProject;
+    string State(Server? server,string sha)
+    {
+        if(server==null)return wrongProject?"wrong_project":"starting";
+        var info=server.Info;
+        if(info.GetProperty("failed").GetBoolean())return "failed";
+        if(info.GetProperty("sha").GetString()==sha&&info.GetProperty("ready").GetBoolean())return "ready";
+        return info.GetProperty("target").GetString()==sha?"indexing":"wrong_revision";
+    }
+    async Task<object> Status(string reference,string sha)
+    {
+        bool wait=command=="wait-ready";
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(Number("--timeout",1,3600)??300));
+        string code="starting";
+        while(true){
+            var live=await Find(deadline.Token);
+            if(wait&&deadline.IsCancellationRequested)throw new Unavailable("timeout","Timed out waiting for the requested index.",code);
+            if(wait)sha=git.Resolve(reference);
+            code=State(live,sha);
+            if(!wait||code=="ready"){
+                var branch=git.Run("rev-parse","--symbolic-full-name","HEAD").Trim();
+                var checkoutBranch=branch.StartsWith("refs/heads/",StringComparison.Ordinal)?branch[11..]:null;
+                var status=live?.Info.EnumerateObject().Where(p=>p.Name!="session").ToDictionary(p=>p.Name,p=>p.Value);
+                string? indexedRef=live?.Info.GetProperty("branch").GetString();
+                string? indexedSha=live?.Info.GetProperty("sha").GetString();
+                if(status!=null){
+                    status["ready"]=JsonSerializer.SerializeToElement(code=="ready");
+                    if(indexedRef=="HEAD"&&checkoutBranch!=null&&git.Resolve("HEAD")==indexedSha)
+                        status["branch"]=JsonSerializer.SerializeToElement(checkoutBranch);
+                }
+                return new {ok=true,repository=git.Root,requested=sha,requestedRef=reference,checkoutBranch,detached=checkoutBranch==null,
+                    indexedRef,indexedSha,code,ready=code=="ready",retryAfterMs=code=="ready"?0:1000,running=live!=null,server=live?.Url,status};
+            }
+            if(code is "failed" or "wrong_project" or "wrong_revision")throw new Unavailable(code,"Check the running project, index and --ref.");
+            try{await Task.Delay(500,deadline.Token);}
+            catch(OperationCanceledException){throw new Unavailable("timeout","Timed out waiting for the requested index.",code);}
+        }
+    }
+    async Task<Server?> Find(CancellationToken token=default)
+    {
+        wrongProject=false;
         int[] ports=Number("--port",1,65535) is int p?[p]:[Desktop.PreferredPort(git),5187];
         var servers=await Task.WhenAll(ports.Distinct().Select(Probe));
         return servers.FirstOrDefault(server=>server!=null);
@@ -204,10 +260,14 @@ sealed class AgentCli
             var url="http://127.0.0.1:"+port;
             try
             {
-                using var timeout=new CancellationTokenSource(1250);
+                using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(1250);
                 var data=await Http.GetFromJsonAsync<JsonElement>(url+"/api/agent/status",timeout.Token);
-                if(data.ValueKind==JsonValueKind.Object&&data.TryGetProperty("project",out var id)&&id.GetString()==git.RepositoryKey&&
-                    data.TryGetProperty("protocol",out var version)&&version.GetInt32()==2)return new(url,data);
+                if(data.ValueKind==JsonValueKind.Object&&data.TryGetProperty("project",out var id)&&
+                    data.TryGetProperty("protocol",out var version)&&version.GetInt32()==3){
+                    if(id.GetString()==git.RepositoryKey)return new(url,data);
+                    if(Has("--port"))wrongProject=true;
+                }
             }
             catch(Exception e) when(e is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException or FormatException){}
             return null;
@@ -277,9 +337,16 @@ sealed class AgentCli
             else throw new ArgumentException("Specify a file to select a line.");
         }
         var route=string.Join("&",args.Select(pair=>pair.Key+"="+Uri.EscapeDataString(pair.Value)));
-        var url=Has("--link")||Has("--browser")?(await Find())?.Url:null;
+        var server=Has("--link")||Has("--browser")?await Find():null;
+        var url=server?.Url;
         var link=url==null?null:url+"/#"+route;
-        if(Has("--link"))return new {ok=true,project=git.Root,route="#"+route,url=link};
+        if(Has("--link")){
+            bool? verified=null;
+            var indexedSha=server?.Info.GetProperty("sha").GetString();
+            if(command=="file"&&indexedSha is {Length:40 or 64}&&indexedSha.All(char.IsAsciiHexDigit))
+                verified=git.Run("--literal-pathspecs","ls-tree","-z",indexedSha,"--",args["file"]).StartsWith("100",StringComparison.Ordinal);
+            return new {ok=true,project=git.Root,route="#"+route,url=link,verified,indexedSha};
+        }
         if(Has("--browser")){
             if(link==null)throw new IOException("Start CodeAtlas for this repository first or use --port.");
             Process.Start(new ProcessStartInfo(link){UseShellExecute=true});

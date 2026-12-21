@@ -13,7 +13,7 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
     CodeIndex? baseline;
     string[]? paths;
 
-    public void Map(WebApplication app,string session)
+    public void Map(WebApplication app,string session,AgentJournal journal)
     {
         app.MapPost("/api/local/graph",async Task<IResult>(HttpRequest request,CancellationToken token)=>{
             if(!LocalSession.Valid(request,session))return Results.StatusCode(403);
@@ -21,8 +21,15 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
             try{
                 var r=await request.ReadFromJsonAsync<Request>(token);
                 if(r==null||r.View is not ("all" or "branch" or "staged" or "unstaged"))return Results.BadRequest();
-                await gate.WaitAsync(token);
-                try{return await Handle(r,token);}
+                using var metrics=r.Action is "prepare" or "impact"?new AgentMetrics(journal):null;
+                metrics?.Review(r.Action=="prepare");
+                using(AgentMetrics.Measure(AgentMetrics.Stage.Wait))await gate.WaitAsync(token);
+                try{
+                    var response=await Handle(r,token);
+                    metrics?.Complete(response is not IStatusCodeHttpResult {StatusCode:>=400});
+                    return response;
+                }
+                catch(Exception e){metrics?.Failure(e);throw;}
                 finally{gate.Release();}
             }
             catch(JsonException){return Results.BadRequest();}
@@ -62,12 +69,12 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
         if(r.Action=="impact"){
             if(baseline==null){
                 if(git.Resolve("HEAD")!=r.Head)return Stale();
-                var changed=view.Revision.Tree.Paths;
+                IEnumerable<string> changed=view.Revision.Paths;
                 CodeIndex prior;
                 if(r.View=="unstaged"){
                     var staged=await new AgentWorktree(git,options).Prepare(view.Head,token,true);
                     prior=staged.Index;
-                    changed=changed.Union(staged.Tree.Paths);
+                    changed=changed.Union(staged.Paths);
                 }else{
                     prior=Load(view.Base,token);
                     if(view.Base!=r.Head)changed=changed.Union(git.ChangedPaths(view.Base,r.Head));

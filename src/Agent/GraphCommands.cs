@@ -24,12 +24,19 @@ sealed partial record AgentQuery
         return new {depth,from=Brief(from),to=Brief(to),site=Location(site)};
     }
 
-    object Impact(CodeIndex index,SymbolEntry symbol)
+    object Impact(CodeIndex index,SymbolEntry symbol,CodeIndex? basis)
     {
         var references=symbol.Usages.Concat(symbol.Implementations).ToArray();
         var files=references.Select(h=>h.File).Distinct().Order(StringComparer.Ordinal).ToList();
         var owners=files.Select(f=>index.Unity?.Owner(f)).OfType<string>().Distinct().Order(StringComparer.Ordinal).ToList();
+        var dispatch=new Dispatch();
+        var warnings=new HashSet<string>();
+        dispatch.Expand(index,[(symbol.Id,0)],"current",Depth,m=>warnings.Add(m));
+        var coverage=Coverage(index,basis,m=>warnings.Add(m));
+        AgentMetrics.Impact(dispatch.Contracts.Count,dispatch.Consumers.Count,warnings.Count,dispatch.Truncated);
         return new {symbol=Brief(symbol),assembly=index.Unity?.Owner(symbol.Declaration.File),
+            coverage,warnings=Page(warnings),contracts=Page(dispatch.Contracts),possibleConsumers=Page(dispatch.Consumers),
+            possibleFiles=Page(dispatch.Files),dispatch.Truncated,
             directFiles=files.Count,assemblies=Page(owners),files=Page(files),
             implementations=Page(symbol.Implementations.Select(Location)),
             usages=Page(symbol.Usages.Select(Location)),callers=Page(Trace(index,symbol)),depth=Depth};

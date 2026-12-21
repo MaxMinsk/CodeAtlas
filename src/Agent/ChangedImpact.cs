@@ -19,6 +19,7 @@ sealed partial record AgentQuery
         var assemblies=new SortedSet<string>(StringComparer.Ordinal);
         var callers=new List<Affected>();
         var tests=new List<Affected>();
+        var dispatch=new Dispatch();
         var targets=new List<(CodeIndex Index,int Id)>();
         var fallback=new CSharpParseOptions(preprocessorSymbols:options.Defines);
         var previous=new Dictionary<string,Dictionary<(int,int),int>>();
@@ -133,24 +134,11 @@ sealed partial record AgentQuery
                 }
                 return positions.GetValueOrDefault((h.Line,h.Column));
             }
-            // Method edges have exact IDs. For non-call references (fields,
-            // types, properties) use an unambiguous enclosing method signature.
-            IEnumerable<int> Parents(SymbolEntry s){
-                if(s.Kind is "Method" or "Constructor"){
-                    foreach(var (caller,_) in Neighbors(index,s,false))yield return caller.Id;
-                    yield break;
-                }
-                foreach(var refs in s.Usages.GroupBy(h=>h.File)){
-                    if(!index.Files.TryGetValue(refs.Key,out var source))continue;
-                    var owners=refs.Select(h=>h.Label).ToHashSet(StringComparer.Ordinal);
-                    foreach(var group in index.MemberIds(source).Where(id=>index.Symbols[id].Kind=="Method")
-                        .GroupBy(id=>index.Symbols[id].Signature))
-                        if(owners.Contains(group.Key)&&group.Count()==1)yield return group.First();
-                }
-            }
+            var direct=new List<(int,int)>();
             foreach(var target in group)
                 if(seen.Add(target.Id))queue.Enqueue((target.Id,0));
             while(queue.TryDequeue(out var step)){
+                direct.Add(step);
                 var s=index.Symbol(step.Id);
                 var file=s.Declaration.File;
                 Include(index,file);
@@ -162,19 +150,32 @@ sealed partial record AgentQuery
                 if(step.Distance==0)
                     foreach(var hit in s.Usages.Concat(s.Implementations))Include(index,hit.File);
                 if(step.Distance>=Depth)continue;
-                foreach(var id in Parents(s)){
+                foreach(var id in Parents(index,s,m=>warnings.Add(m))){
                     if(seen.Count>=5000){truncated=true;break;}
                     if(seen.Add(id))queue.Enqueue((id,step.Distance+1));
                 }
             }
+            dispatch.Expand(index,direct,index==after?"current":"base",Depth,m=>warnings.Add(m),s=>MethodInfo(s).Test);
         }
         if(truncated)warnings.Add("Caller traversal limited to 5,000 symbols per revision");
+        truncated|=dispatch.Truncated;
+        var coverage=Coverage(after,before,m=>warnings.Add(m));
+        AgentMetrics.Impact(dispatch.Contracts.Count,dispatch.Consumers.Count,warnings.Count,truncated);
+        var merged=Normalized?callers.Concat(tests).Distinct().ToList():[];
+        var callerSet=Normalized?callers.ToHashSet():[];
+        var testSet=Normalized?tests.ToHashSet():[];
+        bool hasMore=new[]{roots.Count,assemblies.Count,files.Count,warnings.Count,dispatch.Consumers.Count,
+            dispatch.Contracts.Count,dispatch.Files.Count,Normalized?merged.Count:Math.Max(callers.Count,tests.Count)}.Max()>Offset+Limit;
         var summary=new {changedFiles=paths.Length,symbols=roots.Count,methods=roots.Count(s=>s.Kind is "Method" or "Constructor"),
             files=files.Count,assemblies=assemblies.Count,callers=callers.Count,tests=tests.Count,warnings=warnings.Count,
+            hasMore,possibleConsumers=dispatch.Consumers.Count,contracts=dispatch.Contracts.Count,possibleFiles=dispatch.Files.Count,
             errors=after.Errors,baseErrors=before.Errors,skipped=after.Skipped,truncated};
         object Pack(Affected item)=>Compact?new {item.File,item.Line,item.Column,item.Name,item.Kind,item.Revision,item.Depth,item.Change}:item;
-        return new {baseSha=before.Sha,depth=Depth,summary,symbols=Page(roots.Select(Pack)),tests=Page(tests.Select(Pack)),
-            callers=Page(callers.Select(Pack)),files=Page(files),assemblies=Page(assemblies),warnings=Page(warnings)};
+        return new {baseSha=before.Sha,depth=Depth,summary,coverage,symbols=Page(roots.Select(Pack)),
+            tests=Normalized?null:Page(tests.Select(Pack)),callers=Normalized?null:Page(callers.Select(Pack)),
+            members=Normalized?Page(merged.Select((item,id)=>new {id,caller=callerSet.Contains(item),test=testSet.Contains(item),symbol=Pack(item)})):null,
+            possibleConsumers=Page(dispatch.Consumers),contracts=Page(dispatch.Contracts),possibleFiles=Page(dispatch.Files),
+            files=Page(files),assemblies=Page(assemblies),warnings=Page(warnings)};
     }
 
     static bool IsTestAttribute(AttributeSyntax attribute)

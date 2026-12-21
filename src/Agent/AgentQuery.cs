@@ -2,10 +2,11 @@
 // one index only. Prefer a file and source position when saving a location.
 sealed partial record AgentQuery(string Command,string? Value=null,string? File=null,int? Line=null,int? Column=null,
     int Limit=20,int Offset=0,string Scope="symbols",int Depth=1,bool Local=false,string? Destination=null,
-    string? ToFile=null,int? ToLine=null,int? ToColumn=null,int Budget=4000,bool Compact=false)
+    string? ToFile=null,int? ToLine=null,int? ToColumn=null,int Budget=4000,bool Compact=false,
+    string? Snapshot=null,bool Normalized=false)
 {
     public static readonly string[] Names=["index","search","outline","snippet","definition","usages","implementations","calls","callers","assemblies",
-        "impact","trace","context","changed-symbols","impact-changes"];
+        "impact","trace","context","changed-symbols","impact-changes","diagnostics"];
     public static object Summary(CodeIndex data)=>new {files=data.Files.Count,symbols=data.Symbols.Count,
         references=data.References,errors=data.Errors,skipped=data.Skipped,assemblies=data.Unity?.Summary.Assemblies,
         data.DocumentsOnly,data.Indexed};
@@ -21,6 +22,7 @@ sealed partial record AgentQuery(string Command,string? Value=null,string? File=
     }
     public object Run(CodeIndex data,CodeIndex? basis=null,IEnumerable<string>? changes=null,Options? options=null)
     {
+        using var measurement=AgentMetrics.Measure(AgentMetrics.Stage.Graph);
         if(Limit is <1 or >100 || Offset is <0 or >1000000 || Depth<1 || Depth>(Command=="trace"?12:4) ||
             Line is <=0 || Column is <=0 || ToLine is <=0 || ToColumn is <=0 || Budget is <256 or >16000)
             throw new ArgumentException("Invalid limit, offset, depth, position or budget.");
@@ -30,10 +32,13 @@ sealed partial record AgentQuery(string Command,string? Value=null,string? File=
             return ChangedSymbols(basis,data,changes,options);
         }
         if(Command=="index")return Summary(data);
+        if(Command=="diagnostics")return Diagnostics(data,basis);
         if(Command=="assemblies")
         {
             if(data.Unity==null)throw new ArgumentException("This index has no Unity assembly graph.");
-            return Page(data.Unity.AgentAssemblies(Value));
+            var results=data.Unity.AgentAssemblies(Value);
+            if(Value!=null&&!results.Any())throw new ArgumentException("Unknown indexed assembly.");
+            return Page(results);
         }
         if(Command=="search")
         {
@@ -59,7 +64,7 @@ sealed partial record AgentQuery(string Command,string? Value=null,string? File=
             "usages"=>Page(symbol.Usages.Select(Location),source),
             "implementations"=>Page(symbol.Implementations.Select(Location),source),
             "calls" or "callers"=>Page(Trace(data,symbol),source),
-            "impact"=>Impact(data,symbol),
+            "impact"=>Impact(data,symbol,basis),
             "trace"=>ShortestPath(data,symbol,(this with {File=ToFile,Line=ToLine,Column=ToColumn,Value=Destination}).Resolve(data)),
             "context"=>Context(data,symbol),
             _=>throw new ArgumentException("Unknown query.")
@@ -88,9 +93,10 @@ sealed partial record AgentQuery(string Command,string? Value=null,string? File=
                 if(File!=null&&s.Declaration.File!=File||Line!=null&&s.Declaration.Line!=Line)return false;
                 return Value==null||s.Name==Value||s.Signature==Value||
                     (member==s.Name&&Qualified(data,s).EndsWith("."+Value,StringComparison.Ordinal));
-            }).Take(21).ToArray();
+            }).Take(Offset+Limit+1).ToArray();
             if(candidates.Length==0)throw new ArgumentException("No matching symbol. Use search or specify a source position.");
-            if(candidates.Length>1)throw new Ambiguous(candidates.Take(20).Select(id=>Brief(data.Symbols[id])).ToArray());
+            if(candidates.Length>1)throw new Ambiguous(candidates.Skip(Offset).Take(Limit).Select(id=>Brief(data.Symbols[id])).ToArray(),
+                candidates.Length>Offset+Limit?Offset+Limit:null);
             return data.Symbol(candidates[0]);
         }
     }
@@ -135,8 +141,9 @@ sealed partial record AgentQuery(string Command,string? Value=null,string? File=
             }
         }
     }
-    public sealed class Ambiguous(object[] matches):ArgumentException("Ambiguous symbol. Specify --file, --line or --column.")
+    public sealed class Ambiguous(object[] matches,int? nextOffset=null):ArgumentException("Ambiguous symbol. Specify --file, --line or --column.")
     {
         public object[] Matches=>matches;
+        public int? NextOffset=>nextOffset;
     }
 }

@@ -34,6 +34,8 @@ For example, ask “Show my changes to SaveGame.cs in CodeAtlas. Read my open co
 
 When the skill is active for a C# edit, it requests a final `check`, including the previous revision for removed or changed APIs. Older builds use `changed-symbols` and `impact --changed`. It scopes the review to the agent's edits and reports any gaps in coverage. This runs through agent instructions. Installing the skill does not install Git hooks or a background service.
 
+For an isolated comparison without automatic final checks, use the [optional navigation trial](navigation-trial.md). Keep the two skills in separate profiles.
+
 ## Review workflow
 
 Run examples from the target worktree root, or append `--repo DIR`. Replace `atlas` with the absolute backend path or the shell launcher. Paths are relative to the supplied directory. All coordinates start at 1.

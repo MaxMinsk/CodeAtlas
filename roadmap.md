@@ -2,10 +2,15 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
+## Optional agent navigation · experiment on 0.11.0
+
+- [x] Isolate a [navigation skill](skills/codeatlas-navigation/SKILL.md) with no mandatory checks, local overlays or standalone builds. Verify live queries and unavailable servers against the released CLI.
+- [ ] Run the [paired navigation trial](docs/navigation-trial.md) on a large Unity checkout. Measure correctness, time and actual input tokens before changing the bundled skill or adding new commands.
+
 ## Incremental review and agent efficiency · 0.11.0
 
 - [x] Measure [contract changes](docs/performance.md#local-contract-changes), verify concurrent requests and cold-build parity, and reuse unchanged syntax trees while rebinding consumers.
-- [ ] Replay archived edits on the same fully loaded Unity project with separate caches. Compare reference profiles, edited and dependent assemblies, exact caller and test locations, and diagnostics. Measure first checks, repeats and concurrent checks over five rounds before another agent experiment.
+- [ ] Replay archived edits on the same fully loaded Unity project with separate caches. Compare reference profiles, edited and dependent assemblies, exact caller and test locations, and diagnostics. Measure first checks, repeats and concurrent checks over five rounds before another full impact experiment.
 - [ ] Profile semantic binding and Git discovery on large overlays. Trace the invalidation path per assembly before changing the dependency boundary.
 - [x] Combine changes, old and new signatures, callers and test candidates in one paged [agent check](docs/agent.md#one-final-check).
 - [x] Share [test profiles](CONTRIBUTING.md#local-checks) between local runs and CI. Run offline review UI checks on pull requests and verify toolbar alignment across workspace sizes.

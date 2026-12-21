@@ -16,6 +16,7 @@ npm run test:ui
 
 | Task | Command |
 | --- | --- |
+| Check the optional navigation skill with Python 3 and a Release build | `node tests/agent-navigation.mjs bin/Release/net10.0/CodeAtlas.dll` |
 | Run quick tests, including all `tests/*.test.mjs` files | `npm run test:quick` |
 | List suites | `npm run test:backend -- --list` or `npm run test:ui -- --list` |
 | Check CLI and review scheduling | `npm run test:backend -- agent revision-pool review-queue` |

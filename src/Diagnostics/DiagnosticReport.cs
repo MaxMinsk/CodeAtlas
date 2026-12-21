@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.CSharp;
 
 // Status responses are useful inputs, but are never serialized into a report.
 // Copy only typed counters and timestamps, and translate text to closed vocabularies.
-sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revisions,Stopwatch uptime,ReviewHub reviews)
+sealed class DiagnosticReport(GitSource git,Options options,IndexSession main,ReviewIndex revisions,Stopwatch uptime,ReviewHub reviews)
 {
     public enum EventKind { Started, StatusChanged, IndexStarted, IndexReady, IndexFailed, FetchReady, FetchFailed,
         ServerFailed, AccountsChecked, ReviewObjectsChecked, GitHubReviewFailed, GitReviewFailed }
@@ -20,6 +20,29 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
     private readonly object sync=new();
     private readonly Queue<Event> events=new(EventLimit);
     private State? last;
+    private sealed record RequestError(DateTimeOffset At,string Area,int Status,long ElapsedMs,string? Failure);
+    private readonly Queue<RequestError> requests=new(EventLimit);
+
+    public async Task ObserveRequest(HttpContext context,RequestDelegate next)
+    {
+        long start=Stopwatch.GetTimestamp();
+        Exception? error=null;
+        try{await next(context);}
+        catch(Exception ex){error=ex;throw;}
+        finally{
+            int status=context.RequestAborted.IsCancellationRequested?499:error!=null?500:context.Response.StatusCode;
+            if(status>=400){
+                var path=context.Request.Path;
+                string area=path.StartsWithSegments("/api/agent")?"agent":path.StartsWithSegments("/api/index")?"index":
+                    path.StartsWithSegments("/api/review")?"review":path.StartsWithSegments("/api/branches")?"branches":
+                    path.StartsWithSegments("/api/local")?"local":"api";
+                lock(sync){
+                    if(requests.Count==EventLimit)requests.Dequeue();
+                    requests.Enqueue(new(DateTimeOffset.UtcNow,area,status,(long)Stopwatch.GetElapsedTime(start).TotalMilliseconds,Failure(error)));
+                }
+            }
+        }
+    }
     private sealed record Event(DateTimeOffset At,EventKind Kind,int? Stage,string? Cache,string? Failure,string[] Components);
     private sealed record State(int? Stage,bool Ready,bool Busy,bool Failed,string Cache,bool FetchError,
         string? PrSource,bool PrBusy,bool PrFailed);
@@ -156,11 +179,18 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         if(agent.Total+agent.Active>0)
             summary.Add($"Agent queries {agent.Total} | failed {agent.Failed} | active {agent.Active} | recent {agent.Recent.Length}");
         summary.AddRange(agent.Summary);
+        var cli=CliErrors.Recent(git);
+        var navigation=CliErrors.Recent(git,navigation:true);
+        if(cli.Length+navigation.Length+requests.Count>0)
+            summary.Add($"Error log | CLI {cli.Length} | navigation {navigation.Length} | API {requests.Count} | see diagnostics.json errorLog");
+        foreach(var item in cli.TakeLast(3))
+            summary.Add($"{item.At:O} | CLI {item.Command} | {item.Stage} | {item.Failure} | {item.ElapsedMs} ms | exit {item.ExitCode}");
         var skips=data?.SkipReasons.Values.GroupBy(reason=>reason).Select(g=>new {reason=g.Key,count=g.Count()}).ToArray();
         if(skips is {Length:>0})summary.Add("Skipped inputs | "+string.Join(", ",skips.Select(s=>$"{s.reason} {s.count}")));
         summaryText=string.Join("\n",summary)+"\n";
         return new {
             summary=summaryText,
+            errorLog=new {cli,navigation,requests=requests.ToArray()},
             agent=new {agent.Active,agent.Total,agent.Failed,agent.Running,agent.Recent},
             accounts,
             roslyn=new {
@@ -252,7 +282,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
             (new StackTrace(error,false).GetFrames() ?? []).Take(24).Select(frame=>Component(frame.GetMethod()?.DeclaringType))
                 .OfType<string>().Distinct().Take(8).ToArray());
 
-    private static string? Failure(Exception? error) => error switch {
+    internal static string? Failure(Exception? error) => error switch {
         null=>null, OperationCanceledException=>"canceled", TimeoutException=>"timeout", UnauthorizedAccessException=>"accessDenied",
         InvalidDataException=>"invalidData", System.ComponentModel.Win32Exception=>"process", IOException=>"io",
         JsonException=>"json", ArgumentException=>"invalidArgument", InvalidOperationException=>"invalidOperation",

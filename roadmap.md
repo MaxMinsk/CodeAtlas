@@ -2,10 +2,13 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
-## Optional agent navigation · experiment on 0.11.0
+## Next release · optional navigation and diagnostics
 
-- [x] Isolate a [navigation skill](skills/codeatlas-navigation/SKILL.md) with no mandatory checks, local overlays or standalone builds. Verify live queries and unavailable servers against the released CLI.
-- [ ] Run the [paired navigation trial](docs/navigation-trial.md) on a large Unity checkout. Measure correctness, time and actual input tokens before changing the bundled skill or adding new commands.
+- [x] Simplify the [bundled skill](skills/codeatlas/SKILL.md). Make committed navigation optional and reserve local indexing, impact and review actions for explicit requests.
+- [x] Reuse the current file's syntax tree when resolving repeated method names. Cover escaped identifiers and overloads.
+- [x] Include bounded CLI, navigation and API failure records in the diagnostics ZIP.
+- [ ] Pass the [reliability gate](docs/navigation-trial.md) on the large macOS checkout before spending more agent sessions. The first optional trial returned graph answers in only three of twelve sessions.
+- [ ] Run one read-only architectural navigation trial. Keep agent features frozen unless elapsed time or actual input tokens improve by 20% or accuracy improves materially without other regressions.
 
 ## Incremental review and agent efficiency · 0.11.0
 

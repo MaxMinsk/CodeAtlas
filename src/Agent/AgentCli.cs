@@ -61,41 +61,66 @@ sealed class AgentCli(AgentOptions request,GitSource git)
         if(args.Length==0||args is ["help"] or ["--help"] or ["-h"]){Console.WriteLine(Help);return 0;}
         using var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)){AutoFlush=true};
         Console.SetOut(TextWriter.Null);
+        AgentCli? cli=null;
+        var start=Stopwatch.GetTimestamp();
         try
         {
             using var metrics=new AgentMetrics();
             var options=AgentOptions.Parse(args,Environment.GetEnvironmentVariable("ATLAS_START_DIR")??Environment.CurrentDirectory);
-            var cli=new AgentCli(options,GitSource.OpenDirectory(options.Folder));
+            cli=new AgentCli(options,GitSource.OpenDirectory(options.Folder));
             var result=metrics.Result(await cli.Execute());
+            cli.stage="output";
             if(options.Table)AgentTable.Format(result);
             output.WriteLine(result.ToJsonString(Json));
             return 0;
         }
-        catch(ArgumentException ex){output.WriteLine(JsonSerializer.Serialize(AgentApi.Failure(ex),Json));return 2;}
+        catch(ArgumentException ex){cli?.LogFailure(ex,start,2);output.WriteLine(JsonSerializer.Serialize(AgentApi.Failure(ex),Json));return 2;}
         catch(Unavailable ex){
+            cli?.LogFailure(ex,start,1);
             output.WriteLine(JsonSerializer.Serialize(new {ok=false,error=ex.Message,ex.Code,ex.LastState,retryAfterMs=1000},Json));
             return 1;
         }
         catch(Exception ex) when(ex is not OutOfMemoryException)
         {
+            cli?.LogFailure(ex,start,1);
             output.WriteLine(JsonSerializer.Serialize(new {ok=false,error=ex.Message},Json));
             return 1;
         }
     }
 
+    string stage="options";
+    string? probeFailure;
+    void LogFailure(Exception error,long start,int exitCode)
+    {
+        string failure=error switch {
+            Unavailable {Code:"starting"}=>probeFailure??"starting",
+            Unavailable ex=>ex.Code,
+            AgentQuery.Ambiguous=>"ambiguous",
+            _=>DiagnosticReport.Failure(error)??"other"
+        };
+        CliErrors.Append(git,new(DateTimeOffset.UtcNow,request.Command,stage,failure,
+            (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds,exitCode));
+    }
+
     async Task<object> Execute()
     {
-        if(request.IsCheckout)return await Local();
-        if(request.IsNavigation)return await Show();
+        if(request.IsCheckout){stage="checkout";return await Local();}
+        if(request.IsNavigation){stage="desktop";return await Show();}
         var query=request.CreateQuery(git.Root);
         var reference=request.Reference;
+        stage="revision";
         string sha=git.Resolve(reference);
+        stage="discovery";
         if(request.IsProbe)return await Status(reference,sha);
         var live=request.Standalone?null:await Find();
-        if(live!=null&&live.Info.GetProperty("sha").GetString()==sha)return await SendQuery(live,sha,query);
+        if(live!=null&&live.Info.GetProperty("sha").GetString()==sha){
+            stage="request";
+            return await SendQuery(live,sha,query);
+        }
         if(live!=null&&live.Info.GetProperty("target").GetString()==sha&&!live.Info.GetProperty("failed").GetBoolean())
             throw new Unavailable("indexing","Indexing in progress. Check agent status and retry.");
         if(request.Port!=null||query.Snapshot!=null)throw new Unavailable(State(live,sha),"No matching live index. Check agent status and --ref.");
+        stage="standalone";
         return await QueryStandalone(reference,sha,query);
     }
 
@@ -190,6 +215,7 @@ sealed class AgentCli(AgentOptions request,GitSource git)
     async Task<Server?> Find(CancellationToken token=default)
     {
         wrongProject=false;
+        probeFailure=null;
         int[] ports=request.Port is int p?[p]:[Desktop.PreferredPort(git),5187];
         var servers=await Task.WhenAll(ports.Distinct().Select(Probe));
         return servers.FirstOrDefault(server=>server!=null);
@@ -206,8 +232,11 @@ sealed class AgentCli(AgentOptions request,GitSource git)
                     if(id.GetString()==git.RepositoryKey)return new(url,data);
                     if(request.Port!=null)wrongProject=true;
                 }
+                else if(request.Port!=null)probeFailure="protocol";
             }
-            catch(Exception e) when(e is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException or FormatException){}
+            catch(Exception e) when(e is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException or FormatException){
+                if(request.Port!=null)probeFailure=e is OperationCanceledException?"timeout":DiagnosticReport.Failure(e);
+            }
             return null;
         }
     }

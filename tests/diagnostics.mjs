@@ -220,6 +220,11 @@ try{
   assert.deepEqual(browser.reports(),[])
   await browser.close()
 
+  // A pinned CLI failure never reaches the sidecar. Its sanitized record
+  // must still be in the next report for this checkout, even after restart.
+  const closedPort=String(await testPort())
+  assert.throws(()=>execFileSync(command,[...entry,'agent','definition',secret,'--repo',repo,'--port',closedPort],
+    {env,stdio:'pipe',timeout:10000}))
   const sidecar=await start(true)
   const initial=sidecar.reports()
   assert(initial.some(report=>report.events.some(event=>event.kind==='started')))
@@ -229,6 +234,10 @@ try{
   const count=sidecar.reports().length
   await wait(()=>sidecar.reports().length>count&&sidecar.reports().at(-1).agent.total===2,'No periodic structured agent report from desktop')
   const journal=sidecar.reports().at(-1).agent
+  const errors=sidecar.reports().at(-1).errorLog
+  assert(errors.requests.some(r=>r.area==='agent' && r.status===400 && r.elapsedMs>=0))
+  assert(errors.cli.some(r=>r.command==='definition' && r.stage==='discovery' &&
+    ['http','timeout'].includes(r.failure) && r.exitCode===1 && r.elapsedMs>=0))
   assert.equal(journal.failed,1)
   assert.deepEqual(journal.recent.map(r=>r.operation),['search','unknown'])
   assert.equal(journal.recent[1].outcome,'invalid')

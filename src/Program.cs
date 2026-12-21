@@ -129,7 +129,8 @@ if (options.WatchPrs>0 && reviews.Origin==null)
 var builds = new SemaphoreSlim(1);
 var retryIndex = new SemaphoreSlim(0,1);
 var revisions = new ReviewIndex(git,options,main,address,builds,reviews.Origin,app.Lifetime.ApplicationStopping);
-var diagnostics=new DiagnosticReport(options,main,revisions,uptime,reviews);
+var diagnostics=new DiagnosticReport(git,options,main,revisions,uptime,reviews);
+app.Use(diagnostics.ObserveRequest);
 revisions.ObjectsChecked+=()=>diagnostics.Record(DiagnosticReport.EventKind.ReviewObjectsChecked);
 app.MapGet("/api/diagnostics.zip",()=>Results.File(diagnostics.Zip(),"application/zip","codeatlas-diagnostics.zip"));
 void WakeWatcher()

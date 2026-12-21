@@ -8,7 +8,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-const FILES: [(&str, &[u8]); 2] = [
+const FILES: [(&str, &[u8]); 3] = [
     (
         "SKILL.md",
         include_bytes!("../../skills/codeatlas/SKILL.md"),
@@ -16,6 +16,10 @@ const FILES: [(&str, &[u8]); 2] = [
     (
         "scripts/atlas.py",
         include_bytes!("../../skills/codeatlas/scripts/atlas.py"),
+    ),
+    (
+        "scripts/navigate.py",
+        include_bytes!("../../skills/codeatlas/scripts/navigate.py"),
     ),
 ];
 static INSTALL: Mutex<()> = Mutex::new(());
@@ -45,12 +49,13 @@ fn state(root: &Path) -> Reply<&'static str> {
         root.join("scripts"),
         root.join("SKILL.md"),
         root.join("scripts/atlas.py"),
+        root.join("scripts/navigate.py"),
     ] {
         if target.is_symlink() {
             return Err("Linked skill files must be updated manually.".into());
         }
     }
-    if !root.join("SKILL.md").exists() && !root.join("scripts/atlas.py").exists() {
+    if FILES.iter().all(|(name, _)| !root.join(name).exists()) {
         return Ok("missing");
     }
     for (name, data) in FILES {
@@ -124,6 +129,8 @@ mod tests {
         assert_eq!(state(&root).unwrap(), "missing");
         assert!(write_skill(&root).unwrap().is_none());
         fs::write(root.join("cli-path.txt"), "pin").unwrap();
+        fs::remove_file(root.join("scripts/navigate.py")).unwrap();
+        assert_eq!(state(&root).unwrap(), "different");
         fs::write(root.join("SKILL.md"), "original").unwrap();
         assert_eq!(state(&root).unwrap(), "different");
         let backup = write_skill(&root).unwrap().unwrap();

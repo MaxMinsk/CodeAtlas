@@ -24,7 +24,7 @@ On macOS you can also use `./atlas agent status --repo /path/to/game`. For deskt
 
 Open **Desktop settings → Agent settings** in the launcher. Check the bundled CLI status and click **Install skill** or **Update skill**. Start a new Codex session. Python 3 is required for the wrapper. The CLI check runs the bundled executable directly.
 
-The launcher uses `$CODEX_HOME/skills/codeatlas` or `~/.codex/skills/codeatlas`. If only an existing `~/.agents/skills/codeatlas` installation is found and CODEX_HOME is unset, the launcher updates it there. Updates back up the two managed files under `codeatlas-backups` next to the skills directory. Custom `cli-path.txt` files are preserved.
+The launcher uses `$CODEX_HOME/skills/codeatlas` or `~/.codex/skills/codeatlas`. If only an existing `~/.agents/skills/codeatlas` installation is found and CODEX_HOME is unset, the launcher updates it there. Updates back up the managed files under `codeatlas-backups` next to the skills directory. Custom `cli-path.txt` files are preserved.
 
 For manual installation, follow these steps.
 
@@ -32,9 +32,15 @@ Copy [skills/codeatlas](../skills/codeatlas/SKILL.md) including its scripts into
 
 For example, ask “Show my changes to SaveGame.cs in CodeAtlas. Read my open comments and reply to each one after verifying the fix.”
 
-When the skill is active for a C# edit, it requests a final `check`, including the previous revision for removed or changed APIs. Older builds use `changed-symbols` and `impact --changed`. It scopes the review to the agent's edits and reports any gaps in coverage. This runs through agent instructions. Installing the skill does not install Git hooks or a background service.
+The updated skill has no mandatory calls. Update it separately after updating Desktop and start a fresh session. The 0.11.0 bundled skill still asks for a final check. For routine navigation, `scripts/navigate.py` uses only a running index for the current committed HEAD. Run at the checkout root. Set `CODEATLAS_PORT` or supply `--port N` for a custom server. Uncommitted edits require reading local files. The full `scripts/atlas.py` CLI remains available for explicit requests, including local analysis and review.
 
-For an isolated comparison without automatic final checks, use the [optional navigation trial](navigation-trial.md). Keep the two skills in separate profiles.
+For an isolated comparison without automatic final checks, use the [optional navigation trial](navigation-trial.md). Disable any older CodeAtlas skills during the trial.
+
+### Share a failure report
+
+Use the existing diagnostics ZIP export for the affected project. In Desktop allow one sampling interval (about four seconds) before exporting. The next release adds `diagnostics.json → errorLog` and a summary in `summary.txt`. The structured log contains the last 32 failed API requests for this server and up to 32 recent failures each for the CLI and the navigation script. It uses timestamps, operation and stage labels, elapsed milliseconds, error categories, exit codes and HTTP status. Status 499 indicates a disconnected client.
+
+Command failures are stored separately for each checkout in the user cache under `CodeAtlas/diagnostics`. Two small files rotate at about 32 KiB each. Only records from the last seven days enter a report. The log excludes command arguments, symbol names, source, paths, raw messages and credentials. Failures before a checkout can be identified, abrupt process exits and write errors may leave no record. For 0.11.0 use the [navigation benchmark](navigation-trial.md) to produce a separate JSONL log.
 
 ## Review workflow
 
@@ -98,7 +104,7 @@ Both impact commands follow interface implementations in reverse. `contracts` li
 
 ### One final check
 
-Available when `agent --help` lists `check`. Run one of these after the last edit.
+Available when `agent --help` lists `check`. For an explicitly requested review, choose one after the last edit.
 
 ```sh
 atlas agent check --table

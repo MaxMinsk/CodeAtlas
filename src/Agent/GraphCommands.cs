@@ -5,17 +5,36 @@ using System.Text.Json;
 
 sealed partial record AgentQuery
 {
-    static string Qualified(CodeIndex index,SymbolEntry symbol)
+    // Declarations are emitted in file order. Retain at most one tree for this
+    // lookup, even if the same method name occurs in thousands of files.
+    sealed class QualifiedMatch(CodeIndex index,string value,int separator)
     {
-        var hit=symbol.Declaration;
-        var tree=CSharpSyntaxTree.ParseText(string.Join('\n',index.Files[hit.File].Lines),index.Unity?.ParseOptions(hit.File));
-        var position=tree.GetText().Lines[hit.Line-1].Start+hit.Column-1;
-        var node=tree.GetRoot().FindToken(position).Parent;
-        var owners=node?.AncestorsAndSelf().Reverse().Select(n=>n switch {
-            BaseNamespaceDeclarationSyntax ns=>ns.Name.ToString(),
-            BaseTypeDeclarationSyntax type when type.Identifier.SpanStart!=position=>type.Identifier.ValueText,
-            _=>null}).OfType<string>()??[];
-        return "."+string.Join(".",owners.Append(symbol.Name));
+        readonly string suffix="."+value;
+        readonly string owner=value[(value.LastIndexOf('.',separator-1)+1)..separator];
+        string? path;
+        SyntaxTree? tree;
+
+        public bool Matches(SymbolEntry symbol)
+        {
+            var hit=symbol.Declaration;
+            if(path!=hit.File){
+                path=hit.File;
+                var lines=index.Files[path].Lines;
+                // Escaped identifiers and Unicode formatting characters can
+                // differ from ValueText. Let Roslyn decide in those files.
+                tree=lines.Any(line=>line.Contains(owner,StringComparison.Ordinal) ||
+                    line.Contains('\\') || !System.Text.Ascii.IsValid(line))
+                    ? CSharpSyntaxTree.ParseText(string.Join('\n',lines),index.Unity?.ParseOptions(path)) : null;
+            }
+            if(tree==null)return false;
+            var position=tree.GetText().Lines[hit.Line-1].Start+hit.Column-1;
+            var node=tree.GetRoot().FindToken(position).Parent;
+            var owners=node?.AncestorsAndSelf().Reverse().Select(n=>n switch {
+                BaseNamespaceDeclarationSyntax ns=>ns.Name.ToString(),
+                BaseTypeDeclarationSyntax type when type.Identifier.SpanStart!=position=>type.Identifier.ValueText,
+                _=>null}).OfType<string>()??[];
+            return ("."+string.Join(".",owners.Append(symbol.Name))).EndsWith(suffix,StringComparison.Ordinal);
+        }
     }
 
     object Edge(SymbolEntry from,SymbolEntry to,Hit site,int depth)

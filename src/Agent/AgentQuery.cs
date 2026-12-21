@@ -89,11 +89,12 @@ sealed partial record AgentQuery(string Command,string? Value=null,string? File=
                 throw new ArgumentException("Supply a symbol name or --file and --line (optionally --column).");
             var qualifier=Value?.LastIndexOf('.')??-1;
             string? member=qualifier>0?Value![(qualifier+1)..]:null;
+            var qualified=member==null?null:new QualifiedMatch(data,Value!,qualifier);
             var candidates=Enumerable.Range(0,data.Symbols.Count).Where(id=>{
                 var s=data.Symbols[id];
                 if(File!=null&&s.Declaration.File!=File||Line!=null&&s.Declaration.Line!=Line)return false;
                 return Value==null||s.Name==Value||s.Signature==Value||
-                    (member==s.Name&&Qualified(data,s).EndsWith("."+Value,StringComparison.Ordinal));
+                    (member==s.Name&&qualified!.Matches(s));
             }).Take(Offset+Limit+1).ToArray();
             if(candidates.Length==0)throw new ArgumentException("No matching symbol. Use search or specify a source position.");
             if(candidates.Length>1)throw new Ambiguous(candidates.Skip(Offset).Take(Limit).Select(id=>Brief(data.Symbols[id])).ToArray(),

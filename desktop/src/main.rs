@@ -4,6 +4,7 @@ mod agent;
 mod backend;
 mod diagnostics;
 mod projects;
+mod skill;
 
 use backend::{command, executable, Server};
 use projects::{Project, Projects};
@@ -486,6 +487,7 @@ fn main() {
         open_project,
         save_project,
         forget_project,
+        skill::agent_skill,
         updates::update_accounts,
         updates::set_update_account,
         updates::check_update,

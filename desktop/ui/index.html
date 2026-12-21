@@ -90,6 +90,18 @@
           <div><dt>GitHub CLI <span>Optional</span></dt><dd id="gh-version">Checking…</dd></div>
         </dl>
       </section>
+      <section class="settings-card" aria-labelledby="agent-title">
+        <h2 id="agent-title">Agent settings</h2>
+        <dl class="tool-list">
+          <div><dt>Bundled CLI</dt><dd id="agent-cli">Checking…</dd></div>
+          <div><dt>Codex skill</dt><dd id="agent-status">Checking…</dd></div>
+        </dl>
+        <p id="agent-location"></p>
+        <p>Inspect changes and check impact from Codex. Requires Python 3. Updates back up the previous skill and keep custom CLI paths.</p>
+        <div class="settings-actions"><button type="button" id="agent-install" disabled>Install skill</button>
+          <button type="button" class="secondary" id="agent-check">Check again</button></div>
+        <p class="message" id="agent-message" role="status" hidden></p>
+      </section>
       <section class="settings-card" aria-labelledby="diagnostics-title">
         <h2 id="diagnostics-title">Diagnostics</h2>
         <p>Save app versions, startup events, Unity reference checks, Roslyn error counts and GitHub sign-in status. No source code, file paths, logins or credentials. Nothing is uploaded.</p>

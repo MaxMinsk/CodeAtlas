@@ -97,6 +97,11 @@ async function start(desktop,caching=false){
       assert.equal(response.status,expected)
       await response.arrayBuffer()
     },
+    async health(filters){
+      const response=await fetch(address+'/api/index/health?'+new URLSearchParams({sha,...filters}))
+      assert.equal(response.status,200)
+      return response.json()
+    },
     async readHistory(){
       const data=await fetch(address+'/api/file-history?'+new URLSearchParams({sha,path:'Assets/'+file,stream:true}))
       assert.equal(data.status,200)
@@ -157,6 +162,14 @@ try{
   })
 
   const browser=await start(false)
+  const health=await browser.health({assembly:'privateassembly',file:'source-file'})
+  assert(health.matches>0)
+  assert(health.entries.every(e=>e.assembly==='PrivateAssemblyName'&&e.file.endsWith(file)))
+  const reason=Object.keys(health.reasons).find(key=>key.includes('CS0246'))
+  assert(reason)
+  assert((await browser.health({reason})).entries.every(e=>e.code==='CS0246'))
+  assert.equal((await browser.health({assembly:'absent'})).matches,0)
+  assert.equal((await browser.health({file:'absent'})).matches,0)
   await browser.readHistory()
   await browser.readHistory()
   const local=await browser.report()

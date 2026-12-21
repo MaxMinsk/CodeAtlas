@@ -1,3 +1,4 @@
+import {indexHealth,agentActivity} from './backend-panels.js'
 import {projectMenu} from './projects.js'
 import {desktop} from './desktop.js'
 import {readRepositorySetting} from './repository-settings.js'
@@ -1542,10 +1543,13 @@ Object.assign(actions,{
   assemblies:()=>status?.stats.unityMode?showAssemblies():toast('Assembly graph requires Unity mode'),
   saveReport,
   retryIndex,
+  indexHealth:()=>indexHealth({api,modal,dialog,esc,openFile,sha:status.sha}),
+  agentActivity:()=>agentActivity({api,modal,dialog,esc}),
   status:async()=>{
     if(!status?.stats)return
     const retry=status.stats.error&&!revision?btn('retryIndex','Retry indexing','refresh-cw','Retry'):''
-    modal('Backend · Index status','<div id="liveStats">'+statsPanel()+'</div><div class="settingsFooter">'+diagnosticsButton()+retry+'</div>')
+    modal('Backend · Index status','<div class="backend-links">'+(status.sha&&!status.preview?btn('indexHealth','Inspect errors and skipped files','layers','Index health'):'')+
+      btn('agentActivity','View recent graph requests','history','Agent activity')+'</div><div id="liveStats">'+statsPanel()+'</div><div class="settingsFooter">'+diagnosticsButton()+retry+'</div>')
     const update=await api('status',{details:true})
     if(status&&status.sha===update.sha&&update.stats.target===status.stats.target){
       status.stats.diagnostics=update.stats.diagnostics
@@ -1649,7 +1653,7 @@ async function handle(e){
     for(const key of Object.keys(node.dataset||{})){
       if(Object.hasOwn(handlers,key)){
         if(key==='action'&&!file&&!['status','dismiss','search','text','solution','structure','history','branches','reviews','commits','fileHistory','assemblies',
-          'hideSide','saveReport','retryIndex','settings','keys','smaller','bigger','resetFont'].includes(node.dataset[key]))return
+          'hideSide','saveReport','retryIndex','indexHealth','agentActivity','settings','keys','smaller','bigger','resetFont'].includes(node.dataset[key]))return
         return handlers[key](node.dataset[key])
       }
     }

@@ -14,6 +14,14 @@ Open **Projects** and find the agent's worktree by folder or branch. Up to three
 
 CodeAtlas sends no local comments to GitHub. Check the preview before sharing proprietary content with any agent. **Code** stays on its selected commit.
 
+### Review another round
+
+Choose **All edits → Mark reviewed** and confirm. CodeAtlas remembers HEAD and the contents of all changed files, including untracked files and files hidden by filters. **Since last review** shows only changes from that point, including subsequent commits on the same branch. Renames appear as a deletion and an addition. **Impact** uses the saved sources as its baseline. The original commit must still be available locally.
+
+Each worktree and branch keeps one checkpoint in local CodeAtlas app storage. It contains private file contents. Linked files, unresolved conflicts, inputs above the configured file limit and snapshots over 32 MiB are rejected. Use **×** beside **Mark reviewed** to delete the checkpoint. Comments remain available.
+
+The **Local changes** badge counts unread replies in open threads. Choose **Next reply** and **Mark read** to acknowledge an answer. **Resolve** closes the thread separately. While the view is open, CodeAtlas checks for filesystem events every three seconds. It reconciles against Git after 90 seconds and falls back to a 15-second interval without notifications.
+
 Click a C# symbol on the current side of a local diff for actions. Ctrl/Cmd+click jumps to a declaration and Alt/Option+click finds usages. **Staged** uses the Git index. The other comparisons use working files. Changed destinations open in the diff. External locations and removed declarations open in a source preview. Use Refresh after editing to update the snapshot.
 
 Choose **Impact** for a summary of the entire comparison, regardless of the file filter. Inspect changed symbols, callers, assemblies and tests reachable within three static steps. Click a method or test for its source. **Base** identifies results from the previous version. Suggested tests have not been executed by CodeAtlas. Compiler errors, dynamic calls and custom test attributes can limit coverage.

@@ -140,8 +140,9 @@ void WakeWatcher()
 using var readers=new BranchReaders();
 var updates=new BranchUpdates(git,options,main,diagnostics,WakeWatcher,app.Lifetime.ApplicationStopping);
 updates.Map(app,serverId);
-if(!options.Demo)AgentApi.Map(app,git,main,serverId,options,diagnostics.Agents);
-new LocalReview(git,options).Map(app,serverId);
+var localReview=new LocalReview(git,options);
+if(!options.Demo)AgentApi.Map(app,git,main,serverId,options,diagnostics.Agents,localReview);
+localReview.Map(app,serverId);
 app.MapPost("/api/index/retry",(HttpRequest request)=>
 {
     if (!LocalSession.Valid(request,serverId)) return Results.StatusCode(403);
@@ -150,6 +151,16 @@ app.MapPost("/api/index/retry",(HttpRequest request)=>
     return Results.NoContent();
 });
 IndexSession? ForSha(string sha) => main.Sha==sha ? main : readers.Find(sha)??revisions.Get(sha);
+app.MapGet("/api/index/health",(string sha,string? assembly,string? file,string? reason,int? offset,CancellationToken token)=>{
+    var data=ForSha(sha)?.Current;
+    if(data?.Sha!=sha)return Results.NotFound();
+    if(offset<0||assembly?.Length>512||file?.Length>8192||reason?.Length>128)return Results.BadRequest();
+    return Results.Ok(IndexHealth.Page(data,assembly,file,reason,offset??0,token));
+});
+app.MapGet("/api/agent/activity",()=>{
+    var log=diagnostics.Agents.Snapshot();
+    return new {log.Active,log.Total,log.Failed,log.Running,log.Recent};
+});
 app.MapGet("/api/status", (string? sha, bool? details, string? path, bool? preview, string? revision,bool? stay,string? review) =>
 {
     var snapshot=!string.IsNullOrEmpty(revision)

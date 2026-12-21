@@ -405,6 +405,29 @@ async function loadUpdateAccounts(){
   }finally{loadingAccounts=false;syncUpdateControls()}
 }
 $('[data-view="settings"]').addEventListener('click',loadUpdateAccounts)
+async function agentSkill(install=false){
+  const button=$('#agent-install'),check=$('#agent-check'),info=$('#agent-message')
+  if(check.disabled)return
+  button.disabled=check.disabled=true
+  message(info,install?'Installing…':'')
+  try{
+    const result=await invoke('agent_skill',{install})
+    $('#agent-cli').textContent=result.cli?'Ready':'Check failed'
+    $('#agent-location').textContent=result.location
+    $('#agent-status').textContent={missing:'Not installed',current:'Up to date',different:'Different version'}[result.status]
+    button.textContent={missing:'Install skill',current:'Installed',different:'Update skill'}[result.status]
+    button.disabled=!result.cli||result.status==='current'
+    message(info,[(install?'Start a new Codex session to use $codeatlas.':''),
+      result.backup?'Previous files saved in '+result.backup:'',result.override?'A custom CLI path is configured.':''].filter(Boolean).join(' '))
+  }catch(error){
+    $('#agent-status').textContent='Unavailable'
+    $('#agent-cli').textContent='Check failed'
+    message(info,String(error),'warning')
+  }finally{check.disabled=false}
+}
+$('[data-view="settings"]').addEventListener('click',()=>agentSkill())
+$('#agent-check').onclick=()=>agentSkill()
+$('#agent-install').onclick=()=>agentSkill(true)
 refreshAccounts.addEventListener('click',loadUpdateAccounts)
 accountPicker.addEventListener('change',async()=>{
   if(accountPicker.disabled||accountPicker.selectedIndex===savedIndex)return

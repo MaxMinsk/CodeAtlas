@@ -2,12 +2,12 @@ using System.Text.Json;
 
 static class AgentApi
 {
-    public static void Map(WebApplication app,GitSource git,IndexSession main,string session,Options options,AgentJournal journal)
+    public static void Map(WebApplication app,GitSource git,IndexSession main,string session,Options options,AgentJournal journal,LocalReview review)
     {
         // Drop the local delta together with its primary snapshot when HEAD moves.
         var locals=new System.Runtime.CompilerServices.ConditionalWeakTable<CodeIndex,AgentWorktree>();
         AgentWorktree For(CodeIndex index)=>locals.GetValue(index,_=>new AgentWorktree(git,options));
-        new LocalGraph(git,options,main,For).Map(app,session,journal);
+        new LocalGraph(git,options,main,For,review).Map(app,session,journal);
         app.MapGet("/api/agent/status",()=>{
             var index=main.Current;
             return new {project=git.RepositoryKey,protocol=3,session,branch=main.Branch,sha=index?.Sha,

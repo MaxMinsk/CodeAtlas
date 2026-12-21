@@ -2,11 +2,11 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-sealed class LocalReview(GitSource git,Options options)
+sealed partial class LocalReview(GitSource git,Options options)
 {
     readonly LocalCheckout checkout=new(git);
     static string Hash(string text)=>Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
-    public record Reply(string Id,string Body,DateTimeOffset Date);
+    public record Reply(string Id,string Body,DateTimeOffset Date,bool Read=false);
     public record Note(string Id,string Path,string Side,int Line,string Body,string Text,string Before,string After,
         string View,string Base,string Head,string Patch,DateTimeOffset Date,bool Resolved=false,int EndLine=0,Reply[]? Replies=null);
     public record Request(string Action,string View="all",string? Target=null,string? Branch=null,string? Head=null,
@@ -15,13 +15,14 @@ sealed class LocalReview(GitSource git,Options options)
 
     public void Map(WebApplication app,string session)
     {
+        app.Lifetime.ApplicationStopping.Register(StopWatching);
         app.MapPost("/api/local",async Task<IResult>(HttpRequest request,CancellationToken token)=>{
             if(!LocalSession.Valid(request,session)||options.Demo)return Results.StatusCode(403);
             if(request.ContentLength is null or >131072)return Results.StatusCode(413);
             try
             {
                 var input=await request.ReadFromJsonAsync<Request>(token);
-                if(input==null||input.View is not ("all" or "staged" or "unstaged" or "branch"))return Results.BadRequest();
+                if(input==null||input.View is not ("all" or "staged" or "unstaged" or "branch" or "reviewed"))return Results.BadRequest();
                 return await Handle(input,token);
             }
             catch(JsonException){return Error("Cannot read local review data.",400);}
@@ -83,6 +84,7 @@ sealed class LocalReview(GitSource git,Options options)
 
     async Task<IResult> Handle(Request r,CancellationToken token)
     {
+        if(r.Action=="pulse")return Pulse(r.Branch);
         var state=await checkout.Current(token);
         if(r.Action=="context")return Results.Ok(new {state.Branch,state.Head,suggested=await checkout.SuggestedBase(state,token)});
         if(r.Branch!=null&&(r.Branch!=state.Branch||r.Head!=state.Head))
@@ -92,11 +94,31 @@ sealed class LocalReview(GitSource git,Options options)
         string key=Path.GetFileNameWithoutExtension(path);
         List<Note> Load()=>LoadNotes(git,state.Branch);
 
+        if(r.Action=="mark"&&r.Branch!=null)return await Mark(r,state,path,token);
+        if(r.Action=="forget"&&r.Branch!=null){
+            lock(checkpointLock){
+                File.Delete(CheckpointPath(path));
+                cached=default;
+            }
+            return Results.Ok(new {ok=true});
+        }
+        bool sinceReview=r.View=="reviewed"&&r.Action is ("list" or "file" or "add");
+        var checkpoint=sinceReview?ReadCheckpoint(path):null;
+        if(sinceReview&&checkpoint==null)
+            return Error("No saved review on this branch. Choose All edits and Mark reviewed first.");
+        if(checkpoint!=null)basis=checkpoint.Head;
+
         if(r.Action=="list")
         {
-            var files=await checkout.Files(r.View,basis,token);
+            await StartWatching(token);
+            var version=WatchVersion;
+            var files=checkpoint==null?await checkout.Files(r.View,basis,token):await Since(checkpoint,token);
             if(state!=await checkout.Current(token))return Error("Checkout changed while reading files. Refresh to retry.");
-            return Results.Ok(new {state.Branch,state.Head,basis,root=git.Root,files,notes=Load(),reviewId=git.RepositoryKey+"-"+key});
+            var saved=CheckpointPath(path);
+            var notesVersion=File.GetLastWriteTimeUtc(path).Ticks.ToString();
+            return Results.Ok(new {state.Branch,state.Head,basis,root=git.Root,files,notes=Load(),reviewId=git.RepositoryKey+"-"+key,
+                version,notesVersion,stamp=Stamp(files),checkpointVersion=File.GetLastWriteTimeUtc(saved).Ticks.ToString(),
+                reviewedAt=File.Exists(saved)?File.GetLastWriteTimeUtc(saved):(DateTime?)null});
         }
         if(r.Branch==null)return Results.BadRequest();
         if(r.Action=="preview"||r.Action=="export")
@@ -133,9 +155,12 @@ sealed class LocalReview(GitSource git,Options options)
         {
             if(r.Path==null||!GitSource.ValidFilePath(r.Path)||r.PreviousPath!=null&&!GitSource.ValidFilePath(r.PreviousPath))
                 return Error("Invalid path.",400);
-            var entry=(await checkout.Files(r.View,basis,token,r.Path,r.PreviousPath)).FirstOrDefault(f=>f.Path==r.Path);
+            var entry=(checkpoint==null?await checkout.Files(r.View,basis,token,r.Path,r.PreviousPath):
+                await Since(checkpoint,token,r.Path)).FirstOrDefault(f=>f.Path==r.Path);
             if(entry==null)return Results.Conflict(new {error="This file has changed. Refresh the file list.",missing=true});
-            string patch=await checkout.Patch(entry,r.View,basis,r.Full,Math.Min(2048,options.MaxKiB)*1024,token);
+            int limit=Math.Min(2048,options.MaxKiB)*1024;
+            string patch=checkpoint!=null&&checkpoint.Files.TryGetValue(entry.Path,out var prior)
+                ?await ReviewedPatch(entry.Path,prior,r.Full,limit,token):await checkout.Patch(entry,r.View,basis,r.Full,limit,token);
             var stamp=Hash(patch);
             bool binary=patch.Contains("\nBinary files ",StringComparison.Ordinal);
             if(r.Action=="file")return Results.Ok(new {entry.Path,entry.Status,entry.PreviousPath,patch,stamp,binary,basis});
@@ -147,7 +172,7 @@ sealed class LocalReview(GitSource git,Options options)
             added=new(Guid.NewGuid().ToString("N")[..12],entry.Path,r.Side,r.Line,r.Body.Trim(),r.Text,
                 r.Before??"",r.After??"",r.View,basis,state.Head,stamp,DateTimeOffset.UtcNow,EndLine:end);
         }
-        else if(r.Action!="resolve")return Results.BadRequest();
+        else if(r.Action is not ("resolve" or "read"))return Results.BadRequest();
 
         var updated=await Edit(git,state,notes=>{
             if(added!=null)notes.Add(added);
@@ -155,7 +180,8 @@ sealed class LocalReview(GitSource git,Options options)
             {
                 int index=notes.FindIndex(n=>n.Id==r.Id);
                 if(index<0)throw new InvalidDataException("Comment not found.");
-                notes[index]=notes[index] with {Resolved=true};
+                notes[index]=r.Action=="read"?notes[index] with {Replies=notes[index].Replies?.Select(reply=>
+                    reply.Id==r.Preview?reply with {Read=true}:reply).ToArray()}:notes[index] with {Resolved=true};
             }
         },token);
         return Results.Ok(new {notes=updated,added});

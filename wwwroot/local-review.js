@@ -5,7 +5,7 @@ import {reviewFileLayout,reviewFileTree,renderFileTree,reviewFlowControls,review
 import {reviewStream} from './review-stream.js'
 import {localGraph} from './local-graph.js'
 
-const views={all:['HEAD','Working tree'],staged:['HEAD','Index'],unstaged:['Index','Working tree'],branch:['Merge base','Working tree']}
+const views={all:['HEAD','Working tree'],staged:['HEAD','Index'],unstaged:['Index','Working tree'],branch:['Merge base','Working tree'],reviewed:['Last review','Working tree']}
 const statusLabel={added:'A',removed:'D',modified:'M',renamed:'R',untracked:'?',conflict:'!'}
 
 export function localReview({nav,icon,esc,getStatus,onCheckout}){
@@ -16,9 +16,9 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   root.setAttribute('aria-label','Local changes')
   root.innerHTML='<div class="rv-top"><button data-exit title="Close local review (Esc)">'+icon('x')+'</button></div>'+
     '<div class="lc-controls"><strong>'+icon('git-branch')+'<span></span></strong>'+
-    '<select aria-label="Compare changes"><option value="all">All edits</option><option value="staged">Staged</option><option value="unstaged">Unstaged</option><option value="branch">Branch changes</option></select>'+
+    '<select aria-label="Compare changes"><option value="all">All edits</option><option value="reviewed" disabled>Since last review</option><option value="staged">Staged</option><option value="unstaged">Unstaged</option><option value="branch">Branch changes</option></select>'+
     '<input aria-label="Base ref" placeholder="Base branch" hidden><button data-reload title="Refresh local changes">'+icon('refresh-cw')+'</button>'+
-    '<span class="lc-meta clip"></span>'+
+    '<span class="lc-meta clip"></span><button data-next-reply hidden></button>'+
     '<button data-impact disabled title="Changed symbols, affected tests and callers">'+icon('network')+'Impact</button>'+
     '<button data-notes aria-pressed="false">Comments</button><button data-agent disabled>'+icon('copy')+'Copy for agent</button></div>'+
     '<div class="lc-notice" role="status" hidden></div>'+
@@ -28,6 +28,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     '<div class="spacer"></div><span class="rv-progress"></span><button data-rv="unread">Next unread</button>'+
     '<button data-rv="viewed" aria-pressed="false">Mark viewed</button></div>'+
     '<div class="lc-main"><div class="rv-files rv-tree-mode" id="lc-tree">'+reviewLayoutControls(icon)+
+    '<div class="lc-checkpoint"><button data-mark disabled title="Save a private snapshot of all working tree edits on this branch">Mark reviewed</button><button data-forget hidden title="Delete saved review" aria-label="Delete saved review">'+icon('x')+'</button></div>'+
     '<button data-rv="hide-viewed" aria-pressed="false">Hide viewed</button>'+
     '<input type="search" aria-label="Filter local files" placeholder="Filter files"><div class="lc-list"></div><div class="lc-private">Local only · No GitHub posts</div></div>'+
     '<div class="lc-diff rv-diff"></div></div>'
@@ -36,7 +37,35 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   const mode=find('select'),base=find('[aria-label="Base ref"]'),filters=find('[type=search]'),diff=find('.lc-diff')
   const list=find('.lc-list'),agent=find('[data-agent]'),notesButton=find('[data-notes]'),fullButton=find('[data-full]')
   const collapsed=new Set(),layout=reviewFileLayout(),expanded=new Set()
-  let state,path,showNotes=false,prior,request=0,controller,timer,busy=false,activeView='all',target='',rendered,checkout
+  let state,path,showNotes=false,prior,request=0,controller,busy=false,activeView='all',target='',rendered,checkout
+  let lastChecked=0,polling=false,enabled=false
+  const badge=document.createElement('b')
+  badge.className='lc-badge'
+  badge.hidden=true
+  tab.append(badge)
+  function unread(count){
+    badge.hidden=!count
+    badge.textContent=String(count)
+    badge.title=count+' unread agent replies'
+    find('[data-next-reply]').hidden=!count
+    find('[data-next-reply]').textContent='Next reply · '+count
+  }
+  async function pulse(){
+    if(!enabled||polling||!checkout||document.hidden||busy)return
+    polling=true
+    try{
+      const branch=checkout.branch
+      const info=await post('pulse',{branch})
+      if(branch!==checkout.branch||busy)return
+      unread(info.unread)
+      if(!root.open||!state||diff.querySelector('.rd-composer')||root.querySelector('dialog[open]'))return
+      if(info.version!==state.version||info.notesVersion!==state.notesVersion||info.reviewedAt!==state.reviewedAt||
+         Date.now()-lastChecked>(info.watching?90000:15000))await refresh(true)
+    }catch{/* A manual refresh remains available. */}
+    finally{polling=false}
+  }
+  setInterval(pulse,3000)
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void pulse()})
   let stream,order=[],continuous=true
   const viewed=new Map()
   let hideViewed=false,reviewScope
@@ -80,7 +109,8 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   async function post(action,data={},signal,graphRequest=false){
     const response=await fetch(graphRequest?'/api/local/graph':'/api/local',{method:'POST',signal,
       headers:{'Content-Type':'application/json','X-CodeAtlas-Session':getStatus().stats.serverId},
-      body:JSON.stringify({action,view:activeView,target,...(action==='list'||action==='context'?{}:{head:state.head,branch:state.branch}),...data})})
+      body:JSON.stringify({action,view:activeView,target:graphRequest&&activeView==='reviewed'?state.checkpointVersion:target,
+        ...(action==='list'||action==='context'||action==='pulse'?{}:{head:state.head,branch:state.branch}),...data})})
     const result=await response.json().catch(()=>null)
     if(!response.ok)throw Object.assign(Error(result?.error||'Local review unavailable. Refresh to retry.'),{missing:result?.missing})
     return result
@@ -94,7 +124,6 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     if(!canLeave())return false
     request++
     controller?.abort()
-    clearInterval(timer)
     graph.reset()
     release()
     root.close()
@@ -120,7 +149,6 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     nav.show(find('.rv-top'),'local')
     root.showModal()
     void refresh(false,focus)
-    timer=setInterval(()=>{if(!document.hidden&&!busy&&!diff.querySelector('.rd-composer')&&!root.querySelector('dialog[open]'))void refresh(true)},15000)
   }
   tabs.addEventListener('click',event=>{
     const button=event.target.closest('[data-rv]')
@@ -175,6 +203,12 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   }
   function renderList(){
     const notes=openNotes()
+    unread(notes.reduce((n,note)=>n+(note.replies||[]).filter(reply=>!reply.read).length,0))
+    const reviewed=state.reviewedAt&&new Date(state.reviewedAt).toLocaleString()
+    find('option[value="reviewed"]').disabled=!reviewed
+    updateCheckpointControls()
+    find('[data-mark]').title=reviewed?'Last review · '+reviewed:'Save a local snapshot of all edits, including untracked files'
+    find('[data-forget]').hidden=!reviewed
     notesButton.textContent='Comments · '+notes.length
     notesButton.setAttribute('aria-pressed',String(showNotes))
     agent.disabled=!notes.length
@@ -202,7 +236,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     const html=tree?renderFileTree(hierarchy.tree,row,query?new Set():collapsed,icon,esc):order.map(i=>row(i)).join('')
     list.innerHTML=html||'<p>'+(files.length?hideViewed&&viewed.size===files.length?'All files viewed':'No matching files':'No changes')+'</p>'
     const count=files.length
-    find('.lc-meta').textContent=(activeView==='branch'?state.basis.slice(0,8)+' → ':'')+state.head.slice(0,8)+' · '+count+(count===1?' file':' files')
+    find('.lc-meta').textContent=(activeView==='branch'?state.basis.slice(0,8)+' → ':activeView==='reviewed'?reviewed+' → ':'')+state.head.slice(0,8)+' · '+count+(count===1?' file':' files')
     find('.lc-controls strong span').textContent=state.branch
     find('.lc-controls strong').title=state.root
     updateSelection()
@@ -238,7 +272,8 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     diff.innerHTML='<div class="lc-notes"><h2>Open local comments</h2>'+
       (openNotes().map((note,i)=>'<article data-note-id="'+esc(note.id)+'"><button data-go="'+i+'">'+esc(note.path)+' · '+note.line+(note.endLine>note.line?'–'+note.endLine:'')+' · '+note.view+'</button><small>'+note.head.slice(0,8)+'</small>'+
         ' <span class="rd-outdated" hidden>Outdated</span><button data-resolve="'+i+'">'+icon('check')+'Resolve</button><p>'+esc(note.body)+'</p><code>'+esc(note.text)+'</code>'+
-        (note.replies||[]).map(reply=>'<p><strong>Agent · local</strong> '+esc(reply.body)+'</p>').join('')+'</article>').join('')||'<p>Use + beside a diff line to leave a private comment.</p>')+'</div>'
+        (note.replies||[]).map(reply=>'<p class="lc-reply'+(reply.read?'':' is-new')+'" data-reply="'+esc(reply.id)+'"><strong>Agent · local</strong> '+
+          (reply.read?'':'<button data-read="'+i+'">Mark read</button>')+esc(reply.body)+'</p>').join('')+'</article>').join('')||'<p>Use + beside a diff line to leave a private comment.</p>')+'</div>'
     void checkNotes(diff.firstElementChild,controller.signal)
   }
   function renderFile(file,focus,host=diff,slot){
@@ -311,6 +346,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     controller=new AbortController()
     const {signal}=controller
     busy=true
+    updateCheckpointControls()
     if(!background)notice()
     const view=mode.value
     base.hidden=view!=='branch'
@@ -323,13 +359,16 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     try{
       const next=onlyFile?state:await post('list',{},signal)
       if(id!==request||diff.querySelector('.rd-composer'))return
+      if(!onlyFile)lastChecked=Date.now()
       if(background&&state&&(next.branch!==state.branch||next.head!==state.head)){
         graph.reset()
         notice('Checkout changed to '+next.branch+' · '+next.head.slice(0,8)+'. Refresh to review this revision.')
         return
       }
       const nextPath=next.files.find(f=>f.path===path)?.path||next.files[0]?.path
-      const unchanged=background&&JSON.stringify(state)===JSON.stringify(next)
+      const unchanged=background&&state&&state.stamp===next.stamp&&state.reviewedAt===next.reviewedAt&&
+        state.basis===next.basis&&JSON.stringify(state.notes)===JSON.stringify(next.notes)
+      if(unchanged){state.version=next.version;state.notesVersion=next.notesVersion;state.checkpointVersion=next.checkpointVersion}
       if(unchanged&&stream&&!(await streamChanged(signal)))return
       if(id!==request||diff.querySelector('.rd-composer'))return
       const restore=background&&stream?Math.max(0,diff.scrollTop-(diff.querySelector('.rv-active-file')?.offsetTop||0)):0
@@ -338,7 +377,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
       onCheckout?.(next)
       state=next
       if(!onlyFile&&(!background||unchanged&&stream))graph.reset()
-      graph.sync(next,activeView,target)
+      graph.sync(next,activeView,activeView==='reviewed'?next.checkpointVersion:target)
       const scope='atlas.localViewed.'+next.reviewId+'.'+activeView
       if(scope!==reviewScope){
         viewed.clear()
@@ -373,7 +412,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
         return
       }
       if(!path){
-        if(!unchanged)diff.innerHTML='<div class="lc-empty"><strong>No changes in this view</strong><p>Already committed? Compare this branch with its base.</p><button data-branch>Branch changes</button></div>'
+        if(!unchanged)diff.innerHTML=activeView==='reviewed'?'<div class="lc-empty"><strong>No changes since your last review</strong><p>New edits will appear here automatically.</p></div>':'<div class="lc-empty"><strong>No changes in this view</strong><p>Already committed? Compare this branch with its base.</p><button data-branch>Branch changes</button></div>'
         return
       }
       if(continuous){await startStream(focus,restore);return}
@@ -394,7 +433,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
         if(!onlyFile){state=null;list.replaceChildren();agent.disabled=true;graph.reset()}
       }
     }finally{
-      if(id===request)busy=false
+      if(id===request){busy=false;updateCheckpointControls()}
     }
   }
   function selectView(view){
@@ -406,6 +445,52 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   mode.onchange=()=>{if(!canLeave()){mode.value=activeView;return}selectView(mode.value)}
   base.onkeydown=event=>{if(event.key==='Enter')void refresh()}
   find('[data-reload]').onclick=()=>refresh()
+  function updateCheckpointControls(){
+    find('[data-mark]').disabled=busy||!state||!['all','reviewed'].includes(activeView)
+    find('[data-forget]').disabled=busy||!state
+  }
+  async function checkpoint(action){
+    if(!state||busy||!canLeave())return
+    const save=action==='mark'
+    const confirm=document.createElement('dialog')
+    confirm.className='lc-preview'
+    confirm.innerHTML='<h2>'+(save?'Mark working tree reviewed?':'Delete saved review?')+'</h2><p>'+
+      (save?'Save all edits on this branch, including untracked files, in local app storage. This replaces your previous review. Git stays unchanged.':
+        'Only the saved comparison will be deleted. Comments and working files will be kept.')+'</p>'+
+      '<div><button data-cancel>Cancel</button><button data-confirm>'+(save?'Mark reviewed':'Delete review')+'</button></div>'
+    root.append(confirm)
+    confirm.onclick=e=>{
+      if(e.target.closest('[data-cancel]'))confirm.close()
+      if(e.target.closest('[data-confirm]'))confirm.close('yes')
+    }
+    confirm.addEventListener('cancel',e=>e.stopPropagation())
+    confirm.showModal()
+    await new Promise(resolve=>confirm.addEventListener('close',resolve,{once:true}))
+    confirm.remove()
+    if(confirm.returnValue!=='yes'||!state||!root.open)return
+    busy=true
+    updateCheckpointControls()
+    try{
+      await post(action,{preview:state.stamp})
+      showNotes=false
+      mode.value=save?'reviewed':'all'
+      await refresh()
+    }catch(error){notice(error.message)}
+    finally{busy=false;updateCheckpointControls()}
+  }
+  find('[data-mark]').onclick=()=>checkpoint('mark')
+  find('[data-forget]').onclick=()=>checkpoint('forget')
+  let lastReply=''
+  find('[data-next-reply]').onclick=async()=>{
+    if(!state||!canLeave())return
+    if(!showNotes){showNotes=true;await refresh(false,null,true)}
+    const items=[...diff.querySelectorAll('.lc-reply.is-new')]
+    const next=items[(items.findIndex(el=>el.dataset.reply===lastReply)+1)%items.length]
+    if(!next)return
+    lastReply=next.dataset.reply
+    next.scrollIntoView({block:'center'})
+    next.querySelector('button')?.focus({preventScroll:true})
+  }
   filters.oninput=()=>{if(state&&canLeave())renderList()}
   function selectFile(i){
     if(!state||!canLeave()||!state.files[i])return
@@ -488,6 +573,20 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   }
   notesButton.onclick=()=>{if(state&&canLeave()){showNotes=!showNotes;void refresh(false,null,true)}}
   diff.addEventListener('click',async e=>{
+    const read=e.target.closest('[data-read]')
+    if(read&&state){
+      const note=openNotes()[Number(read.dataset.read)]
+      const el=read.closest('[data-reply]')
+      try{
+        const result=await post('read',{id:note.id,preview:el.dataset.reply})
+        if(!el.isConnected||!state)return
+        state.notes=result.notes
+        el.classList.remove('is-new')
+        read.remove()
+        renderList()
+      }catch(error){notice(error.message)}
+      return
+    }
     if(e.target.closest('[data-branch]'))selectView('branch')
     const button=e.target.closest('[data-resolve],[data-go]')
     if(!button||!state)return
@@ -547,11 +646,13 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     active:()=>root.open,open,close,
     label:(branch,sha)=>branch==='HEAD'&&checkout?.head===sha?checkout.branch:branch,
     enable(allowed,start){
+      enabled=allowed
       tab.hidden=!allowed
       if(!allowed)return
       if(start)open(new URLSearchParams(location.hash.slice(1)))
       post('context').then(info=>{
         checkout=info
+        void pulse()
         onCheckout?.(info)
         if(getStatus().sha===info.head&&tabs.querySelector('#branch')?.textContent==='HEAD'){
           const label=tabs.querySelector('#branch')

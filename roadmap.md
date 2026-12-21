@@ -2,7 +2,11 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
-## Agent field feedback · unreleased
+## Agent field feedback · 0.10.0 in progress
+
+- [x] Add Index health and Agent activity to Backend statistics, including filters and source navigation.
+- [x] Install or update the Codex skill and verify the bundled CLI from Desktop settings.
+- [x] Highlight unread local replies, jump to the next reply and acknowledge it without resolving the thread.
 
 - [x] Separate possible interface consumers from exact impact, page ambiguous candidates and support normalized caller and test results.
 - [x] Reuse explicit local snapshots, verify checkout identity and expose per-stage timings, coverage and anonymous desktop diagnostics.
@@ -34,11 +38,11 @@ Handbook         ⎇ main                             2d ago
 
 - [x] Put **Local changes** next to **Code**. Open on the selected worktree's current branch. Reuse the review file tree, unified and split diffs, full-file context and line comments. Start with **All edits** (HEAD to disk), with separate **Staged** and **Unstaged** views. Include untracked files, renames and deletions. Exclude ignored files and avoid reading through symlinks outside the worktree.
 - [x] Add **Branch changes** for agents that commit while working. Compare from the merge base with a selectable target through the working tree, including local commits. Show the base and head explicitly. Keep local review usable when no upstream exists.
-- [x] Refresh every 15 seconds while visible, or manually. Preserve selection, scroll and drafts. If HEAD or the branch changes, show what changed before moving the review. Never stage, stash, commit or push.
+- [x] Refresh after filesystem events or manually. Reconcile every 90 seconds and fall back to a 15-second interval without a watcher. Preserve selection, scroll and drafts. If HEAD or the branch changes, show what changed before moving the review. Never stage, stash, commit or push.
 - [x] Establish a local review baseline on Windows with 42,123 synthetic C# files in 422 folders, two edits and one untracked file. After one warm-up, the five-run medians were 1,114 ms for launcher discovery, 1,005 ms for the file list and 297 ms for a single patch. These timings exclude rendering.
 - [x] Navigate the current side of local C# diffs with the local graph. Persist viewed files across sessions and clear stale marks. Show changed symbols, callers, assemblies and suggested tests in Impact and via `impact --changed`.
-- [ ] Measure status latency on a large Unity checkout and coalesce file change notifications.
-- [ ] Later, compare the current checkout with the last review visit.
+- [x] Coalesce filesystem events and measure idle refresh cost on the synthetic Windows fixture. Across nine warm runs, the median notification check was 1.79 ms and a full list took 680 ms. Repeat on a production checkout on macOS.
+- [x] Save a checkpoint per checkout and branch, compare subsequent changes with the last review and compute impact against that checkpoint.
 
 ### Hand off comments
 

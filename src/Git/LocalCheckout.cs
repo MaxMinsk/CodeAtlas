@@ -110,7 +110,7 @@ sealed class LocalCheckout(GitSource git)
     }
 
     static string[] Diff(string view,string basis) =>
-        ["diff","--no-ext-diff","--no-textconv","--no-color","--find-renames","--ignore-submodules=all",
+        ["diff","--no-ext-diff","--no-textconv","--no-color",view=="reviewed"?"--no-renames":"--find-renames","--ignore-submodules=all",
          ..(view=="staged"?new[]{"--cached"}:Array.Empty<string>()),
          ..(view=="unstaged"?Array.Empty<string>():new[]{basis})];
 

@@ -18,6 +18,12 @@ On macOS you can also use `./atlas agent status --repo /path/to/game`. For deskt
 
 ### Install the Codex skill
 
+Open **Desktop settings → Agent settings** in the launcher. Check the bundled CLI status and click **Install skill** or **Update skill**. Start a new Codex session. Python 3 is required for the wrapper. The CLI check runs the bundled executable directly.
+
+The launcher uses `$CODEX_HOME/skills/codeatlas` or `~/.codex/skills/codeatlas`. If only an existing `~/.agents/skills/codeatlas` installation is found and CODEX_HOME is unset, the launcher updates it there. Updates back up the two managed files under `codeatlas-backups` next to the skills directory. Custom `cli-path.txt` files are preserved.
+
+For manual installation, follow these steps.
+
 Copy [skills/codeatlas](../skills/codeatlas/SKILL.md) including its scripts into `$CODEX_HOME/skills/codeatlas` (default `~/.codex/skills/codeatlas`). Start a new session and ask for `$codeatlas`. The Python 3 wrapper locates a standard installation. To select a development build, set `CODEATLAS_BIN` to an absolute backend executable or DLL path, or save that path as a single line in `cli-path.txt` in the installed skill directory. Keep this file outside Git.
 
 For example, ask “Show my changes to SaveGame.cs in CodeAtlas. Read my open comments and reply to each one after verifying the fix.”

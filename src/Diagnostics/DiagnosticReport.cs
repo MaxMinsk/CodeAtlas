@@ -216,7 +216,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
         };
     }
 
-    private static string Category(string code)=>code switch {
+    internal static string Category(string code)=>code switch {
         "CS0246" or "CS0234" or "CS0400"=>"unresolved type or namespace",
         "CS0012" or "CS0006" or "CS0518" or "CS1705"=>"missing or incompatible reference",
         "CS0103"=>"unresolved name",

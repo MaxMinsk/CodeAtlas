@@ -2,7 +2,7 @@ using System.Text.Json;
 
 // Only local review can issue these requests. A token pins both sides of the
 // comparison so symbol IDs from an older render cannot resolve in a newer one.
-sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<CodeIndex,AgentWorktree> worktree)
+sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<CodeIndex,AgentWorktree> worktree,LocalReview review)
 {
     sealed record Request(string Action,string Head,string View,string? Target=null,string? Snapshot=null,
         string? Path=null,int? Id=null,int Offset=0,bool Previous=false);
@@ -20,7 +20,7 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
             if(request.ContentLength is null or >32768)return Results.StatusCode(413);
             try{
                 var r=await request.ReadFromJsonAsync<Request>(token);
-                if(r==null||r.View is not ("all" or "branch" or "staged" or "unstaged"))return Results.BadRequest();
+                if(r==null||r.View is not ("all" or "branch" or "staged" or "unstaged" or "reviewed"))return Results.BadRequest();
                 using var metrics=r.Action is "prepare" or "impact"?new AgentMetrics(journal):null;
                 metrics?.Review(r.Action=="prepare");
                 using(AgentMetrics.Measure(AgentMetrics.Stage.Wait))await gate.WaitAsync(token);
@@ -53,7 +53,7 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
         if(r.Action=="prepare"){
             var state=await checkout.Current(token);
             if(state.Head!=r.Head)return Stale();
-            string basis=await checkout.Basis(state,r.View,r.Target,token);
+            string basis=r.View=="reviewed"?r.Target??"":await checkout.Basis(state,r.View,r.Target,token);
             while(main.Current?.Sha!=r.Head&&main.Target==r.Head&&main.Busy)
                 await Task.Delay(250,token);
             var head=Load(state.Head,token);
@@ -71,7 +71,20 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
                 if(git.Resolve("HEAD")!=r.Head)return Stale();
                 IEnumerable<string> changed=view.Revision.Paths;
                 CodeIndex prior;
-                if(r.View=="unstaged"){
+                if(r.View=="reviewed"){
+                    var state=await checkout.Current(token);
+                    var saved=review.SavedSources(state.Branch,view.Base);
+                    if(saved==null||state.Head!=r.Head)return Stale();
+                    prior=Load(saved.Head,token);
+                    if(saved.Id!=saved.Head){
+                        var reader=new GitSource(git.Root){Worktree=saved,DesktopStop=token};
+                        var job=new IndexSession(reader,options,saved.Id,"last review","local",true);
+                        job.Publish(saved.Id,prior,token);
+                        prior=job.Current??throw new IOException("Could not restore the last review.");
+                    }
+                    changed=changed.Union(saved.Paths);
+                    if(saved.Head!=r.Head)changed=changed.Union(git.ChangedPaths(saved.Head,r.Head));
+                }else if(r.View=="unstaged"){
                     var staged=await new AgentWorktree(git,options).Prepare(view.Head,token,true);
                     prior=staged.Index;
                     changed=changed.Union(staged.Paths);

@@ -13,6 +13,36 @@ sealed class WorktreeSnapshot(string head)
     public bool Contains(string oid)=>content.ContainsKey(oid);
     public byte[] Read(string oid)=>content[oid];
 
+    public static WorktreeSnapshot Restore(string head,Dictionary<string,byte[]?> files,Options options)
+    {
+        var tree=new WorktreeSnapshot(head);
+        foreach(var (path,bytes) in files.OrderBy(p=>p.Key,StringComparer.Ordinal)){
+            if(!options.Accepts(path)&&!(options.Unity&&CodeIndex.Configuration(path)))continue;
+            if(!GitSource.ValidFilePath(path))throw new InvalidDataException("Invalid saved source path.");
+            var id=bytes==null?null:Convert.ToHexStringLower(SHA256.HashData(bytes));
+            tree.changes.Add(path,id);
+            if(id!=null)tree.content.TryAdd(id,bytes!);
+        }
+        tree.Seal();
+        return tree;
+    }
+
+    // Both readers insert paths in ordinal order. Equal content must address the
+    // same delta regardless of whether it came from a checkpoint or the worktree.
+    void Seal()
+    {
+        if(changes.Count==0)return;
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void Add(string value)=>hash.AppendData(Encoding.UTF8.GetBytes(value+"\0"));
+        Add("codeatlas-worktree-v1");
+        Add(Head);
+        foreach(var (path,id) in changes){
+            Add(path);
+            Add(id??"deleted");
+        }
+        Id=Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
     public static async Task<WorktreeSnapshot> Capture(GitSource git,Options options,string head,CancellationToken token,bool staged=false)
     {
         using var metric=AgentMetrics.Measure(AgentMetrics.Stage.Discovery);
@@ -40,17 +70,12 @@ sealed class WorktreeSnapshot(string head)
         var tracked=await checkout.Read(token,["diff","--no-renames","--no-ext-diff","--no-textconv","--ignore-submodules=all","--name-only","-z",head,"--"]);
         var extra=await checkout.Read(token,["ls-files","--others","--exclude-standard","-z"]);
         long remaining=256L*1024*1024;
-        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        void Add(string value)=>hash.AppendData(Encoding.UTF8.GetBytes(value+"\0"));
-        Add("codeatlas-worktree-v1");
-        Add(head);
         foreach(var path in (tracked+"\0"+extra).Split('\0',StringSplitOptions.RemoveEmptyEntries)
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {
             token.ThrowIfCancellationRequested();
             if(!options.Accepts(path)&&!(options.Unity&&CodeIndex.Configuration(path)))continue;
             if(!GitSource.ValidFilePath(path))throw new InvalidDataException("Unsupported local source path.");
-            Add(path);
             string? oid=null;
             try
             {
@@ -70,10 +95,9 @@ sealed class WorktreeSnapshot(string head)
             }
             catch(Exception e) when(e is FileNotFoundException or DirectoryNotFoundException){/* Deleted path. */}
             tree.changes.Add(path,oid);
-            Add(oid??"deleted");
         }
         if(git.Resolve("HEAD")!=head)throw new IOException("HEAD moved. Retry the local query.");
-        if(tree.changes.Count!=0)tree.Id=Convert.ToHexStringLower(hash.GetHashAndReset());
+        tree.Seal();
         return tree;
     }
 

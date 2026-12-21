@@ -166,3 +166,4 @@ dialog::backdrop{background:#101016bd}
   main{padding-top:23px}
   dialog{max-height:calc(100vh - 28px)}
 }
+#agent-location,#agent-message{overflow-wrap:anywhere}

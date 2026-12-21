@@ -2,6 +2,41 @@
 
 The desktop app is the current priority. The repository stays private until the owner approves a separate visibility change. Preparing a build, signing a package and publishing a release are separate actions.
 
+## Next up · Local review with an agent
+
+An agent starts a branch in a worktree. Open that checkout from **Projects**, review its edits before a push, leave line comments and hand the agent one path to read. The entire flow should work offline.
+
+### Projects
+
+Keep one list. Move up to three recently changed checkouts to the top without duplicating them. Reuse the branch column for the actual local branch and keep the folder underneath the name.
+
+```text
+Recent projects                              Last change
+Starfall         ⎇ feature/save-game    4 files     2m ago
+  ~/work/starfall-agent
+Starfall         ⎇ develop                         45m ago
+  ~/work/starfall
+Handbook         ⎇ main                             2d ago
+  ~/work/handbook
+```
+
+- [ ] Discover linked worktrees of known projects. Resolve each checkout's branch independently, with a short SHA for detached HEAD. Search by folder or branch. Show the saved Code target in a tooltip when it differs.
+- [ ] Rank by observed local edits and commits. Ignore fetches, ignored files and app launches. Use last opened as a fallback when activity is unknown. Read cached rows immediately, refresh Git status in the background and keep rows still during interaction. Skip unavailable folders without blocking the list.
+- [ ] Make the changed-file count a shortcut to **Local changes**. Hide it on clean rows. Default new local projects to **Follow checkout** and let each project opt out. Preserve existing pinned targets such as `origin/develop`. Never switch the user's Git branch.
+
+### Local changes
+
+- [ ] Put **Local changes** next to **Code**. Open on the selected worktree's current branch. Reuse the review file tree, unified and split diffs, full-file context and line comments. Start with **All edits** (HEAD to disk), with separate **Staged** and **Unstaged** views. Include untracked files, renames and deletions. Exclude ignored files and avoid reading through symlinks outside the worktree.
+- [ ] Add **Branch changes** for agents that commit while working. Compare from the merge base with a selectable target through the working tree, including local commits. Show the base and head explicitly. Keep local review usable when no upstream exists.
+- [ ] Refresh after a burst of writes, with manual refresh as a fallback. Preserve selection, scroll and drafts. If HEAD or the branch changes, show what changed before moving the review. Never stage, stash, commit or push. Later, reuse incremental indexing for navigation through uncommitted edits.
+
+### Hand off comments
+
+- [ ] Store threads in local app data by repository, worktree and review ID. Record the branch, base and head SHA, file path, diff side, line range, content hash and nearby lines. Reattach only when the match is unique. Keep ambiguous notes visible as **Outdated**. Never send local threads to GitHub.
+- [ ] **Copy for agent** exports open comments to a versioned Markdown snapshot under the worktree's Git metadata directory, resolved with `git rev-parse --git-path`. Keep the file out of commits and the changes list. Include relative paths, line ranges, small excerpts, stable comment IDs and review revision. Preview the export and omit unrelated files and diffs.
+- [ ] Copy a ready-to-paste request with the absolute path, e.g. “Read the review in `<path>/review-42/rev-3.md`. Check that this is the right checkout and the lines still match. Address each open comment and report by ID.” No running server or login required. Offer **Copy as text** for sandboxed or remote agents. Keep resolution under the reviewer's control.
+- [ ] Test two worktrees on different branches, a clean checkout with local commits, staged and unstaged edits in one file, renames, a new commit mid-review and an agent moving the commented lines. Verify the handoff survives closing CodeAtlas and leaves Git status unchanged.
+
 ## Indexing performance
 
 - [x] Time Git preparation, declarations, references and cache reads and writes. Measure CPU, peak process memory and time to the first semantic file separately from result verification.
@@ -22,6 +57,7 @@ The desktop app is the current priority. The repository stays private until the 
 - [x] Add the MIT license, package metadata and [third-party notice index](THIRD_PARTY_NOTICES.md). Include installed runtime notices and a target-specific Rust dependency inventory in desktop staging.
 - [x] Automate [local distribution checks](desktop/DISTRIBUTION.md#choosing-a-workflow) on Windows x64 and macOS arm64. Verify staged and installed resources, licenses, runtime notices and backend recovery without release credentials or uploads.
 - [ ] Confirm the copyright attribution, code ownership, sample content, logo and rights to redistribute all bundled components with the owner. Review the final Windows and macOS notice files against the installers. Keep Unity DLLs and project caches out of distribution.
+- [ ] Bundle the [upstream MIT notice](https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt) for the 13 macOS crates from the objc2 project that shipped without a separate license file in their crate archives. The 0.8.0 release notes include the supplement. Check the installed notice text in CI.
 
 ### Privacy and release controls
 
@@ -31,6 +67,7 @@ The desktop app is the current priority. The repository stays private until the 
 - [x] Scan locally available Git history with Gitleaks and review identifiers. Review release descriptions and issue counts. The scan did not flag credentials. Older commits still contain internal project names.
 - [x] Keep the existing Git history for review and replace the remaining team labels in Markdown and hover fixtures with fictional examples.
 - [ ] Before changing visibility, review all refs, commit metadata, prior releases and their contents, workflow logs and artifacts, and any issue or PR attachments. Recheck the proposed public tree and its reachable history. Old commits still contain the original examples.
+- [ ] Include historical test names in that decision. The pre-0.8.0 log review found the old sample project name in 13 Actions runs. Replacing a fixture leaves previous run logs intact.
 - [x] Run pull request checks with read-only permissions and no signing jobs. Restrict packaging to main or matching version tags on main history in the upstream repository. Create draft releases only on tags, independent of visibility.
 - [ ] Confirm branch and tag protections, signing permissions, a private reporting channel and the final public release process on GitHub. Exercise a fork PR with no repository secrets.
 

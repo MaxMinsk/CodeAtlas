@@ -1,6 +1,6 @@
 # Navigation reliability and architecture trial
 
-Run the reliability test first. It consumes no agent sessions. Keep query names, answers and the grading key local. Use a checkout with a ready committed HEAD and Git, Python 3.9+ and CodeAtlas Desktop 0.11.0 or the candidate build. The candidate includes the qualified lookup fix. Keep results for different backend versions separate.
+Run the reliability test first. It consumes no agent sessions. Keep query names, answers and the grading key local. Use a checkout with a ready committed HEAD and Git, Python 3.9+ and CodeAtlas Desktop 0.11.0 or 0.12.0. Version 0.12.0 includes the qualified lookup fix. Keep results for different backend versions separate.
 
 ## Run on macOS
 

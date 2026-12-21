@@ -32,13 +32,13 @@ Copy [skills/codeatlas](../skills/codeatlas/SKILL.md) including its scripts into
 
 For example, ask “Show my changes to SaveGame.cs in CodeAtlas. Read my open comments and reply to each one after verifying the fix.”
 
-The updated skill has no mandatory calls. Update it separately after updating Desktop and start a fresh session. The 0.11.0 bundled skill still asks for a final check. For routine navigation, `scripts/navigate.py` uses only a running index for the current committed HEAD. Run at the checkout root. Set `CODEATLAS_PORT` or supply `--port N` for a custom server. Uncommitted edits require reading local files. The full `scripts/atlas.py` CLI remains available for explicit requests, including local analysis and review.
+The skill bundled with Desktop 0.12.0 has no mandatory calls. Update it separately after updating Desktop and start a fresh session. The 0.11.0 bundled skill still asks for a final check. For routine navigation, `scripts/navigate.py` uses only a running index for the current committed HEAD. Run at the checkout root. Set `CODEATLAS_PORT` or supply `--port N` for a custom server. Uncommitted edits require reading local files. The full `scripts/atlas.py` CLI remains available for explicit requests, including local analysis and review.
 
 For an isolated comparison without automatic final checks, use the [optional navigation trial](navigation-trial.md). Disable any older CodeAtlas skills during the trial.
 
 ### Share a failure report
 
-Use the existing diagnostics ZIP export for the affected project. In Desktop allow one sampling interval (about four seconds) before exporting. The next release adds `diagnostics.json → errorLog` and a summary in `summary.txt`. The structured log contains the last 32 failed API requests for this server and up to 32 recent failures each for the CLI and the navigation script. It uses timestamps, operation and stage labels, elapsed milliseconds, error categories, exit codes and HTTP status. Status 499 indicates a disconnected client.
+Use the existing diagnostics ZIP export for the affected project. In Desktop allow one sampling interval (about four seconds) before exporting. Desktop 0.12.0 includes `diagnostics.json → errorLog` and a summary in `summary.txt`. The structured log contains the last 32 failed API requests for this server and up to 32 recent failures each for the CLI and the navigation script. It uses timestamps, operation and stage labels, elapsed milliseconds, error categories, exit codes and HTTP status. Status 499 indicates a disconnected client.
 
 Command failures are stored separately for each checkout in the user cache under `CodeAtlas/diagnostics`. Two small files rotate at about 32 KiB each. Only records from the last seven days enter a report. The log excludes command arguments, symbol names, source, paths, raw messages and credentials. Failures before a checkout can be identified, abrupt process exits and write errors may leave no record. For 0.11.0 use the [navigation benchmark](navigation-trial.md) to produce a separate JSONL log.
 

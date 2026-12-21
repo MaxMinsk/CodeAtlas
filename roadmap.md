@@ -2,7 +2,7 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
-## Next release · optional navigation and diagnostics
+## Optional navigation and diagnostics · 0.12.0
 
 - [x] Simplify the [bundled skill](skills/codeatlas/SKILL.md). Make committed navigation optional and reserve local indexing, impact and review actions for explicit requests.
 - [x] Reuse the current file's syntax tree when resolving repeated method names. Cover escaped identifiers and overloads.

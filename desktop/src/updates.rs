@@ -15,7 +15,7 @@ use tauri_plugin_updater::UpdaterExt;
 static INSTALL: Mutex<()> = Mutex::new(());
 const CLOSE: &str = "Close all project windows, then try again. Your saved projects will be kept.";
 const ACCESS: &str =
-    "Could not retrieve the release. In Desktop settings → Updates, choose an account with access to MaxMinsk/CodeAtlas.";
+    "Could not retrieve the public release. Check your connection and try Automatic in Desktop settings → Updates.";
 const INVALID: &str = "Could not verify the signed update for this version. No changes were made.";
 const SETTINGS: &str =
     "Cannot read the update account. Choose an account again in Desktop settings → Updates.";
@@ -151,7 +151,7 @@ fn release(app: &AppHandle, download: Option<(&str, &Path)>) -> Reply<Release> {
         diagnostics::event("main", mode, output.status.code());
         return Err(match output.status.code(){
             Some(3)=>"GitHub sign-in unavailable. Choose an account in Desktop settings → Updates.",
-            Some(4)=>"This account cannot read MaxMinsk/CodeAtlas releases. Choose another account in Desktop settings → Updates.",
+            Some(4)=>"GitHub denied access. Choose Automatic or another account in Desktop settings → Updates.",
             Some(5)=>"Could not reach GitHub. Check your connection and try again.",
             Some(6)=>INVALID,
             _=>ACCESS,

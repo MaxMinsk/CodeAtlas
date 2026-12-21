@@ -377,7 +377,6 @@ function syncUpdateControls(){
 function accountNotice(){
   const current=accountPicker.selectedOptions[0]
   if(current?.disabled)message(accountMessage,'This saved account is unavailable. Sign in again and refresh, or select another account.','warning')
-  else if(accountPicker.options.length===1)message(accountMessage,'No saved accounts found. Sign in with GitHub CLI (gh auth login), then refresh.')
   else message(accountMessage)
 }
 async function loadUpdateAccounts(){

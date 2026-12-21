@@ -33,11 +33,11 @@ Choose **Indigo** (default), **Graphite** or **Rider** under **Desktop settings 
 
 ## Updates
 
-1. Open **Desktop settings → Updates**. If the repository is private, select a profile with release access under **GitHub account for updates**. The app stores the login and authentication method locally. Project review identities are independent.
+1. Open **Desktop settings → Updates**. Leave **GitHub account for updates** on **Automatic** to check public releases without setting up an account. You can still select an account if GitHub limits anonymous requests. Project review identities are independent.
 2. Select **Check for updates**. An optional startup check reads published stable release metadata. A draft is invisible to this check.
 3. Close all project windows and select **Update to … and restart**. The launcher downloads the matching installer or Mac app archive and its signature. It checks the expected version and file digest, then verifies the update signature before installing. Keep the Mac app in Applications.
 
-If the account list is empty, check `gh auth status` and Git HTTPS access. A browser login alone may be unavailable to the app. For the legacy 0.1.11 ACL error, use the installer from [Releases](https://github.com/MaxMinsk/CodeAtlas/releases) with the correct account. See [distribution and verification](../desktop/DISTRIBUTION.md).
+If a previously selected account is unavailable, switch to **Automatic**. For the legacy 0.1.11 ACL error, use the public installer from [Releases](https://github.com/MaxMinsk/CodeAtlas/releases). See [distribution and verification](../desktop/DISTRIBUTION.md).
 
 ## Diagnostics
 

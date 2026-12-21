@@ -1,6 +1,6 @@
 # CodeAtlas roadmap
 
-The desktop app is the current priority. The repository stays private until the owner approves a separate visibility change. Preparing a build, signing a package and publishing a release are separate actions.
+The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
 ## Local review with an agent · in main after 0.8.0
 
@@ -29,6 +29,7 @@ Handbook         ⎇ main                             2d ago
 - [x] Put **Local changes** next to **Code**. Open on the selected worktree's current branch. Reuse the review file tree, unified and split diffs, full-file context and line comments. Start with **All edits** (HEAD to disk), with separate **Staged** and **Unstaged** views. Include untracked files, renames and deletions. Exclude ignored files and avoid reading through symlinks outside the worktree.
 - [x] Add **Branch changes** for agents that commit while working. Compare from the merge base with a selectable target through the working tree, including local commits. Show the base and head explicitly. Keep local review usable when no upstream exists.
 - [x] Refresh every 15 seconds while visible, or manually. Preserve selection, scroll and drafts. If HEAD or the branch changes, show what changed before moving the review. Never stage, stash, commit or push.
+- [x] Establish a local review baseline on Windows with 42,123 synthetic C# files in 422 folders, two edits and one untracked file. After one warm-up, the five-run medians were 1,114 ms for launcher discovery, 1,005 ms for the file list and 297 ms for a single patch. These timings exclude rendering.
 - [ ] Measure status latency on a large Unity checkout. Coalesce file change notifications and reuse incremental indexing for navigation through uncommitted edits.
 
 ### Hand off comments
@@ -51,7 +52,7 @@ Handbook         ⎇ main                             2d ago
 - [ ] Profile remaining Git, parsing, diagnostic and merge costs separately on real projects. Evaluate small groups of body-only edits across files, retaining assembly-wide checks for ambiguous cases.
 - [ ] On a production-size Apple Silicon project, measure cold, warm and recovered caches with 1, 2, 4 and 8 workers. Include search latency during indexing, concurrent PRs, memory pressure and return trips from Code to Review.
 
-## Preparing for public access
+## Public distribution and maintenance
 
 ### Ownership and distribution
 
@@ -67,8 +68,7 @@ Handbook         ⎇ main                             2d ago
 - [x] Add a [local source export](CONTRIBUTING.md#reviewing-a-source-snapshot) from a clean Git tree with a checksum, plus tests for ignored files, metadata and overwrite protection.
 - [x] Scan locally available Git history with Gitleaks and review identifiers. Review release descriptions and issue counts. The scan did not flag credentials. Older commits still contain internal project names.
 - [x] Keep the existing Git history for review and replace the remaining team labels in Markdown and hover fixtures with fictional examples.
-- [ ] Before changing visibility, review all refs, commit metadata, prior releases and their contents, workflow logs and artifacts, and any issue or PR attachments. Recheck the proposed public tree and its reachable history. Old commits still contain the original examples.
-- [ ] Include historical test names in that decision. The pre-0.8.0 log review found the old sample project name in 13 Actions runs. Replacing a fixture leaves previous run logs intact.
+- [x] Reviewed visible refs, author metadata, release descriptions, artifact names, issue counts and Actions logs before publication. Scanned 82 commits and 38 nonempty run logs. The owner accepted historical sample names. This did not include a binary audit of every legacy installer.
 - [x] Run pull request checks with read-only permissions and no signing jobs. Restrict packaging to main or matching version tags on main history in the upstream repository. Create draft releases only on tags, independent of visibility.
 - [ ] Confirm branch and tag protections, signing permissions, a private reporting channel and the final public release process on GitHub. Exercise a fork PR with no repository secrets.
 
@@ -81,7 +81,7 @@ Handbook         ⎇ main                             2d ago
 - [x] Omit authorization headers for anonymous GitHub release downloads and preserve explicit account selection.
 - [x] Test platform-specific updater pairs, draft and prerelease exclusion, pinned versions, size limits and download digests with synthetic GitHub metadata.
 - [ ] Verify native first launch and a signed update on Windows x64 and macOS arm64. Test public downloads without a GitHub account, plus separate access to private project repositories.
-- [ ] Obtain owner approval before opening the repository. Verify public clone, README images and downloads after publication.
+- [x] Opened the repository with owner approval. Verified an anonymous clone, both README images, all eight 0.8.0 release assets and signed package downloads through the updater for Windows and Apple Silicon without a GitHub login.
 
 ## Maintainability
 

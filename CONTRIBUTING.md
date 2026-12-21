@@ -24,7 +24,7 @@ node tests/incremental.mjs .atlas/test-backend/CodeAtlas.dll
 
 Run `npm run source:export` at the root of a clean checkout with Git supporting `git archive --mtime`. This runs the repository checks and writes a local ZIP and SHA-256 file under `.atlas/public-audit/`. It exports the committed tree without Git history, untracked files or ignored caches. Existing files with different contents are preserved. No installation of npm dependencies is required.
 
-Review the extracted files and scan them separately before sharing. Check ownership, examples, screenshots, notices, configuration and upstream URLs. The export does not redact tracked data or review the repository's earlier commits, GitHub assets or logs. See the [remaining publication checks](roadmap.md#preparing-for-public-access) and [desktop verification](desktop/DISTRIBUTION.md#choosing-a-workflow).
+Review the extracted files and scan them separately before sharing. Check ownership, examples, screenshots, notices, configuration and upstream URLs. The export does not redact tracked data or review the repository's earlier commits, GitHub assets or logs. See the [distribution checklist](roadmap.md#public-distribution-and-maintenance) and [desktop verification](desktop/DISTRIBUTION.md#choosing-a-workflow).
 
 ## Pull requests
 

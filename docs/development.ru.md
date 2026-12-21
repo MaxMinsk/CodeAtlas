@@ -6,7 +6,7 @@
 
 ## Запуск из исходников на macOS
 
-Понадобятся Git, доступ к приватному репозиторию и [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) версии 10.0.401 или более нового исправления серии 10.0.4xx. Выберите Arm64 для Apple Silicon. Node.js, Docker и база данных для запуска не нужны.
+Понадобятся Git и [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) версии 10.0.401 или более нового исправления серии 10.0.4xx. Выберите Arm64 для Apple Silicon. Node.js, Docker и база данных для запуска не нужны.
 
 ```bash
 git clone https://github.com/MaxMinsk/CodeAtlas.git

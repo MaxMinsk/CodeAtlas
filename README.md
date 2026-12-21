@@ -10,8 +10,8 @@ Read C# code, follow calls across Unity assemblies and review GitHub pull reques
 
 ## Open a project
 
-1. Install Git. On macOS drag CodeAtlas into Applications. On Windows run the installer. The desktop app includes .NET. While the repository is private, sign in to GitHub with an account that has access to download releases.
-2. In **Projects**, choose **Open folder** or **Clone from GitHub**. Under **Open Code on**, follow the current checkout or pin a revision such as `origin/develop`.
+1. Install Git and download CodeAtlas above. On macOS drag CodeAtlas into Applications. On Windows run the installer. The desktop app includes .NET. Downloads are public.
+2. In **Projects**, choose **Open folder** or **Clone from GitHub**. Select `HEAD` to follow the current checkout or pin a revision such as `origin/develop`. In 0.8.0 this setting is **Branch or ref**. In newer source builds it is **Open Code on**.
 3. For Unity, select **Unity project**. Start with **Unity references folder** empty. Click **Open project** and start browsing while the backend builds the index.
 
 | Task | Where to start |

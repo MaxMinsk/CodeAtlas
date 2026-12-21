@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {checkTable} from './agent-table.mjs'
 import {mkdirSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {spawnSync} from 'node:child_process'
@@ -87,6 +88,11 @@ class Check {
   assert(normalized.result.members.items[0].caller&&normalized.result.members.items[0].test)
   assert(normalized.result.summary.hasMore&&!normalized.result.summary.truncated)
   assert.equal(normalized.timings.captures,0)
+  checkTable(normalized,live('impact','--changed',...pin,'--table','--limit','1'))
+  checkTable(live(...impact,...pin,'--normalized','--limit','1','--offset','1'),
+    live(...impact,...pin,'--table','--limit','1','--offset','1'))
+  checkTable(live('impact','Flag.Enabled',...pin,'--compact'),live('impact','Flag.Enabled',...pin,'--table'))
+  checkTable(live('diagnostics','Checks',...pin),live('diagnostics','Checks',...pin,'--table'))
   assert(live('impact','Flag.Enabled',...pin).result.possibleConsumers.items.some(x=>x.name==='Read'))
   change('Logic/Flag.cs',flag.replace('int x) { }','int x) { x++; }'))
   assert.equal(live('snippet','Logic/Flag.cs',...pin).result.items[1].text.includes('true'),true)
@@ -128,6 +134,7 @@ class Check {
   const compare=[...impact,'--base',sha,'--ref',end,'--cache-dir',join(dir,'compare')]
   check(cmd(...compare).result)
   const cached=cmd(...compare)
+  checkTable(cmd(...compare,'--normalized'),cmd(...compare,'--table'))
   check(cached.result)
   assert.equal(cached.cache,'hit')
   assert.equal(cached.result.coverage.diagnostics.comparable,true)

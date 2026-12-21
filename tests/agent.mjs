@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {checkTable} from './agent-table.mjs'
 import {execFileSync,spawn,spawnSync} from 'node:child_process'
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,rmSync} from 'node:fs'
 import {once} from 'node:events'
@@ -103,6 +104,10 @@ try{
   assert.equal(run(false,'definition','First',...port).candidates.length,2)
   assert.deepEqual(live('calls','First','--file',source,'--line','2','--depth','2').result.items.map(e=>e.to.name),['Second','Third'])
   assert.deepEqual(live('callers','Third','--depth','2').result.items.map(e=>e.from.name),['Second','First'])
+  for(const query of [['callers','Third','--depth','2'],['usages','Third'],['trace','Game.First','Game.Third']])
+    checkTable(live(...query,'--compact'),live(...query,'--table'))
+  run(false,'diff','--table',...port)
+  assert.equal(run(false,'callers','First','--table',...port).candidates.length,2)
   const cache=['--cache-dir',join(dir,'cache')]
   assert.equal(cmd('index',...cache).source,'standalone')
   const cached=cmd('assemblies','Core',...cache)
@@ -118,6 +123,7 @@ try{
   const before=git(client,'status','--porcelain=v1')
   const staged=git(client,'ls-files','--stage')
   const local=live('changed-symbols')
+  checkTable(local,live('changed-symbols','--table'))
   assert.equal(local.changedFiles,3)
   const edits=local.result.symbols.items
   assert(edits.some(m=>m.name?.includes('Intermediate')&&m.kind==='added'))
@@ -132,6 +138,7 @@ try{
   run(false,'impact','Extra.Finish','--changed',...port)
   run(false,'impact','--changed','--local','--base','HEAD',...port)
   const batch=live('impact','--changed','--compact')
+  checkTable(live('impact','--changed','--compact','--normalized'),live('impact','--changed','--table'))
   assert.equal(batch.snapshot,local.snapshot)
   assert(batch.result.symbols.items.some(s=>s.name==='ITest'&&s.revision==='base'))
   assert(batch.result.symbols.items.some(s=>s.name==='Finish'&&s.revision==='current'))

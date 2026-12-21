@@ -90,6 +90,27 @@ Both impact commands follow interface implementations in reverse. `contracts` li
 
 `summary.hasMore` indicates at least one remaining page. `summary.truncated` means the traversal reached a safety limit. Ambiguous symbols still exit with code 2 and support `--limit` and `--offset`. Use `Type.Member` to narrow a search. `impact --changed --normalized` combines callers and tests into `members` with result-local IDs and role flags.
 
+### Spend fewer tokens on graph results
+
+If `agent --help` lists `--table`, try these commands on a large change.
+
+```sh
+atlas agent changed-symbols --table
+atlas agent impact --changed --table
+atlas agent callers Game.Save --local --depth 2 --table
+```
+
+`--table` returns JSON with `format: "table-v1"`. Read the `columns` beside each array of rows in `items` or `trace`'s `path`. For example, columns `["fileId","line","column"]` and a row `[0,17,4]` mean line 17, column 4 in `result.paths[0]`. Path IDs are zero-based and local to one response. Resolve `symbol.fileId` and `contractFileId` the same way. A missing field in a mixed page becomes a null cell. Check columns again after each `nextOffset`. Empty pages and lists of strings keep their normal shape.
+
+The flag implies `--compact` and, for `impact --changed`, `--normalized`. Check the `caller` and `test` columns in `members` and read the nested symbol fields as `symbol.name`, `symbol.revision`, etc. Direct callers and possible interface consumers remain distinct. SHA, snapshot freshness, coverage, totals, warnings and page cursors are preserved. Errors, including ambiguous candidates, stay in the standard format. Omit `--table` for timings. It also works with single-symbol `impact`, `search`, `outline`, `usages`, `implementations`, `calls`, `trace` and `diagnostics`.
+
+Run `node tests/agent-size.mjs bin/Release/net10.0/CodeAtlas.dll` after building to compare UTF-8 sizes. Append `--raw` to get each pair of JSON responses on consecutive lines for a tokenizer. One Windows run with 20 edited methods and 20 test callers measured the following complete warm-cache responses with the o200k_base tokenizer. Actual savings depend on repeated fields, paths, page size and tokenizer.
+
+| Query | Original tokens | Table tokens |
+| --- | ---: | ---: |
+| `changed-symbols` | 1,251 | 561 |
+| `impact --changed --compact --normalized` | 2,553 | 1,275 |
+
 ### Reuse one local snapshot
 
 Run the first command on a live backend. Substitute its returned `snapshot` for `ID`.
@@ -111,7 +132,7 @@ A pin reads the last retained worktree graph without looking for new edits. It r
 
 `assemblies NAME` distinguishes indexed dependencies, unindexed targets, external declarations and unresolved external references. An unknown assembly returns exit code 2.
 
-Successful CLI calls include `timings`. Live queries report backend durations there and client totals under `cliTimings`. Durations overlap. Git work can be inside discovery, cache reads inside indexing. Serialization measures JSON preparation before transport.
+Successful CLI calls in the standard format include `timings`. Live queries report backend durations there and client totals under `cliTimings`. Durations overlap. Git work can be inside discovery, cache reads inside indexing. Serialization measures JSON preparation before transport.
 
 Local indexing runs on demand. It reads tracked edits, including staged changes as they appear on disk, deletions and non-ignored untracked inputs. Git's staging area, refs and working files are left untouched. The limit for captured changes is 256 MiB. Linked input files are rejected. Local code can be stored in the existing private review delta cache. Keep it out of shared folders. A running backend reuses its last local index for the same HEAD. Supplying `--port` requires a matching HEAD on that server. Otherwise a standalone build can use the disk cache.
 

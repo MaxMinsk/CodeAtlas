@@ -29,6 +29,9 @@ sealed class AgentCli
             [--base REF --ref REF]          compare two commits instead
           trace FROM TO                     shortest static call path, --depth 1..12
           --compact                         shorter trace, calls, callers and impact edges
+          --table                           JSON rows with shared columns and file paths
+                                            implies --compact, combines changed callers/tests
+                                            omits timings (see docs/agent.md)
           --to-file PATH --to-line N --to-column N  disambiguate the trace destination
           context NAME [--budget 4000]      bounded symbol context (approximate tokens)
           changed-symbols                   compare local edits to HEAD (default)
@@ -56,7 +59,7 @@ sealed class AgentCli
     GitSource git=null!;
     static readonly HttpClient Http=new(new HttpClientHandler {AllowAutoRedirect=false,UseProxy=false}){Timeout=TimeSpan.FromMinutes(30)};
     static readonly JsonSerializerOptions Json=JsonSerializerOptions.Web;
-    static readonly string[] Switches=["--link","--browser","--standalone","--unity","--plain","--local","--compact","--changed","--normalized"];
+    static readonly string[] Switches=["--link","--browser","--standalone","--unity","--plain","--local","--compact","--changed","--normalized","--table"];
     static readonly string[] Arguments=["--repo","--file","--line","--column","--end-line","--limit","--offset","--scope",
         "--depth","--ref","--cache-dir","--unity-refs","--view","--base","--port","--desktop-bin","--body",
         "--budget","--to-file","--to-line","--to-column","--snapshot","--timeout"];
@@ -69,8 +72,10 @@ sealed class AgentCli
         try
         {
             using var metrics=new AgentMetrics();
-            var result=await new AgentCli().Execute(args);
-            output.WriteLine(metrics.Result(result).ToJsonString(Json));
+            var cli=new AgentCli();
+            var result=metrics.Result(await cli.Execute(args));
+            if(cli.Has("--table"))AgentTable.Format(result);
+            output.WriteLine(result.ToJsonString(Json));
             return 0;
         }
         catch(ArgumentException ex){output.WriteLine(JsonSerializer.Serialize(AgentApi.Failure(ex),Json));return 2;}
@@ -132,6 +137,8 @@ sealed class AgentCli
             command="impact-changes";
         }
         bool batch=command is "changed-symbols" or "impact-changes";
+        if(Has("--table")&&!AgentTable.Supports(command))
+            throw new ArgumentException("Use --table with changed-symbols, impact, search, outline, usages, implementations, calls, callers, trace or diagnostics.");
         bool compare=batch&&Has("--base");
         bool local=Has("--local")||Has("--snapshot")||batch&&!compare;
         if(Has("--normalized")&&command!="impact-changes")throw new ArgumentException("Use --normalized with impact --changed.");
@@ -153,7 +160,8 @@ sealed class AgentCli
             Number("--line"),Number("--column"),Number("--limit",1,100)??20,Number("--offset",0,1000000)??0,
             Arg("--scope")??"symbols",Number("--depth",1,command=="trace"?12:4)??(command=="trace"?6:command=="impact-changes"?3:1),
             local,destination,Arg("--to-file") is {} dest?Relative(dest):null,Number("--to-line"),Number("--to-column"),
-            Number("--budget",256,16000)??4000,Has("--compact"),Arg("--snapshot"),Has("--normalized"));
+            Number("--budget",256,16000)??4000,Has("--compact")||Has("--table"),Arg("--snapshot"),
+            Has("--normalized")||Has("--table")&&command=="impact-changes");
         var reference=Arg("--ref")??"HEAD";
         string sha=git.Resolve(reference);
         bool standalone=compare||Has("--standalone")||Has("--unity")||Has("--plain")||Has("--unity-refs")||Has("--cache-dir");

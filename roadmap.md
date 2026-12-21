@@ -2,7 +2,7 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
-## Incremental review and agent efficiency · 0.11.0 (unreleased)
+## Incremental review and agent efficiency · 0.11.0
 
 - [x] Measure [contract changes](docs/performance.md#local-contract-changes), verify concurrent requests and cold-build parity, and reuse unchanged syntax trees while rebinding consumers.
 - [ ] Replay archived edits on the same fully loaded Unity project with separate caches. Compare reference profiles, edited and dependent assemblies, exact caller and test locations, and diagnostics. Measure first checks, repeats and concurrent checks over five rounds before another agent experiment.

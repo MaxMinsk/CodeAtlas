@@ -134,6 +134,13 @@ A pin reads the last retained worktree graph without looking for new edits. It r
 
 Successful CLI calls in the standard format include `timings`. Live queries report backend durations there and client totals under `cliTimings`. Durations overlap. Git work can be inside discovery, cache reads inside indexing. Serialization measures JSON preparation before transport.
 
+- `timings.profile` reports the queried graph's reference source, matching profiles, missing DLLs, core module availability and fallback reason when available. `plain` means there is no Unity graph. Inspect `coverage` for skipped inputs and Roslyn diagnostics.
+- `waitMs` measures time in the local request queue. One concurrent request can own the build while another waits and then returns `cache: memory`. Measure their combined wall time from the first start to the last completion.
+- `preparationMs` covers the incremental file loop and compilation reuse plan. `analysisMs` covers compilation and semantic indexing. These are inclusive parts of indexing. Standalone queries can also build HEAD.
+- `timings.frontier` describes a partial build performed by this request. It is null on memory hits. `direct` includes the `structural` roots, `apiRoots` counts roots that require invalidation after comparison (null if skipped), `downstream` counts additional dependents and `saved` counts avoided rebuilds. `prepared` counts files visited. `parsed` and `syntaxReused` count newly parsed and borrowed trees in that loop. They exclude entire cached compilations and trees supplied by method edit detection.
+
+For a reproducible example see [local contract changes](performance.md#local-contract-changes).
+
 Local indexing runs on demand. It reads tracked edits, including staged changes as they appear on disk, deletions and non-ignored untracked inputs. Git's staging area, refs and working files are left untouched. The limit for captured changes is 256 MiB. Linked input files are rejected. Local code can be stored in the existing private review delta cache. Keep it out of shared folders. A running backend reuses its last local index for the same HEAD. Supplying `--port` requires a matching HEAD on that server. Otherwise a standalone build can use the disk cache.
 
 Unity projects reuse unaffected assemblies where possible. A single-assembly C# project or a changed compiler configuration may require full semantic analysis. Use `--unity` if the first assembly definition is still untracked. Check `index --local` for compiler errors, skipped inputs and reuse statistics. The Code tab and PR views keep their own committed snapshots.

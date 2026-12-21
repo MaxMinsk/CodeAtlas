@@ -105,6 +105,7 @@ sealed partial class CodeIndex
         var editsOnly = !configChanged && structural.Count==0
             ? MethodEdits.TryCreate(graph, previous, owners, changed, direct, updated, moves)
             : null;
+        int? apiRoots=null;
         if (editsOnly==null && all.Count>direct.Count)
         {
             // A consumer can only be skipped when every changed file of every upstream
@@ -117,6 +118,7 @@ sealed partial class CodeIndex
                     !AssemblyApi.Same(path,old.Lines,current,graph,moves[path]=[],allowHelpers:previous.Errors==0))
                     apiChanges.Add(owner);
             }
+            apiRoots=apiChanges.Count;
             affected.UnionWith(graph.Dependents(apiChanges));
         }
         // Keep retired units in the invalidation set to remove old incoming
@@ -130,21 +132,38 @@ sealed partial class CodeIndex
         index.Incremental = new("partial",rebuilt,active.Count-rebuilt,previous.Sha,
             changed.Count,reuse.Required.Count-rebuilt,avoided,editsOnly?.ReusedFiles ?? 0);
         Console.WriteLine($"Unity · {affected.Count} assemblies affected · {index.Incremental.Reused} reused · {avoided} saved by API comparison");
-        var parse=graph.PrepareReuse(previous.Unity, reuse.Required, affected,editsOnly?.Trees);
         var trees = new List<SyntaxTree>();
-        int done = 0;
-        foreach (var (path,lines) in files)
+        int parsed=0,syntaxReused=0;
+        using (AgentMetrics.Measure(AgentMetrics.Stage.Preparation))
         {
-            if (done++ % 100 == 0) progress(new(0,done-1,files.Count,index.LineCount,0,0,skipped){ Partial=true });
-            var owner=graph.Owner(path);
-            bool share=index.overlay!=null && !changed.Contains(path) && (editsOnly!=null ||
-                (!affected.Contains(owners.GetValueOrDefault(path)!) && !affected.Contains(owner!)));
-            index.AddFile(share?previous.Files[path]:new SourceFile(path,lines),false);
-            if (owner is {} unit && parse.Contains(unit))
-                trees.Add(editsOnly?.Trees.GetValueOrDefault(path) ?? CSharpSyntaxTree.ParseText(string.Join('\n',lines),graph.ParseOptions(path),path:path));
+            var parse=graph.PrepareReuse(previous.Unity, reuse.Required, affected,editsOnly?.Trees);
+            var unchanged=graph.UnchangedTrees(parse,changed);
+            int done = 0;
+            foreach (var (path,lines) in files)
+            {
+                if (done++ % 100 == 0) progress(new(0,done-1,files.Count,index.LineCount,0,0,skipped){ Partial=true });
+                var owner=graph.Owner(path);
+                bool share=index.overlay!=null && !changed.Contains(path) && (editsOnly!=null ||
+                    (!affected.Contains(owners.GetValueOrDefault(path)!) && !affected.Contains(owner!)));
+                index.AddFile(share?previous.Files[path]:new SourceFile(path,lines),false);
+                if (owner is not {} unit || !parse.Contains(unit)) continue;
+                if (editsOnly?.Trees.GetValueOrDefault(path) is {} edit) trees.Add(edit);
+                else if (unchanged.TryGetValue(path,out var tree))
+                {
+                    trees.Add(tree);
+                    syntaxReused++;
+                }
+                else
+                {
+                    trees.Add(CSharpSyntaxTree.ParseText(string.Join('\n',lines),graph.ParseOptions(path),path:path));
+                    parsed++;
+                }
+            }
         }
         index.UpdateTextIndex(previous,changed);
         index.Analyze(trees,options,graph,progress,diagnostics,reuse);
+        AgentMetrics.Frontier(direct.Count,structural.Count,apiRoots,affected.Count-direct.Count,avoided,
+            files.Count,parsed,syntaxReused);
         if(index.overlay==null)index.References=index.Symbols.Sum(s=>(long)s.Usages.Count);
         index.Indexed=DateTimeOffset.UtcNow;
         index.Seconds=Math.Round(timer.Elapsed.TotalSeconds,2);

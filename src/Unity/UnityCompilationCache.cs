@@ -13,9 +13,18 @@ sealed partial class UnityGraph
         private readonly long budget=Math.Min(512L*1024*1024,GC.GetGCMemoryInfo().TotalAvailableMemoryBytes/6);
         private long retained;
 
-        public CSharpCompilation? Get(string name)=>entries.GetValueOrDefault(name);
+        // Concurrent PRs and the local overlay can warm the same restored branch.
+        public CSharpCompilation? Get(string name)
+        {
+            lock (entries) return entries.GetValueOrDefault(name);
+        }
 
         public void Retain(CSharpCompilation compilation)
+        {
+            lock (entries) RetainUnderLock(compilation);
+        }
+
+        private void RetainUnderLock(CSharpCompilation compilation)
         {
             // Roslyn owns lazy caches. Limit estimated residency as well as the
             // number of retained assemblies, and stop admission under pressure.
@@ -31,7 +40,7 @@ sealed partial class UnityGraph
             // A compilation retains all transitive dependencies by reference.
             // Never retain unbudgeted objects via a cached consumer.
             foreach(var reference in compilation.ExternalReferences.OfType<CompilationReference>())
-                if (!ReferenceEquals(reference.Compilation,Get(reference.Compilation.AssemblyName!))) return;
+                if (!ReferenceEquals(reference.Compilation,entries.GetValueOrDefault(reference.Compilation.AssemblyName!))) return;
             entries.Add(compilation.AssemblyName!,compilation);
             retained+=estimate;
         }
@@ -49,6 +58,25 @@ sealed partial class UnityGraph
         borrow=null;
         edited.Clear();
         cachedAssemblies=cachedFiles=0;
+    }
+
+    // Source trees are immutable. A changed reference requires a new binding
+    // even when a consumer's own text and preprocessing options are identical.
+    public Dictionary<string,SyntaxTree> UnchangedTrees(HashSet<string> parse,HashSet<string> changed)
+    {
+        var trees=new Dictionary<string,SyntaxTree>(StringComparer.Ordinal);
+        if (borrow==null) return trees;
+        foreach (var name in parse)
+        {
+            if (borrow.Get(name) is not {} old) continue;
+            foreach (var tree in old.SyntaxTrees)
+            {
+                var path=tree.FilePath;
+                if (changed.Contains(path) || Owner(path)!=name || !tree.Options.Equals(units[name].Parse)) continue;
+                trees.Add(path,tree);
+            }
+        }
+        return trees;
     }
 
     // CodeIndex.Update only enters here after checking the compilation profile,

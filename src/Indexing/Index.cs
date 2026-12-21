@@ -141,6 +141,7 @@ sealed partial class CodeIndex(string sha)
     private void Analyze(List<SyntaxTree> trees, Options options, UnityGraph? unity, Action<Stage> progress,
         ErrorSummary diagnostics, Reuse? reuse = null)
     {
+        using var analysis=AgentMetrics.Measure(AgentMetrics.Stage.Analysis);
         var standard = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator).Where(p => Path.GetDirectoryName(p) == Path.GetDirectoryName(typeof(object).Assembly.Location));
         var settings = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,

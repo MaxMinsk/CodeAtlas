@@ -122,6 +122,29 @@ The 4-worker median improved by 3.9× in this synthetic case. The baseline varie
 dotnet run --project tests/Unit -c Release -- review-profile 1000 6 batch
 ```
 
+### Local contract changes
+
+`npm run test:backend -- agent-contracts` starts a warm HEAD in a temporary Git repository. Two simultaneous CLI calls request changed symbols and impact. The test checks that they share one build and the unchanged follow-up uses memory. An independent cold build verifies the interface outline, implementations and usages through both interface and concrete types. The fixture checks an unrelated same-name method and a concrete test caller. A separate define change must invalidate the unchanged source.
+
+For five rounds with extra consumer files in a POSIX shell, run
+
+```sh
+CODEATLAS_CONTRACT_RUNS=5 CODEATLAS_CONTRACT_FILES=1000 npm run test:backend -- agent-contracts
+```
+
+The test prints one JSON record per edit with wall times, build counters and per-command timings. Each round starts a new server with disk caching disabled. The first edit changes an interface and five implementations from int to long. The next edit renames the original method and updates two consumers. Each overlay is relative to the same committed graph.
+
+Windows x64, .NET SDK 10.0.401 Release, Node 26.14, Git-only Unity profile, 1,009 synthetic files in nine assemblies. Both prototypes used the same instrumentation on top of `ac9ca0e`. The second borrowed immutable syntax trees from the warm compilation cache. Measurements preceded the final cache locking and define regression test. The interval includes CLI process startup and ends when both requests complete. Server startup, parity checks and repeat calls are outside it.
+
+| Edit | Tree reuse | Concurrent pair, ms (all runs) | Median / max, ms | Repeat median, ms | Files parsed | Median file preparation, ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Signature | Off | 1469, 2028, 1438, 1427, 1877 | 1469 / 2028 | 489 | 1008 | 11 |
+| Signature | On | 1530, 1453, 1473, 1431, 1401 | 1453 / 1530 | 490 | 6 | 1 |
+| Rename | Off | 1387, 1382, 1455, 1404, 1391 | 1391 / 1455 | 465 | 1008 | 7 |
+| Rename | On | 1430, 1444, 1626, 1423, 1532 | 1444 / 1626 | 489 | 8 | <1 |
+
+Both edits still rebind eight assemblies. Unchanged trees save parsing but require fresh semantic checks against changed dependencies. Overall timings moved in opposite directions. This small fixture cannot establish a speedup for large projects or predict agent task duration.
+
 ### Bounded semantic model experiment
 
 A local prototype retained Roslyn semantic models between declaration and reference passes for the first 128 or 512 eligible trees, capped at 4,194,304 source characters. Three fresh processes per setting, rotated order, four workers, 3,000 files generated with `tests/unity-scale.mjs` and `--siblings 100` or `--siblings 1000`. The table shows median full indexing times.

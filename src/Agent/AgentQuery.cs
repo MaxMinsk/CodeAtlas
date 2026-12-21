@@ -23,6 +23,7 @@ sealed partial record AgentQuery(string Command,string? Value=null,string? File=
     public object Run(CodeIndex data,CodeIndex? basis=null,IEnumerable<string>? changes=null,Options? options=null)
     {
         using var measurement=AgentMetrics.Measure(AgentMetrics.Stage.Graph);
+        AgentMetrics.Profile(data.Unity);
         if(Limit is <1 or >100 || Offset is <0 or >1000000 || Depth<1 || Depth>(Command=="trace"?12:4) ||
             Line is <=0 || Column is <=0 || ToLine is <=0 || ToColumn is <=0 || Budget is <256 or >16000)
             throw new ArgumentException("Invalid limit, offset, depth, position or budget.");

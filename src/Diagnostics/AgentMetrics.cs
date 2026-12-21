@@ -27,7 +27,7 @@ sealed class AgentJournal
 
 sealed class AgentMetrics:IDisposable
 {
-    public enum Stage {Git,Discovery,Cache,Graph,Serialization,Wait,Index}
+    public enum Stage {Git,Discovery,Cache,Graph,Serialization,Wait,Analysis,Preparation,Index}
     static readonly AsyncLocal<AgentMetrics?> Current=new();
     readonly AgentMetrics? previous=Current.Value;
     readonly AgentJournal? journal;
@@ -36,7 +36,21 @@ sealed class AgentMetrics:IDisposable
     readonly int[] running=new int[(int)Stage.Index+1];
     int gitCalls,captures;
     string operation="unknown",outcome="failed";
-    object? local,impact,coverage;
+    object? local,impact,coverage,frontier,profile;
+    public static void Profile(UnityGraph? graph)
+    {
+        if (Current.Value is not {} metrics) return;
+        var health=graph?.Health;
+        metrics.profile=new {source=health?.Source??"plain",matchedProfiles=health?.MatchedProfiles,
+            responseFiles=health?.ResponseFiles,missingDlls=health?.MissingDlls,coreModule=health?.CoreModule,
+            failure=health?.Failure};
+    }
+    public static void Frontier(int direct,int structural,int? apiRoots,int downstream,int saved,
+        int prepared,int parsed,int syntaxReused)
+    {
+        if (Current.Value is {} metrics)
+            metrics.frontier=new {direct,structural,apiRoots,downstream,saved,prepared,parsed,syntaxReused};
+    }
     public AgentMetrics(AgentJournal? journal=null)
     {
         this.journal=journal;
@@ -86,7 +100,8 @@ sealed class AgentMetrics:IDisposable
     // Inclusive durations. Git can run inside discovery, and cache reads inside indexing.
     object Timing()=>new {elapsedMs=(long)Stopwatch.GetElapsedTime(start).TotalMilliseconds,
         gitMs=Ms(Stage.Git),gitCalls,discoveryMs=Ms(Stage.Discovery),captures,cacheReadMs=Ms(Stage.Cache),
-        graphMs=Ms(Stage.Graph),serializationMs=Ms(Stage.Serialization),waitMs=Ms(Stage.Wait),indexMs=Ms(Stage.Index)};
+        graphMs=Ms(Stage.Graph),serializationMs=Ms(Stage.Serialization),waitMs=Ms(Stage.Wait),indexMs=Ms(Stage.Index),
+        preparationMs=Ms(Stage.Preparation),analysisMs=Ms(Stage.Analysis),frontier,profile};
     public JsonObject Result(object result)
     {
         JsonObject node;

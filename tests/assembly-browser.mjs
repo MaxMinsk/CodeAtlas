@@ -198,6 +198,13 @@ try{
   assert.equal(hash().get('file'),contract.definition)
   assert(!hash().has('assemblies'))
   assert.deepEqual(requests,[sha],'The second open should reuse the graph of this commit')
+  // Make the initial commit details arrive after scrolling, independent of Git speed.
+  let releaseDetails
+  const delayed=new Promise(resolve=>{releaseDetails=resolve})
+  await page.route('**/api/commit?*',async route=>{
+    await delayed
+    await route.continue()
+  },{times:1})
   await page.locator('.workspaceNav [data-rv=commits]').click()
   const review=page.locator('#reviews')
   const row=id=>review.locator('[data-commit-id="'+id+'"]')
@@ -220,6 +227,10 @@ try{
     return [...list.querySelectorAll('[data-commit-id]')].find(row=>row.getBoundingClientRect().bottom>top).dataset.commitId
   })
   const visible=await firstVisible()
+  assert.notEqual(visible,sha)
+  releaseDetails()
+  await review.locator('.rv-summary').waitFor()
+  assert.equal(await firstVisible(),visible,'Late commit details must not reset the log')
   await dragPane(210)
   assert.equal(await paneWidth(),original+210)
   assert.equal(await firstVisible(),visible)

@@ -832,7 +832,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       else if(!commit)selected={...row,...data.pull,accountId:data.accountId}
       if(!cached&&!commit)cache.save(selected,data)
       if(row.number&&!preferred&&!requested)preferred=positions.last(positionKey())||''
-      listHighlight()
+      // The user may have scrolled the log while Git read the commit.
+      listHighlight(!!row.number)
       updateBadges()
       const p=data.pull
       const [title,...rest]=p?[p.title]:data.message.split('\n')
@@ -935,10 +936,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     }catch(error){if(id===detailId)work.innerHTML=note(error.message)+(commit?control('all-changes','All changes'):'')+
       control('back','Back to list')+control('retry','Retry')}
   }
-  function listHighlight(){
+  function listHighlight(reveal=true){
     for(const b of many('[data-row]'))b.classList.toggle('rv-current',!!selectedRow(rows[b.dataset.row]))
     addSkipLink()
-    find('.rv-row.rv-current')?.scrollIntoView({block:'nearest'})
+    if(reveal)find('.rv-row.rv-current')?.scrollIntoView({block:'nearest'})
   }
   function addSkipLink(){
     find('[data-rv="skip"]')?.remove()

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import {execFileSync,spawn,spawnSync} from 'node:child_process'
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,rmSync} from 'node:fs'
 import {once} from 'node:events'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
 
-const dir=mkdtempSync(join(tmpdir(),'Atlas worktree '))
+// macOS can expose the temporary folder through /var while Git reports /private/var.
+// Use the physical checkout path for both the server and the CLI.
+const dir=mkdtempSync(join(realpathSync(tmpdir()),'Atlas worktree '))
 const repo=join(dir,'Starfall'),client=join(dir,'agent')
 const exe=resolve(process.argv[2]??'bin/Release/net10.0/CodeAtlas.dll')
 const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GIT_/i.test(key))),

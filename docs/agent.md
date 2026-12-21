@@ -59,6 +59,9 @@ A new desktop project follows HEAD. Saved projects keep their selected Code snap
 ```sh
 atlas agent index --local
 atlas agent changed-symbols
+atlas agent impact --changed --compact
+atlas agent impact --changed --file Assets/Game.cs --depth 2
+atlas agent impact --changed --base origin/develop --ref HEAD
 atlas agent impact Game.CompleteMission --local --depth 2 --compact
 atlas agent trace Game.Start Score.Add --local --compact
 atlas agent context Game.CompleteMission --local --budget 1500
@@ -67,10 +70,13 @@ atlas agent changed-symbols --base origin/develop --ref HEAD
 
 | Query | Result |
 | --- | --- |
+| `impact --changed` | Batch summary of changed declarations, referencing files, assemblies, callers and candidate tests. The default compares HEAD with disk. Use `--file` to restrict the starting file and `--base` with `--ref` to compare commits. |
 | `changed-symbols` | C# member or type changes and old/new ranges in `result.symbols.items`. Filter by `--file`. Unparseable files get an explicit marker. The default compares HEAD with the current worktree. With `--base REF` it compares committed snapshots directly, with `--ref` defaulting to HEAD. For PRs use the local merge-base and head SHAs. |
 | `impact NAME` | Direct usages, implementations, files and their assemblies, plus static callers up to `--depth` (1–4). Each list is paginated independently. Verify effects at the returned locations. |
 | `trace FROM TO` | One shortest directed path in the static method graph with source locations. Default depth 6, maximum 12. Disambiguate the endpoints with `--file`, `--line`, `--column` and their `--to-*` equivalents. A missing path only rules out paths within the explored depth and known edges. |
 | `context NAME` | Declaration, containing type, nearby lines, members, calls, callers, usages and implementations. The result is capped at four UTF-8 bytes per requested token (256–16,000, default 4,000). This is a size estimate. Check `truncated` and follow up with narrower queries. |
+
+Batch results include totals in `result.summary`. Follow `nextOffset` independently for `symbols`, `tests`, `callers`, `files`, `assemblies` and `warnings`. Removed declarations and old signatures are checked against the base. Locations marked `revision: base` belong to that revision. The walk defaults to depth 3 (1–4) and limits caller discovery to 5,000 symbols per revision. Review compiler errors, skipped files and truncation before relying on results. Common NUnit, Unity Test Framework, xUnit and MSTest method attributes identify possible tests. No test runner is invoked.
 
 Use `Type.Member` when a simple name is ambiguous. `--compact` reduces repeated symbol details on graph edges. Each query stays on a single snapshot. Check `sha` (the HEAD commit) and `snapshot` (local content identity) across commands. A changed snapshot means that earlier locations may have moved.
 

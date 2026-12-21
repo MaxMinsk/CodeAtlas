@@ -30,7 +30,9 @@ Handbook         ⎇ main                             2d ago
 - [x] Add **Branch changes** for agents that commit while working. Compare from the merge base with a selectable target through the working tree, including local commits. Show the base and head explicitly. Keep local review usable when no upstream exists.
 - [x] Refresh every 15 seconds while visible, or manually. Preserve selection, scroll and drafts. If HEAD or the branch changes, show what changed before moving the review. Never stage, stash, commit or push.
 - [x] Establish a local review baseline on Windows with 42,123 synthetic C# files in 422 folders, two edits and one untracked file. After one warm-up, the five-run medians were 1,114 ms for launcher discovery, 1,005 ms for the file list and 297 ms for a single patch. These timings exclude rendering.
-- [ ] Measure status latency on a large Unity checkout. Coalesce file change notifications and reuse incremental indexing for navigation through uncommitted edits.
+- [x] Navigate the current side of local C# diffs with the local graph. Persist viewed files across sessions and clear stale marks. Show changed symbols, callers, assemblies and suggested tests in Impact and via `impact --changed`.
+- [ ] Measure status latency on a large Unity checkout and coalesce file change notifications.
+- [ ] Later, compare the current checkout with the last review visit.
 
 ### Hand off comments
 

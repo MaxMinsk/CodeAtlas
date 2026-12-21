@@ -3,6 +3,7 @@ import {patchModel} from './diff-model.js'
 import {anchorAt,localDrafts,placeNote} from './local-anchors.js'
 import {reviewFileLayout,reviewFileTree,renderFileTree,reviewFlowControls,reviewLayoutControls} from './review-files.js'
 import {reviewStream} from './review-stream.js'
+import {localGraph} from './local-graph.js'
 
 const views={all:['HEAD','Working tree'],staged:['HEAD','Index'],unstaged:['Index','Working tree'],branch:['Merge base','Working tree']}
 const statusLabel={added:'A',removed:'D',modified:'M',renamed:'R',untracked:'?',conflict:'!'}
@@ -18,6 +19,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     '<select aria-label="Compare changes"><option value="all">All edits</option><option value="staged">Staged</option><option value="unstaged">Unstaged</option><option value="branch">Branch changes</option></select>'+
     '<input aria-label="Base ref" placeholder="Base branch" hidden><button data-reload title="Refresh local changes">'+icon('refresh-cw')+'</button>'+
     '<span class="lc-meta clip"></span>'+
+    '<button data-impact disabled title="Changed symbols, affected tests and callers">'+icon('network')+'Impact</button>'+
     '<button data-notes aria-pressed="false">Comments</button><button data-agent disabled>'+icon('copy')+'Copy for agent</button></div>'+
     '<div class="lc-notice" role="status" hidden></div>'+
     '<div class="rv-filesbar"><button data-rv="toggle-files" aria-expanded="true" aria-controls="lc-tree">'+icon('list-tree')+'<span class="rv-counter">Files</span></button>'+
@@ -40,6 +42,30 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   let hideViewed=false,reviewScope
   try{continuous=localStorage.getItem('atlas.localFlow')!=='single'}catch{}
   const isFull=name=>continuous===expanded.has(name)
+  const graph=localGraph({root,esc,icon,post:(action,data,signal)=>post(action,data,signal,true),
+    jump(hit){
+      if(!state||showNotes||root.querySelector('dialog[open]')||!canLeave())return false
+      const index=state.files.findIndex(f=>f.path===hit.file&&f.status!=='removed')
+      if(index<0)return false
+      filters.value=''
+      hideViewed=false
+      path=hit.file
+      if(!isFull(path)){
+        if(continuous)expanded.add(path)
+        else expanded.delete(path)
+      }
+      renderList()
+      const focus={agent:true,path,line:hit.line,side:'RIGHT'}
+      if(stream)void stream.jump(index,focus,null,0,true)
+      else void refresh(false,focus,true)
+      return true
+    }})
+  function saveViewed(){
+    try{
+      if(viewed.size)localStorage.setItem(reviewScope,JSON.stringify([...viewed]))
+      else localStorage.removeItem(reviewScope)
+    }catch{/* A private browser may only allow in-memory review. */}
+  }
   function release(){
     stream?.dispose()
     stream=null
@@ -51,8 +77,8 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     find('.lc-notice').textContent=text
     find('.lc-notice').hidden=!text
   }
-  async function post(action,data={},signal){
-    const response=await fetch('/api/local',{method:'POST',signal,
+  async function post(action,data={},signal,graphRequest=false){
+    const response=await fetch(graphRequest?'/api/local/graph':'/api/local',{method:'POST',signal,
       headers:{'Content-Type':'application/json','X-CodeAtlas-Session':getStatus().stats.serverId},
       body:JSON.stringify({action,view:activeView,target,...(action==='list'||action==='context'?{}:{head:state.head,branch:state.branch}),...data})})
     const result=await response.json().catch(()=>null)
@@ -69,6 +95,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     request++
     controller?.abort()
     clearInterval(timer)
+    graph.reset()
     release()
     root.close()
     nav.show(prior.host,prior.view)
@@ -227,6 +254,8 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
       viewport:slot?diff:null,folds:slot?.folds,focusDraft:slot&&draftStore.load()?.target,
       file,comments,canComment:!file.binary,reviewer:{local:true},sides:{left:views[activeView][0],right:views[activeView][1]},
       focusLine:mark&&!mark.outdated?mark.line:undefined,focusSide:mark?.side,
+      navigation:!file.binary&&file.status!=='removed'&&/\.cs$/i.test(file.path)&&model.firstNewLine
+        ?graph.navigation(file.path,host):null,
       draftStore,
       onDraftChange:message=>notice(message||''),
       async onComment(comment){
@@ -264,7 +293,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
       }
     })
     stream.sync(order)
-    if(order.includes(index))await stream.jump(index,null,null,restore)
+    if(order.includes(index))await stream.jump(index,focus?.agent?focus:null,null,restore)
   }
   async function streamChanged(signal){
     const mounted=[]
@@ -295,6 +324,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
       const next=onlyFile?state:await post('list',{},signal)
       if(id!==request||diff.querySelector('.rd-composer'))return
       if(background&&state&&(next.branch!==state.branch||next.head!==state.head)){
+        graph.reset()
         notice('Checkout changed to '+next.branch+' · '+next.head.slice(0,8)+'. Refresh to review this revision.')
         return
       }
@@ -307,12 +337,22 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
       checkout=next
       onCheckout?.(next)
       state=next
-      const scope=JSON.stringify([next.reviewId,activeView,next.head,next.basis])
-      if(scope!==reviewScope){viewed.clear();reviewScope=scope}
+      if(!onlyFile&&(!background||unchanged&&stream))graph.reset()
+      graph.sync(next,activeView,target)
+      const scope='atlas.localViewed.'+next.reviewId+'.'+activeView
+      if(scope!==reviewScope){
+        viewed.clear()
+        reviewScope=scope
+        try{
+          for(const [name,version] of JSON.parse(localStorage.getItem(scope)||'[]'))viewed.set(name,version)
+        }catch{viewed.clear()}
+      }
       if(focus)hideViewed=false
       if(viewed.size){
         const versions=new Map(next.files.map(f=>[f.path,f.version]))
-        for(const [name,version] of viewed)if(versions.get(name)!==version)viewed.delete(name)
+        const previous=viewed.size
+        for(const [name,version] of viewed)if(!versions.has(name)||versions.get(name)!==version)viewed.delete(name)
+        if(previous!==viewed.size)saveViewed()
       }
       if(focus?.agent&&path!==nextPath){
         notice('The requested file is not in the current diff.')
@@ -351,7 +391,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
       if(!background){
         release()
         diff.textContent='Refresh to retry.'
-        if(!onlyFile){state=null;list.replaceChildren();agent.disabled=true}
+        if(!onlyFile){state=null;list.replaceChildren();agent.disabled=true;graph.reset()}
       }
     }finally{
       if(id===request)busy=false
@@ -384,6 +424,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     if(!entry||showNotes||!canLeave())return
     if(viewed.has(name))viewed.delete(name)
     else viewed.set(name,entry.version)
+    saveViewed()
     renderList()
     if(!stream&&hideViewed&&viewed.has(path)&&order.length)selectFile(order[0])
   }

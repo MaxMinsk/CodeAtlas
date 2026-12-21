@@ -19,7 +19,7 @@ Read C# code, follow calls across Unity assemblies and review GitHub pull reques
 | Find a file or symbol | Ctrl/⌘ K searches the current revision. Ctrl/⌘ F searches the current file or diff. |
 | Follow a method call | Hover for return types. Ctrl/⌘ click jumps to a declaration. Alt/Option click lists usages. |
 | Review a PR | Choose **Pull requests**, filter by author and select a PR or one of its commits. Once **Symbols ready** appears, navigate from the head side of the diff. |
-| Review local edits (source builds after 0.8.0) | Open **Local changes** (**Changes** on smaller screens), save comments locally and use [Copy for agent](docs/git.md#local-review) to hand off a Markdown snapshot. |
+| Review local edits (source builds after 0.8.0) | Open **Changes**, follow C# symbols, check **Impact** for affected tests, mark files viewed and use [Copy for agent](docs/git.md#local-review) to share local comments. |
 | Update the checkout (source builds after 0.8.0) | In **Code**, select the checked-out branch and use [Pull](docs/git.md#pull-the-current-branch) to confirm a fast-forward. |
 | Use a coding agent (source builds after 0.8.0) | [Run the CLI](docs/agent.md#inspect-work-in-progress) or install the [CodeAtlas skill](skills/codeatlas/SKILL.md) to inspect local edits, trace calls and query the committed graph. |
 | Comment on a line | Click **+**, check **Posting as**, then **Publish to GitHub**. This sends the comment to GitHub. |

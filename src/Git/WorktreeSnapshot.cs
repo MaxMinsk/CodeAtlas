@@ -13,10 +13,29 @@ sealed class WorktreeSnapshot(string head)
     public bool Contains(string oid)=>content.ContainsKey(oid);
     public byte[] Read(string oid)=>content[oid];
 
-    public static async Task<WorktreeSnapshot> Capture(GitSource git,Options options,string head,CancellationToken token)
+    public static async Task<WorktreeSnapshot> Capture(GitSource git,Options options,string head,CancellationToken token,bool staged=false)
     {
         var checkout=new LocalCheckout(git);
         var tree=new WorktreeSnapshot(head);
+        if(staged){
+            // Use immutable index blob IDs directly. Never run write-tree or read the working copy.
+            var rows=(await checkout.Read(token,["diff","--cached","--no-renames","--no-ext-diff","--no-textconv",
+                "--ignore-submodules=all","--raw","--no-abbrev","-z",head,"--"])).Split('\0',StringSplitOptions.RemoveEmptyEntries);
+            using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            digest.AppendData(Encoding.UTF8.GetBytes("codeatlas-staged-v1\0"+head+"\0"));
+            for(int i=0;i<rows.Length;i+=2){
+                var path=rows[i+1];
+                if(!options.Accepts(path)&&!(options.Unity&&CodeIndex.Configuration(path)))continue;
+                var fields=rows[i].Split(' ');
+                if(!GitSource.ValidFilePath(path)||fields[4]=="U"||fields[4]!="D"&&!fields[1].StartsWith("100",StringComparison.Ordinal))
+                    throw new InvalidDataException("Resolve conflicts or linked files before indexing staged edits.");
+                tree.changes.Add(path,fields[4]=="D"?null:fields[3]);
+                digest.AppendData(Encoding.UTF8.GetBytes(rows[i]+"\0"+path+"\0"));
+            }
+            if(tree.changes.Count!=0)tree.Id=Convert.ToHexStringLower(digest.GetHashAndReset());
+            if(git.Resolve("HEAD")!=head)throw new IOException("HEAD moved. Refresh changes.");
+            return tree;
+        }
         var tracked=await checkout.Read(token,["diff","--no-renames","--no-ext-diff","--no-textconv","--ignore-submodules=all","--name-only","-z",head,"--"]);
         var extra=await checkout.Read(token,["ls-files","--others","--exclude-standard","-z"]);
         long remaining=256L*1024*1024;

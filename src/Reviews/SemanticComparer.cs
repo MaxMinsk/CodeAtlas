@@ -14,7 +14,8 @@ record SemanticComparison(bool Parsed, SemanticMember[] Members, string Kind,
 internal static class SemanticComparer
 {
     public static SemanticComparison Compare(string path, string[] before, string[] after,
-        CSharpParseOptions options, CancellationToken token, SemanticBlock[]? blocks = null)
+        CSharpParseOptions options, CancellationToken token, SemanticBlock[]? blocks = null,
+        Action<MemberDeclarationSyntax?,MemberDeclarationSyntax?>? changed = null)
     {
         token.ThrowIfCancellationRequested();
         var left = new Document(before, options, path, token);
@@ -82,13 +83,17 @@ internal static class SemanticComparer
             token.ThrowIfCancellationRequested();
             pairs.TryGetValue(current, out var previous);
             var memberKind = previous == null ? "added" : Classify(previous.Span, current.Span);
+            if(memberKind is "added" or "modified")changed?.Invoke(previous?.Node,current.Node);
             result.Add(new(current.Name, memberKind, previous?.Start ?? 0, previous?.End ?? 0,
                 current.Start, current.End, false,current.StandaloneMethod && previous?.StandaloneMethod!=false));
         }
         foreach (var scope in right.Members.Where(pairs.ContainsKey).GroupBy(m => m.Container))
             MarkMoves(scope.ToArray(), pairs, result, blocks, token);
         foreach (var previous in left.Members.Where(m => !used.Contains(m)))
+        {
+            changed?.Invoke(previous.Node,null);
             result.Add(new(previous.Name, "removed", previous.Start, previous.End, 0, 0, false,previous.StandaloneMethod));
+        }
         return new(true, result.ToArray(), kind, blockKinds, right.Types.ToArray());
     }
 
@@ -150,7 +155,7 @@ internal static class SemanticComparer
     }
 
     private sealed record Member(string Container, string Label, string Signature, int Kind,
-        TextSpan Span, int Start, int End, int Index, bool StandaloneMethod)
+        TextSpan Span, int Start, int End, int Index, bool StandaloneMethod, MemberDeclarationSyntax Node)
     {
         public string Name => Label + Signature;
         public (string, int, string, string) Key(bool exact) => (Container, Kind, Label, exact ? Signature : "");
@@ -208,7 +213,7 @@ internal static class SemanticComparer
                 bool standalone=node is MethodDeclarationSyntax && start==lines.GetLineFromPosition(start).Start &&
                     Text.AsSpan(end,Math.Max(0,lines.GetLineFromPosition(end-1).End-end)).Trim().IsEmpty;
                 Members.Add(new(ns + ":" + owner, prefix + name.Label, name.Signature, node.RawKind,
-                    TextSpan.FromBounds(start, end), Line(start), Line(end - 1), Members.Count,standalone));
+                    TextSpan.FromBounds(start, end), Line(start), Line(end - 1), Members.Count,standalone,node));
             }
         }
 

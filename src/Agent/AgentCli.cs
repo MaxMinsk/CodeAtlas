@@ -21,6 +21,9 @@ sealed class AgentCli
         Read the C# graph without opening a window
           --local                           overlay current edits and new files on HEAD
           impact NAME                       usages, implementations and upstream callers
+          impact --changed                  deduplicated changes, callers and affected tests
+            [--file PATH] [--depth 1..4]    defaults to local edits and depth 3
+            [--base REF --ref REF]          compare two commits instead
           trace FROM TO                     shortest static call path, --depth 1..12
           --compact                         shorter trace, calls, callers and impact edges
           --to-file PATH --to-line N --to-column N  disambiguate the trace destination
@@ -49,7 +52,7 @@ sealed class AgentCli
     GitSource git=null!;
     static readonly HttpClient Http=new(new HttpClientHandler {AllowAutoRedirect=false,UseProxy=false}){Timeout=TimeSpan.FromMinutes(30)};
     static readonly JsonSerializerOptions Json=JsonSerializerOptions.Web;
-    static readonly string[] Switches=["--link","--browser","--standalone","--unity","--plain","--local","--compact"];
+    static readonly string[] Switches=["--link","--browser","--standalone","--unity","--plain","--local","--compact","--changed"];
     static readonly string[] Arguments=["--repo","--file","--line","--column","--end-line","--limit","--offset","--scope",
         "--depth","--ref","--cache-dir","--unity-refs","--view","--base","--port","--desktop-bin","--body",
         "--budget","--to-file","--to-line","--to-column"];
@@ -113,16 +116,22 @@ sealed class AgentCli
         }
         folder=Path.GetFullPath(Arg("--repo")??(command=="open"?value:null)??".",root);
         git=GitSource.OpenDirectory(folder);
-        bool compare=command=="changed-symbols"&&Has("--base");
-        bool local=Has("--local")||command=="changed-symbols"&&!compare;
+        if(Has("--changed")){
+            if(command!="impact"||value!=null||Has("--line")||Has("--column"))
+                throw new ArgumentException("Use impact --changed [--file PATH] without a symbol or position.");
+            command="impact-changes";
+        }
+        bool batch=command is "changed-symbols" or "impact-changes";
+        bool compare=batch&&Has("--base");
+        bool local=Has("--local")||batch&&!compare;
         if(local&&(!AgentQuery.Names.Contains(command)||Has("--base")||Has("--ref")&&Arg("--ref")!="HEAD"))
             throw new ArgumentException("Use --local only with graph commands on HEAD. Omit --base and --ref.");
         if(command=="changed-symbols"&&value!=null)throw new ArgumentException("Use --file PATH to filter changed symbols.");
         if(command=="trace"&&destination==null)throw new ArgumentException("Use trace FROM TO.");
         if(command!="trace"&&(Has("--to-file")||Has("--to-line")||Has("--to-column")))throw new ArgumentException("Destination options require trace.");
         if(Has("--to-column")&&!(Has("--to-file")&&Has("--to-line")))throw new ArgumentException("Provide --to-file and --to-line with --to-column.");
-        if(Has("--base")&&command is not ("changes" or "diff" or "changed-symbols"))
-            throw new ArgumentException("Use --base with changes, diff or changed-symbols.");
+        if(Has("--base")&&!batch&&command is not ("changes" or "diff"))
+            throw new ArgumentException("Use --base with changes, diff, impact --changed or changed-symbols.");
         if(Has("--budget")&&command!="context")throw new ArgumentException("Use --budget with context.");
         if(Arg("--file") is {} file)flags["--file"]=Relative(file);
         if(command is "diff" or "comments" or "reply")return await Local();
@@ -130,7 +139,7 @@ sealed class AgentCli
         if(command!="status"&&!AgentQuery.Names.Contains(command))throw new ArgumentException("Unknown agent command. Run agent --help.");
         var query=new AgentQuery(command,value,command is "outline" or "snippet"?Relative(Required()):Arg("--file"),
             Number("--line"),Number("--column"),Number("--limit",1,100)??20,Number("--offset",0,1000000)??0,
-            Arg("--scope")??"symbols",Number("--depth",1,command=="trace"?12:4)??(command=="trace"?6:1),
+            Arg("--scope")??"symbols",Number("--depth",1,command=="trace"?12:4)??(command=="trace"?6:command=="impact-changes"?3:1),
             local,destination,Arg("--to-file") is {} dest?Relative(dest):null,Number("--to-line"),Number("--to-column"),
             Number("--budget",256,16000)??4000,Has("--compact"));
         var reference=Arg("--ref")??"HEAD";

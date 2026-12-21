@@ -1,0 +1,96 @@
+using System.Text.Json;
+
+// Only local review can issue these requests. A token pins both sides of the
+// comparison so symbol IDs from an older render cannot resolve in a newer one.
+sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<CodeIndex,AgentWorktree> worktree)
+{
+    sealed record Request(string Action,string Head,string View,string? Target=null,string? Snapshot=null,
+        string? Path=null,int? Id=null,int Offset=0,bool Previous=false);
+    sealed record Selection(string Token,string View,string Base,CodeIndex Head,AgentWorktree.Revision Revision);
+    readonly SemaphoreSlim gate=new(1);
+    readonly LocalCheckout checkout=new(git);
+    Selection? active;
+    CodeIndex? baseline;
+    string[]? paths;
+
+    public void Map(WebApplication app,string session)
+    {
+        app.MapPost("/api/local/graph",async Task<IResult>(HttpRequest request,CancellationToken token)=>{
+            if(!LocalSession.Valid(request,session))return Results.StatusCode(403);
+            if(request.ContentLength is null or >32768)return Results.StatusCode(413);
+            try{
+                var r=await request.ReadFromJsonAsync<Request>(token);
+                if(r==null||r.View is not ("all" or "branch" or "staged" or "unstaged"))return Results.BadRequest();
+                await gate.WaitAsync(token);
+                try{return await Handle(r,token);}
+                finally{gate.Release();}
+            }
+            catch(JsonException){return Results.BadRequest();}
+            catch(Exception e) when(e is InvalidDataException or IOException or ArgumentException or InvalidOperationException or UnauthorizedAccessException){
+                return Results.Json(new {error=e.Message},statusCode:422);
+            }
+        });
+    }
+
+    CodeIndex Load(string sha,CancellationToken token){
+        if(main.Current is {} index&&index.Sha==sha)return index;
+        if(active?.Head.Sha==sha)return active.Head;
+        var job=new IndexSession(git,options,sha,"local","local",true);
+        job.Publish(sha,null,token);
+        return job.Current??throw new IOException("Could not index the comparison revision.");
+    }
+
+    async Task<IResult> Handle(Request r,CancellationToken token)
+    {
+        static IResult Stale()=>Results.Conflict(new {error="Local snapshot changed. Refresh Changes."});
+        if(r.Action=="prepare"){
+            var state=await checkout.Current(token);
+            if(state.Head!=r.Head)return Stale();
+            string basis=await checkout.Basis(state,r.View,r.Target,token);
+            while(main.Current?.Sha!=r.Head&&main.Target==r.Head&&main.Busy)
+                await Task.Delay(250,token);
+            var head=Load(state.Head,token);
+            var revision=await worktree(head).Prepare(head,token,r.View=="staged");
+            if(active?.Revision.Index!=revision.Index||active.View!=r.View||active.Base!=basis||r.View=="unstaged"){
+                active=new(Guid.NewGuid().ToString("N"),r.View,basis,head,revision);
+                baseline=null;
+                paths=null;
+            }
+            return Results.Ok(new {snapshot=active.Token,sha=revision.Index.Sha,revision.Cache,basis});
+        }
+        if(active is not {} view||view.Token!=r.Snapshot||view.Head.Sha!=r.Head||view.View!=r.View)return Stale();
+        if(r.Action=="impact"){
+            if(baseline==null){
+                if(git.Resolve("HEAD")!=r.Head)return Stale();
+                var changed=view.Revision.Tree.Paths;
+                CodeIndex prior;
+                if(r.View=="unstaged"){
+                    var staged=await new AgentWorktree(git,options).Prepare(view.Head,token,true);
+                    prior=staged.Index;
+                    changed=changed.Union(staged.Tree.Paths);
+                }else{
+                    prior=Load(view.Base,token);
+                    if(view.Base!=r.Head)changed=changed.Union(git.ChangedPaths(view.Base,r.Head));
+                }
+                paths=changed.Where(p=>!prior.Files.TryGetValue(p,out var a)||!view.Revision.Index.Files.TryGetValue(p,out var b)||
+                    !a.Lines.SequenceEqual(b.Lines)).ToArray();
+                baseline=prior;
+            }
+            var query=new AgentQuery("impact-changes",Depth:3,Limit:50,Offset:r.Offset);
+            return Results.Ok(query.Run(view.Revision.Index,baseline,paths,options));
+        }
+        var data=r.Previous?baseline:view.Revision.Index;
+        if(data==null)return Stale();
+        if(r.Action=="symbol"&&r.Id is int id&&(uint)id<data.Symbols.Count)return Results.Ok(data.Symbol(id));
+        if(r.Action=="file"&&r.Path!=null&&data.Files.TryGetValue(r.Path,out var file)){
+            var tokens=data.Tokens(file);
+            var signatures=new Dictionary<int,string>();
+            foreach(var row in tokens)
+                if(row!=null)foreach(var piece in row)
+                    if(piece is {Style:"method",Hint:>0,Id:int method}&&file.Hints[piece.Hint-1].Signature==null)
+                        signatures.TryAdd(method,data.Symbols[method].Signature);
+            return Results.Ok(new {file.Path,file.Lines,file.Hints,signatures,tokens});
+        }
+        return Results.NotFound(new {error="No indexed C# source for this location."});
+    }
+}

@@ -143,18 +143,18 @@ sealed partial record AgentQuery
         return new {baseSha=before.Sha,files=paths.Length,symbols=Page(Rows())};
     }
 
-    static Dictionary<string,(string Signature,int Line)> Types(SourceFile? file,CSharpParseOptions parse)
+    static Dictionary<string,(string Signature,int Line,BaseTypeDeclarationSyntax Node)> Types(SourceFile? file,CSharpParseOptions parse)
     {
-        var result=new Dictionary<string,(string,int)>();
+        var result=new Dictionary<string,(string,int,BaseTypeDeclarationSyntax)>();
         if(file==null)return result;
-        var root=CSharpSyntaxTree.ParseText(string.Join('\n',file.Lines),parse).GetRoot();
+        var root=CSharpSyntaxTree.ParseText(string.Join('\n',file.Lines),parse,file.Path).GetRoot();
         foreach(var type in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>()){
             var name=string.Join(".",type.AncestorsAndSelf().Reverse().Select(n=>n switch {
                 BaseNamespaceDeclarationSyntax ns=>ns.Name.ToString(),
                 BaseTypeDeclarationSyntax t=>t.Identifier.Text+(t as TypeDeclarationSyntax)?.TypeParameterList?.ToString(),
                 _=>null}).OfType<string>());
             var header=string.Join(" ",type.DescendantTokens().TakeWhile(t=>t!=type.OpenBraceToken).Select(t=>t.Text));
-            result[name]=(header,type.Identifier.GetLocation().GetLineSpan().StartLinePosition.Line+1);
+            result[name]=(header,type.Identifier.GetLocation().GetLineSpan().StartLinePosition.Line+1,type);
         }
         return result;
     }

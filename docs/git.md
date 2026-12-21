@@ -12,11 +12,15 @@ Available in source builds after 0.8.0. Open **Projects** and find the agent's w
 2. Click **+** on either side of a diff, select up to 20 consecutive visible lines and choose **Save locally**. Saved comments belong to this worktree and branch and survive a restart. Drafts stay in the current tab. Use **Comments** to revisit or resolve feedback. Review the original excerpt if its location becomes ambiguous.
 3. **Copy for agent** previews open comments, including paths, revisions and source excerpts. Confirm to write a Markdown snapshot under the worktree's Git metadata directory and copy a request with its absolute path. The agent can read it after CodeAtlas closes. Share a new snapshot for later changes. Old exports remain on disk after resolution. **Copy as text** works when the agent cannot access the same filesystem.
 
-CodeAtlas sends no local comments to GitHub. Check the preview before sharing proprietary content with any agent. The search and navigation index still represents a committed revision.
+CodeAtlas sends no local comments to GitHub. Check the preview before sharing proprietary content with any agent. **Code** stays on its selected commit.
+
+Click a C# symbol on the current side of a local diff for actions. Ctrl/Cmd+click jumps to a declaration and Alt/Option+click finds usages. **Staged** uses the Git index. The other comparisons use working files. Changed destinations open in the diff. External locations and removed declarations open in a source preview. Use Refresh after editing to update the snapshot.
+
+Choose **Impact** for a summary of the entire comparison, regardless of the file filter. Inspect changed symbols, callers, assemblies and tests reachable within three static steps. Click a method or test for its source. **Base** identifies results from the previous version. Suggested tests have not been executed by CodeAtlas. Compiler errors, dynamic calls and custom test attributes can limit coverage.
 
 The **Changes** tab between **Code** and **Pull requests** is the compact label for **Local changes**. Scroll **All files** with the current file highlighted, or select **One file** to see one full file at a time. Select **Tree** or **List**, filter paths and navigate with J/K. The layout and scroll mode persist in this browser.
 
-Use **Mark viewed** (V), **Hide viewed** and **Next unread** to track your place in the current comparison. Viewed flags last for this session. Refreshing checks Git object IDs and working file timestamps and sizes for changes.
+Use **Mark viewed** (V), **Hide viewed** and **Next unread** to track your place. This browser saves marks separately by checkout, branch and comparison mode. Refresh clears stale marks using Git object IDs and working file timestamps and sizes.
 
 Agents can open a changed file, read open comments and reply through the [agent CLI](agent.md). Refresh to see replies immediately. **Outdated** in a local thread means CodeAtlas cannot uniquely match the original snippet in the comparison. Open **Comments** to inspect the old text even after the file leaves the diff. GitHub review threads use GitHub's line information.
 

@@ -132,6 +132,11 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
     return data
   }
 
+  return {load,activate:symbolActions({path,current,jump,esc,icon,snippet,githubLink,sha,
+    resolve:id=>request('symbol/'+id,{sha})})}
+}
+
+export function symbolActions({path,current,jump,esc,icon,snippet,githubLink,sha,resolve}){
   let latest=0
   async function activate({id,action,element,line}){
     if(!current())return
@@ -157,7 +162,7 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
     }
     let symbol
     try{
-      symbol=await request('symbol/'+id,{sha})
+      symbol=await resolve(id)
     }catch{
       if(current()&&serial===latest)show('<div class="pad">Symbols unavailable. Reopen this file to refresh.</div><button data-dismiss>Close</button>')
       return
@@ -213,5 +218,5 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
       }
     }
   }
-  return {load,activate}
+  return activate
 }

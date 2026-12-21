@@ -6,6 +6,8 @@ static class AgentApi
     {
         // Drop the local delta together with its primary snapshot when HEAD moves.
         var locals=new System.Runtime.CompilerServices.ConditionalWeakTable<CodeIndex,AgentWorktree>();
+        AgentWorktree For(CodeIndex index)=>locals.GetValue(index,_=>new AgentWorktree(git,options));
+        new LocalGraph(git,options,main,For).Map(app,session);
         app.MapGet("/api/agent/status",()=>{
             var index=main.Current;
             return new {project=git.RepositoryKey,protocol=2,session,branch=main.Branch,sha=index?.Sha,
@@ -22,7 +24,7 @@ static class AgentApi
                 var query=await request.ReadFromJsonAsync<AgentQuery>(token);
                 if(query==null)return Results.BadRequest();
                 if(query.Local){
-                    var local=locals.GetValue(index,_=>new AgentWorktree(git,options));
+                    var local=For(index);
                     return Results.Json(await local.Query(query,index,"live",token));
                 }
                 return Results.Json(new {ok=true,sha,source="live",result=query.Run(index)});

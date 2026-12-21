@@ -4,6 +4,16 @@
 
 [Overview](../README.md) · [Run from source](development.md) · [Revision cache](indexing.md#review-and-history-deltas)
 
+## Local review
+
+Available in source builds after 0.8.0. Open **Projects** and find the agent's worktree by folder or branch. Up to three recently changed checkouts appear first. Click the file count or choose **Local changes** in the editor. This view follows the local checkout even when **Code** is pinned elsewhere.
+
+1. **All edits** compares HEAD with disk. **Staged** compares HEAD with the index. **Unstaged** compares the index with disk. Untracked files appear in the disk views. Ignored files are excluded. For committed work select **Branch changes**, enter the base ref and press Enter. This compares the merge base with disk.
+2. Click **+** on either side of a diff, select up to 20 consecutive visible lines and choose **Save locally**. Saved comments belong to this worktree and branch and survive a restart. Drafts stay in the current tab. Use **Comments** to revisit or resolve feedback. Review the original excerpt if its location becomes ambiguous.
+3. **Copy for agent** previews open comments, including paths, revisions and source excerpts. Confirm to write a Markdown snapshot under the worktree's Git metadata directory and copy a request with its absolute path. The agent can read it after CodeAtlas closes. Share a new snapshot for later changes. Old exports remain on disk after resolution. **Copy as text** works when the agent cannot access the same filesystem.
+
+CodeAtlas sends no local comments to GitHub. Check the preview before sharing proprietary content with any agent. The search and navigation index still represents a committed revision.
+
 ## Which revision am I reading?
 
 The branch button in the shared toolbar identifies the Code snapshot. Open **Branches** to compare it with the default index and the current checkout. CodeAtlas reads committed Git objects. Local edits stay out of the snapshot and switching views leaves your checkout untouched.

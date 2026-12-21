@@ -7,7 +7,7 @@
 ## Open a project
 
 1. Install Git. In **Projects**, choose **Open folder** and select the root of an existing clone. To start from GitHub, choose **Clone from GitHub**, supply an HTTPS URL or `owner/repository` and select a destination. Set up Git HTTPS access first for private repositories.
-2. Check **Branch or ref**. CodeAtlas reads the committed snapshot. For instance, `origin/develop` refers to the latest version of that branch fetched into this clone. Changes in your working tree remain invisible until committed.
+2. In **Open Code on**, choose **Follow checkout (HEAD)** or pin a ref such as `origin/develop`. **Code** reads the committed snapshot. In **Projects**, the branch next to each folder is the actual checkout. Click its changed-file count to [review local edits](git.md#local-review). Existing pins stay in place.
 3. Enable **Unity project** for a Unity repository. Leave **Unity references folder** empty for detection, or point it at a matching local Unity project with `Library/Bee` or an exported references folder containing `unity-references.json`. [How references work](indexing.md#external-dependencies)
 4. Choose **Open project**. You can read text while indexing continues. Select the status at the top to see progress. Closing the project window stops its backend. Removing a recent project keeps the clone on disk.
 

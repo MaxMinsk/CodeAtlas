@@ -64,11 +64,15 @@ pub(crate) fn sidecar(exe: &Path) -> Command {
 }
 
 pub fn inspect(exe: &Path, path: &str) -> Result<serde_json::Value, String> {
+    inspect_with(exe, path, "--inspect-repo")
+}
+
+pub fn inspect_with(exe: &Path, path: &str, mode: &str) -> Result<serde_json::Value, String> {
     if !Path::new(path).is_absolute() {
         return Err("Choose an absolute folder path.".into());
     }
     let result = sidecar(exe)
-        .args(["--inspect-repo", path])
+        .args([mode, path])
         .output()
         .map_err(|e| format!("Cannot inspect this directory: {e}"))?;
     if !result.status.success() {

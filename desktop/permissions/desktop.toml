@@ -6,7 +6,7 @@ commands.allow = ["desktop_theme"]
 [[permission]]
 identifier = "launcher-commands"
 description = "Manage local repositories from the bundled launcher."
-commands.allow = ["environment", "pick_folder", "inspect", "clone_repo", "open_project", "save_project", "forget_project", "update_accounts", "set_update_account", "check_update", "install_update", "open_releases"]
+commands.allow = ["environment", "checkout_activity", "pick_folder", "inspect", "clone_repo", "open_project", "save_project", "forget_project", "update_accounts", "set_update_account", "check_update", "install_update", "open_releases"]
 
 [[permission]]
 identifier = "export-diagnostics"

@@ -77,6 +77,11 @@ main>section{max-width:1120px;margin-inline:auto}
 .project-branch{display:flex;align-items:center;gap:5px;min-width:0;max-width:29%;padding:3px 6px;border-radius:4px;color:#b2c4ec;background:#293141;font-size:11px}
 .project-branch svg{width:12px;height:12px}
 .project-branch>span{overflow:hidden;text-overflow:ellipsis}
+.project-activity{display:flex;flex-direction:column;justify-content:center;align-items:end;gap:3px;width:66px;padding-right:10px;font-size:11px;color:var(--muted);white-space:nowrap}
+.project-activity button{font-size:12px;color:var(--accent);padding:1px 5px;min-height:21px;margin-right:-5px;background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.linked-worktree{width:32px;text-align:center;color:var(--muted)}
+.linked-worktree svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8}
+.project-branch{max-width:43%}
 .project-actions{display:flex;align-items:center;gap:1px;padding:0 6px;border-left:1px solid var(--stroke)}
 .no-matches{padding:18px 10px;text-align:center;color:var(--muted)}
 .empty{display:grid;justify-items:center;text-align:center;gap:8px;min-height:228px;padding:28px 18px;align-content:center;border:1px dashed #40414d;border-radius:9px;background:#202127}

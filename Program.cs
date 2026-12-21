@@ -18,6 +18,12 @@ if (args is ["--desktop-update",..] or ["--desktop-update-accounts"])
     }
     return;
 }
+if (args is ["--checkout-activity",var checkout])
+{
+    try { Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(await LocalCheckout.Activity(checkout),System.Text.Json.JsonSerializerOptions.Web)); }
+    catch (Exception ex) when (ex is not OutOfMemoryException) { Environment.ExitCode=2; }
+    return;
+}
 if (args is ["--inspect-repo",var repository])
 {
     try { Console.WriteLine(Desktop.Inspect(repository)); }
@@ -129,6 +135,7 @@ void WakeWatcher()
 using var readers=new BranchReaders();
 var updates=new BranchUpdates(git,options,main,diagnostics,WakeWatcher,app.Lifetime.ApplicationStopping);
 updates.Map(app,serverId);
+new LocalReview(git,options).Map(app,serverId);
 app.MapPost("/api/index/retry",(HttpRequest request)=>
 {
     if (!LocalSession.Valid(request,serverId)) return Results.StatusCode(403);

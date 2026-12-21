@@ -11,7 +11,7 @@ Read C# code, follow calls across Unity assemblies and review GitHub pull reques
 ## Open a project
 
 1. Install Git. On macOS drag CodeAtlas into Applications. On Windows run the installer. The desktop app includes .NET. While the repository is private, sign in to GitHub with an account that has access to download releases.
-2. In **Projects**, choose **Open folder** or **Clone from GitHub**. Set **Branch or ref** to a revision such as `origin/develop` or `HEAD`.
+2. In **Projects**, choose **Open folder** or **Clone from GitHub**. Under **Open Code on**, follow the current checkout or pin a revision such as `origin/develop`.
 3. For Unity, select **Unity project**. Start with **Unity references folder** empty. Click **Open project** and start browsing while the backend builds the index.
 
 | Task | Where to start |
@@ -19,6 +19,7 @@ Read C# code, follow calls across Unity assemblies and review GitHub pull reques
 | Find a file or symbol | Ctrl/⌘ K searches the current revision. Ctrl/⌘ F searches the current file or diff. |
 | Follow a method call | Hover for return types. Ctrl/⌘ click jumps to a declaration. Alt/Option click lists usages. |
 | Review a PR | Choose **Pull requests**, filter by author and select a PR or one of its commits. Once **Symbols ready** appears, navigate from the head side of the diff. |
+| Review local edits (source builds after 0.8.0) | Open **Local changes**, save comments locally and use [Copy for agent](docs/git.md#local-review) to hand off a Markdown snapshot. |
 | Comment on a line | Click **+**, check **Posting as**, then **Publish to GitHub**. This sends the comment to GitHub. |
 | Compare file versions | Open **History**, then select **From** and **To**. Open **Blame** for individual lines. |
 | Explore dependencies | Open **Assemblies**. Search can reveal a hidden assembly. Edit hidden prefixes under **Project settings → Assemblies**. |

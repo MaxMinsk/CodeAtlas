@@ -8,7 +8,8 @@ const config=JSON.parse(text('tauri.conf.json'))
 const launcher=config.app.security.capabilities.find(c=>c.identifier==='launcher')
 assert.deepEqual(launcher.windows,['main'])
 const allowed=new Set(launcher.permissions.flatMap(id=>acl[id]?.commands.allow??[]))
-const commands=Array.from(text('ui/launcher.js').matchAll(/invoke\('([a-z_]+)'/g),m=>m[1])
+const commands=['ui/launcher.js','ui/checkout-activity.js'].flatMap(file=>
+  Array.from(text(file).matchAll(/invoke\('([a-z_]+)'/g),m=>m[1]))
 const registered=text('src/main.rs').split('tauri::generate_handler![')[1].split(']')[0]
 for(const name of new Set([...commands,'open_project','save_project','update_accounts','set_update_account','desktop_theme'])){
   assert(allowed.has(name),'Missing launcher permission for '+name)

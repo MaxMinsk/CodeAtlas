@@ -60,6 +60,11 @@ async fn environment(app: AppHandle) -> Reply<Value> {
 }
 
 #[tauri::command]
+async fn checkout_activity(app: AppHandle, path: String) -> Reply<Value> {
+    blocking(move || backend::inspect_with(&executable(&app)?, &path, "--checkout-activity")).await
+}
+
+#[tauri::command]
 async fn pick_folder(window: WebviewWindow) -> Option<String> {
     rfd::AsyncFileDialog::new()
         .set_parent(&window)
@@ -263,7 +268,7 @@ async fn switch_project(app: AppHandle, id: String) -> Reply<()> {
             .into_iter()
             .find_map(|(project, _)| (project.path == path).then_some(project))
             .ok_or("Project not found. Open the project list again.")?;
-        open_editor(app.clone(), project).map_err(|error| {
+        open_editor(app.clone(), project, false).map_err(|error| {
             let _ = app.emit_to("main", "backend-error", error);
             "Could not open the project. Check its settings in the project launcher.".into()
         })
@@ -344,7 +349,7 @@ fn external_link(url: &Url) {
     }
 }
 
-fn open_editor(app: AppHandle, project: Project) -> Reply<()> {
+fn open_editor(app: AppHandle, project: Project, local: bool) -> Reply<()> {
     let editors = app.state::<Editors>();
     let label = format!("editor-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     {
@@ -362,6 +367,11 @@ fn open_editor(app: AppHandle, project: Project) -> Reply<()> {
                 .get_webview_window(&id)
                 .ok_or("This project is starting. Try again shortly.")?;
             let _ = window.unminimize();
+            if local {
+                window
+                    .eval("window.dispatchEvent(new Event('atlas-local-review'))")
+                    .map_err(|e| e.to_string())?;
+            }
             window.set_focus().map_err(|e| e.to_string())?;
             app.state::<Projects>().touch(&project.path)?;
             notify_recent_projects(&app);
@@ -377,7 +387,10 @@ fn open_editor(app: AppHandle, project: Project) -> Reply<()> {
     }
     diagnostics::event(&label, "opening", None);
     let opened = (|| {
-        let (server, url) = Server::start(&executable(&app)?, &project, label.clone())?;
+        let (server, mut url) = Server::start(&executable(&app)?, &project, label.clone())?;
+        if local {
+            url.set_fragment(Some("local"));
+        }
         diagnostics::event(&label, "backend-ready", None);
         app.state::<Projects>()
             .update(&project.path, Some(&project), true)?;
@@ -458,13 +471,14 @@ fn watch_server(app: AppHandle, label: String, mut server: Server) {
 }
 
 #[tauri::command]
-async fn open_project(app: AppHandle, project: Project) -> Reply<()> {
-    blocking(move || open_editor(app, project)).await
+async fn open_project(app: AppHandle, project: Project, local: Option<bool>) -> Reply<()> {
+    blocking(move || open_editor(app, project, local.unwrap_or(false))).await
 }
 
 fn main() {
     let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         environment,
+        checkout_activity,
         desktop_theme,
         pick_folder,
         inspect,
@@ -515,7 +529,8 @@ fn main() {
             if (label == "main" && editor_command)
                 || (label != "main"
                     && !(label.starts_with("editor-")
-                        && (editor_command || matches!(command, "export_diagnostics" | "desktop_theme"))))
+                        && (editor_command
+                            || matches!(command, "export_diagnostics" | "desktop_theme"))))
             {
                 return false;
             }

@@ -1,3 +1,5 @@
+import {lastChange,orderedProjects,trackCheckouts} from './checkout-activity.js'
+
 const $ = selector => document.querySelector(selector)
 const escape = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const icon = name => `<svg aria-hidden="true"><use href="./icons.svg#${name}"></use></svg>`
@@ -28,6 +30,7 @@ let state = null
 let working = false
 let updating = false
 let visibleProjects = []
+const checkouts=trackCheckouts({invoke,projects:()=>state?.git?state.projects:[],list:projectList,render:renderProjects})
 
 function message(element,text='',kind=''){
   element.textContent=text
@@ -38,7 +41,7 @@ function message(element,text='',kind=''){
 
 function defaults(project){
   return {
-    path:project.path,name:project.name,branch:project.branch||'HEAD',unity:!!project.unity,
+    path:project.path,name:project.name,branch:'HEAD',unity:!!project.unity,
     unityRefs:project.unityRefs??null,github:project.github??null,gitAuth:false,offline:false,
     watch:60,watchPrs:0,autoFetch:0,noCache:false,textOnly:false,maxKiB:1024,
     includes:[],excludes:[],defines:[]
@@ -46,9 +49,9 @@ function defaults(project){
 }
 
 function renderProjects(){
-  const records=state?.projects??[]
+  const records=orderedProjects(state?.projects??[],checkouts.activity)
   const query=filter.value.trim().toLocaleLowerCase()
-  visibleProjects=records.filter(project=>[project.name,project.path,project.branch,project.github]
+  visibleProjects=records.filter(project=>[project.name,project.path,project.branch,project.github,project.checkout?.branch]
     .some(value=>value?.toLocaleLowerCase().includes(query)))
   $('#recent').hidden=!records.length
   $('#empty').hidden=!state || !!records.length
@@ -61,12 +64,15 @@ function renderProjects(){
         <strong>${escape(project.name)}</strong>
         <span class="project-path" title="${escape(project.path)}">${escape(project.path)}</span>
       </span>
-      <span class="project-branch" title="${escape(project.branch||'HEAD')}">${icon('git-branch')}<span>${escape(project.branch||'HEAD')}</span></span>
-      ${icon('chevron-right')}
+      <span class="project-branch" title="${escape((project.checkout?'Checked out · '+project.checkout.branch+'\n':'')+'Code · '+(project.branch==='HEAD'?'Follow checkout':project.branch))}">${icon('git-branch')}<span>${escape(project.checkout?.branch||project.branch||'HEAD')}</span></span>
     </button>
+    <div class="project-activity">
+      ${project.checkout?.count?`<button data-local title="Review local changes" ${working?'disabled':''}>${project.checkout.count} ${project.checkout.count===1?'file':'files'}</button>`:''}
+      <span title="Last local change">${lastChange(project.checkout?.changed)}</span>
+    </div>
     <div class="project-actions">
       <button class="icon-button" type="button" data-edit title="Edit project settings" aria-label="Edit ${escape(project.name)}" ${working?'disabled':''}>${icon('settings')}</button>
-      <button class="icon-button" type="button" data-forget title="Remove from recent projects" aria-label="Remove ${escape(project.name)} from recent projects" ${working?'disabled':''}>${icon('x')}</button>
+      ${project.linked?'<span class="linked-worktree" title="Linked worktree">'+icon('git-fork')+'</span>':`<button class="icon-button" type="button" data-forget title="Remove from recent projects" aria-label="Remove ${escape(project.name)} from recent projects" ${working?'disabled':''}>${icon('x')}</button>`}
     </div>
   </li>`).join('') || (records.length?'<li class="no-matches">No projects match your search.</li>':'')
 }
@@ -82,6 +88,7 @@ function tools(){
 }
 
 function remember(project,opened){
+  checkouts.schedule()
   const index=state.projects.findIndex(entry=>entry.path===project.path)
   if(opened || index<0)state.projects=[project,...state.projects.filter(entry=>entry.path!==project.path)]
   else state.projects[index]=project
@@ -137,7 +144,7 @@ function editor(meta,saved=null){
         ${project.github?`<span class="repository-origin">${icon('git-fork')} ${escape(project.github)}</span>`:''}</div>
       </div>
       <div class="form-grid">
-        <label class="field"><span>Branch or ref</span><select name="branch" required>${branches.map(branch=>`<option ${branch===project.branch?'selected':''}>${escape(branch)}</option>`).join('')}</select></label>
+        <label class="field"><span>Open Code on</span><select name="branch" required>${branches.map(branch=>`<option value="${escape(branch)}" ${branch===project.branch?'selected':''}>${branch==='HEAD'?'Follow checkout (HEAD)':escape(branch)}</option>`).join('')}</select></label>
         ${seconds('watch','Refresh index (seconds)',project.watch,'0 disables local ref polling.')}
       </div>
       <div class="form-section">
@@ -351,8 +358,11 @@ projectList.addEventListener('click',event=>{
   },'Reading repository…')
   return projectTask(async()=>{
     message(backendMessage)
-    await invoke('open_project',{project:{...defaults(project),...project}})
-    remember(project,true)
+    const saved={...defaults(project),...project}
+    delete saved.checkout
+    delete saved.linked
+    await invoke('open_project',{project:saved,local:button.hasAttribute('data-local')})
+    remember(saved,true)
   },'Opening '+project.name+'…')
 })
 
@@ -458,6 +468,7 @@ async function start(){
   window.__TAURI__?.event?.listen?.('recent-projects-changed',event=>{
     if(!state || !Array.isArray(event.payload))return
     state.projects=event.payload
+    checkouts.schedule()
     renderProjects()
   })?.catch(()=>{})
   window.__TAURI__?.event?.listen?.('project-launcher-action',event=>{
@@ -473,6 +484,7 @@ async function start(){
     state=await invoke('environment')
     state.projects??=[]
     tools()
+    checkouts.schedule()
     if(automatic.checked)void checkUpdate()
   }catch(error){
     message(projectMessage,failure(error),'error')

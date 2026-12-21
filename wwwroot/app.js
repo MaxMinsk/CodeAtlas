@@ -6,6 +6,7 @@ import {createFileFind} from './file-find.js'
 import {editorKeys,shortcut} from './editor-keys.js'
 import {createReviews} from './reviews.js'
 import {workspaceNav} from './workspace-nav.js'
+import {localReview} from './local-review.js'
 import {assemblyBrowser} from './assembly-browser.js'
 import {assemblyPreferences,assemblySettings} from './assembly-preferences.js'
 import {indexLabel} from './review-navigation.js'
@@ -158,6 +159,7 @@ const fileFind=createFileFind({code,getFile:()=>file,cursor:()=>({line,col}),sho
   }
 })
 const nav=workspaceNav(icon)
+const local=localReview({nav,icon,esc,getStatus:()=>status})
 const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet,chooseReviewAccount,branches,search,
   nav,assemblies:showAssemblies})
 const keys = {'Pull requests':'Alt 9','Next / previous file in review':'J / K','Mark file viewed locally in PR':'V','Git history':'Alt 8','Search Everywhere':'Ctrl / ⌘ K','Find in File':'Ctrl / ⌘ F','Find in Files':'Ctrl / ⌘ Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
@@ -1861,7 +1863,7 @@ function monitorView(m,review){
 function showStats(){
   const s=status.stats,p=s.progress, warning=s.error||p.errors||p.skipped||s.cache.warning||s.autoFetchError
   setProjectName?.(s.name)
-  nav.snapshot(s.name,revisionBranch||reviewLabel||s.branch,status.sha,s.unityMode,status.ready)
+  nav.snapshot(s.name,revisionBranch||reviewLabel||local.label(s.branch,status.sha),status.sha,s.unityMode,status.ready)
   branchUpdates(s)
   if(revisionBranch&&s.mainBranch&&!returnRoute.has('pr')&&!returnRoute.has('commit')){
     $('#reviewBack').textContent='← '+s.mainBranch
@@ -1962,6 +1964,7 @@ async function refresh(){
     })
     if(offline){console.info('[CodeAtlas] Backend reconnected');offline=false;lastLog=''}
     if(status?.sha && (status.stats.serverId!==update.stats.serverId || update.ready && status.sha!==update.sha)){
+      if(local.active())return
       if(reviews.active()){reviews.outdated();return}
       console.info('[CodeAtlas] New server or snapshot, refreshing')
       location.reload()
@@ -2018,6 +2021,7 @@ async function start(){
   tabs=status.stats.demo?['DamageService.cs','Character.cs','CombatSystem.cs'].map(pathOf).filter(Boolean):[]
   renderSide()
   const hash=new URLSearchParams(location.hash.slice(1))
+  local.enable(!status.stats.demo,hash.has('local'))
   // A deep link to a review should not wait for the editor's file, Markdown
   // catalog or initial demo symbol lookup (and must survive a failed read).
   if(hash.has('pr')||hash.has('commit'))void reviews.fromLink(hash)

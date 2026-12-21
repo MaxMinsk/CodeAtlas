@@ -314,6 +314,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   const isDeleted = ['delete', 'deleted', 'remove', 'removed', 'd'].includes(String(file?.status).toLowerCase())
   const singleVersion = isDeleted || file?.status === 'added'
   const open = typeof onOpen === 'function' && file && !isDeleted ? button('Open in code', 'rd-open') : null
+  const local = reviewer?.local === true
   const commentable = canComment && typeof onComment === 'function' && !commentHint
   const addHeaderComment = commentable && hasLines ? button('Comment', 'rd-view rd-comment-action') : null
   const mode = element('div', 'rd-view-controls')
@@ -548,7 +549,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const error = element('div', 'rd-error')
     error.setAttribute('role', 'alert')
     const actions = element('div', 'rd-composer-actions')
-    const idleHint = demo ? 'Demo · This tab only' : shortcut('Ctrl+Enter to publish')
+    const idleHint = local ? shortcut('Local only · Ctrl+Enter to save') : demo ? 'Demo · This tab only' : shortcut('Ctrl+Enter to publish')
     const hint = element('span', 'rd-submit-hint', idleHint)
     hint.setAttribute('role', 'status')
     const cancel = button('Discard draft', 'rd-cancel')
@@ -556,7 +557,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const copy = button('Copy text', 'rd-copy')
     copy.hidden = true
     keep.disabled = true
-    const submitLabel = demo ? 'Save demo comment' : 'Publish to GitHub'
+    const submitLabel = local ? 'Save locally' : demo ? 'Save demo comment' : 'Publish to GitHub'
     const publish = element('button', 'rd-publish', submitLabel)
     publish.type = 'submit'
     publish.disabled = true
@@ -568,6 +569,19 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       actions.append(posting)
     }
     actions.append(copy, cancel, keep, publish)
+    if(local){
+      const end=element('select','lc-range')
+      end.setAttribute('aria-label','Comment range')
+      for(let n=line;n<line+20&&byLine.has(side+':'+n);n++){
+        const option=element('option','',n===line?'Line '+line:'Lines '+line+'–'+n)
+        option.value=String(n)
+        option.selected=n===restored?.target.endLine
+        end.append(option)
+      }
+      target.endLine=Number(end.value)
+      end.onchange=()=>{target.endLine=Number(end.value);if(input.value)save()}
+      if(end.length>1)form.append(end)
+    }
     form.append(label, error, actions)
     const draft = { row, side, node: form, input, trigger, hint, error, publish, keep, target, pending: false, saved: Boolean(restored) }
     composer = draft
@@ -640,11 +654,11 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       root.dataset.dirty = 'true'
       input.disabled = publish.disabled = cancel.disabled = keep.disabled = true
       form.focus({ preventScroll: true })
-      publish.textContent = demo ? 'Saving…' : 'Publishing…'
+      publish.textContent = demo || local ? 'Saving…' : 'Publishing…'
       error.textContent = ''
       try {
         const result = reply ? await onReply({ commentId: reply.id, body })
-          : await onComment({ path: file.path, line, side, body })
+          : await onComment({ path: file.path, line, side, body, ...(local?{endLine:target.endLine}:{}) })
         const cleared = !draft.saved || draftStore.save(target, '')
         if (root.firstChild !== panel) return
         if (result && !commentCards.has(commentKey(result))) updateComments([...comments, result])

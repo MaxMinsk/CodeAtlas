@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict'
+import {execFileSync,spawn} from 'node:child_process'
+import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs'
+import {once} from 'node:events'
+import {tmpdir} from 'node:os'
+import {join,resolve} from 'node:path'
+import {setTimeout as pause} from 'node:timers/promises'
+import {orderedProjects} from '../desktop/ui/checkout-activity.js'
+import {placeNote} from '../wwwroot/local-anchors.js'
+import {patchModel} from '../wwwroot/diff-model.js'
+
+const dir=mkdtempSync(join(tmpdir(),'Atlas worktree '))
+const repo=join(dir,'Starfall'),client=join(dir,'agent')
+const exe=resolve(process.argv[2]??'bin/Release/net10.0/CodeAtlas.dll')
+const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GIT_/i.test(key))),
+  GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:join(dir,'config'),GIT_AUTHOR_NAME:'Agent',
+  GIT_AUTHOR_EMAIL:'agent@example.invalid',GIT_COMMITTER_NAME:'Agent',GIT_COMMITTER_EMAIL:'agent@example.invalid'}
+const git=(cwd,...args)=>execFileSync('git',args,{cwd,env,encoding:'utf8',stdio:'pipe'}).trimEnd()
+const source='Save Game.cs'
+const change=(name,body)=>writeFileSync(join(client,name),body)
+const status=()=>git(client,'status','--porcelain=v1')
+let server,base,session
+async function launch(){
+  server=spawn('dotnet',[exe,'--desktop','--repo',client,'--offline','--no-cache','--ref','HEAD'],{env,windowsHide:true})
+  server.stderr.pipe(process.stderr)
+  let output=''
+  server.stdout.on('data',s=>output+=s)
+  for(let i=0;i<160;i++){
+    if(server.exitCode!==null)throw Error(output)
+    base=output.match(/CODEATLAS_READY (http:\/\/127\.0\.0\.1:\d+)/)?.[1]
+    if(base){
+      const info=await (await fetch(base+'/api/status')).json()
+      session=info.stats.serverId
+      if(session)return
+    }
+    await pause(100)
+  }
+  throw Error('Desktop did not start')
+}
+async function stop(){
+  if(!server||server.exitCode!==null)return
+  const exit=once(server,'exit')
+  server.stdin.end()
+  await exit
+}
+async function call(data,expected=200,auth=session){
+  const res=await fetch(base+'/api/local',{method:'POST',headers:{Origin:base,'Content-Type':'application/json','X-CodeAtlas-Session':auth},body:JSON.stringify(data)})
+  const text=await res.text()
+  assert.equal(res.status,expected,text.slice(0,200))
+  return text&&JSON.parse(text)
+}
+try{
+  git(dir,'init','-q','-b','develop',repo)
+  writeFileSync(join(repo,'.gitignore'),'ignored.*\n')
+  writeFileSync(join(repo,source),'class Game {\n    int Score = 10;\n}\n')
+  writeFileSync(join(repo,'Old.md'),'old\n')
+  writeFileSync(join(repo,'Removed.md'),'deleted\n')
+  git(repo,'add','.')
+  git(repo,'commit','-qm','Initial')
+  git(repo,'worktree','add','-qb','feature/save-game',client)
+  change('Earlier.md','first local commit\n')
+  git(client,'add','.')
+  git(client,'commit','-qm','Agent checkpoint')
+  change(source,'class Game {\n    int Score = 20;\n}\n')
+  git(client,'add',source)
+  git(client,'mv','Old.md','Moved.md')
+  git(client,'rm','-q','Removed.md')
+  change(source,'class Game {\n    int Score = 42;\n}\n')
+  change('Extra.md','untracked\n')
+  change('ignored.md','private\n')
+  const before=status()
+  const items=JSON.parse(execFileSync('dotnet',[exe,'--checkout-activity',repo],{encoding:'utf8',env}))
+  assert.equal(items.length,2)
+  const child=items.find(it=>it.branch==='feature/save-game')
+  assert.equal(child.count,4)
+  assert.equal(items.find(it=>it.branch==='develop').count,0)
+  const projects=orderedProjects([{path:items[0].path,name:'Starfall',branch:'origin/develop'}],new Map([[items[0].path,items]]))
+  assert.equal(projects.length,2)
+  assert.equal(projects.find(p=>p.linked).branch,'HEAD')
+  await launch()
+  await call({action:'list'},403,'invalid')
+  const initial=await call({action:'list'})
+  assert.equal((await call({action:'context'})).suggested,'develop')
+  assert.equal(initial.branch,'feature/save-game')
+  assert.equal(initial.files.length,4)
+  assert.equal(initial.files.find(f=>f.status==='renamed').previousPath,'Old.md')
+  const context={branch:initial.branch,head:initial.head}
+  const file=(path,view='all')=>({action:'file',...context,path,view})
+  assert.match((await call(file('Extra.md'))).patch,/\+untracked/)
+  await call(file('ignored.md'),409)
+  await call(file('../Starfall/Old.md'),400)
+  assert.match((await call(file('Removed.md'))).patch,/-deleted/)
+  assert.match((await call(file(source,'staged'))).patch,/\+.*20;/)
+  assert.match((await call(file(source,'unstaged'))).patch,/-.*20;/)
+  const branch=await call({action:'list',view:'branch',target:'develop'})
+  assert(branch.files.some(f=>f.path==='Earlier.md'))
+  const diff=await call(file(source))
+  const add={...context,action:'add',path:source,side:'RIGHT',line:2,body:'Use a named constant.',text:'    int Score = 42;',patch:diff.stamp}
+  change(source,'class Game {}\n')
+  await call(add,409)
+  change(source,'class Game {\n    int Score = 42;\n}\n')
+  const {added}=await call(add)
+  const moved={patch:'@@ -1 +5,2 @@\n+one\n+    int Score = 42;\n',stamp:'different'}
+  assert.equal(placeNote(added,moved,patchModel(moved),'all').line,6)
+  const ambiguous={...moved,patch:moved.patch.replace('+one','+    int Score = 42;')}
+  assert(placeNote(added,ambiguous,patchModel(ambiguous),'all').outdated)
+  await stop()
+  await launch()
+  assert.equal((await call({action:'list'})).notes[0].id,added.id)
+  const preview=await call({action:'preview',...context})
+  await call({action:'export',preview:'stale',...context},409)
+  const out=await call({action:'export',preview:preview.version,...context})
+  assert.equal(readFileSync(out.path,'utf8'),preview.text)
+  assert(preview.text.includes(add.body)&&preview.text.includes(source+'#L2')&&!preview.text.includes('ignored.md'))
+  assert.equal(status(),before)
+  await call({action:'resolve',id:added.id,...context})
+  await call({action:'preview',...context},409)
+  assert((await call({action:'list'})).notes[0].resolved)
+  const multi=await call({...add,endLine:3,text:add.text+'\n}'})
+  assert((await call({action:'preview',...context})).text.includes(source+'#L2-L3'))
+  await call({...context,action:'resolve',id:multi.added.id})
+  git(client,'switch','-c','feature/another')
+  await call(add,409)
+  assert.equal((await call({action:'list'})).notes.length,0)
+  git(client,'add','.')
+  git(client,'commit','-qm','Finished local work')
+  await call({...add,branch:'feature/another'},409)
+  assert.equal((await call({action:'list'})).files.length,0)
+  const complete=await call({action:'list',view:'branch',target:'develop'})
+  assert.equal(complete.files.length,5)
+  assert.notEqual(complete.head,initial.head)
+  assert.equal(readFileSync(out.path,'utf8'),preview.text)
+  assert.equal(git(repo,'status','--porcelain'),'')
+  console.log('PASS linked worktrees, staged/unstaged/branch diffs, private comments, restart and agent export')
+}finally{
+  await stop()
+  rmSync(dir,{recursive:true,force:true})
+}

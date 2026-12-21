@@ -18,6 +18,13 @@ Use the worktree the user is reviewing. Check `git rev-parse --show-toplevel` an
 
 When asked to respond, run `comments` again and check the thread for existing replies. Use `reply COMMENT_ID --body "What changed, where, and what was verified"` for each open thread. This appends a local agent reply. It never posts to GitHub or resolves a thread. Verify the returned reply ID via `comments` before retrying.
 
+## Review or explore a local change
+
+1. Run `changed-symbols` to compare the worktree against HEAD. Inspect `result.symbols.items` and use `diff PATH` to confirm intent. For committed changes use `changed-symbols --base BASE_SHA --ref HEAD_SHA`.
+2. For work in progress pass `--local` on **every** subsequent semantic query. This includes tracked edits and non-ignored new files on disk. Verify `sha` and `snapshot` across calls. Recheck after edits. `index --local` reports compiler errors, skipped files, cache state and incremental reuse. A cold build can take time.
+3. Use `impact Game.Save --local --compact` to find referring files, assemblies, callers and implementations. Use `trace Game.Start Store.Write --local --compact` for a shortest static path. Qualify ambiguous names as `Type.Member`, then use positions if needed. Use `--to-file`, `--to-line` and `--to-column` for the destination.
+4. Request `context Game.Save --local --budget 1200` for a focused summary. Prefer `--compact` for callers and calls. Confirm execution sites against code, especially method groups, interfaces and dynamic dispatch. Check missing references before interpreting an empty result.
+
 ## Query the committed graph
 
 1. Check `status`. Compare the requested SHA with the live SHA. If that revision is indexing, wait for it. Use `index` to warm or reuse the cache when needed. With no matching server, a semantic query can build the index. Use `--port N` to require an existing server. Use the same `--ref REF` for every query about a specific commit.

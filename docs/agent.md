@@ -1,6 +1,6 @@
 # CodeAtlas for coding agents
 
-Available in source builds after 0.8.0. Commands run on the computer that holds the Git worktree. Local changes and comments work without a running window or an index. Semantic queries read a **committed revision**.
+Available in source builds after 0.8.0. Commands run on the computer that holds the Git worktree. Local changes and comments work without a running window or an index. Semantic queries read a **committed revision** by default. Add `--local` to include edits on top of HEAD.
 
 ## Setup
 
@@ -51,6 +51,30 @@ atlas agent file README.md --link
 ```
 
 A new desktop project follows HEAD. Saved projects keep their selected Code snapshot. Use `commit` to inspect a specific commit. A successful desktop request confirms dispatch only. With `--link`, the response contains the route fragment and, if available, a localhost URL for this worktree. This URL depends on the server and its current selection.
+
+## Inspect work in progress
+
+```sh
+atlas agent index --local
+atlas agent changed-symbols
+atlas agent impact Game.CompleteMission --local --depth 2 --compact
+atlas agent trace Game.Start Score.Add --local --compact
+atlas agent context Game.CompleteMission --local --budget 1500
+atlas agent changed-symbols --base origin/develop --ref HEAD
+```
+
+| Query | Result |
+| --- | --- |
+| `changed-symbols` | C# member or type changes and old/new ranges in `result.symbols.items`. Filter by `--file`. Unparseable files get an explicit marker. The default compares HEAD with the current worktree. With `--base REF` it compares committed snapshots directly, with `--ref` defaulting to HEAD. For PRs use the local merge-base and head SHAs. |
+| `impact NAME` | Direct usages, implementations, files and their assemblies, plus static callers up to `--depth` (1–4). Each list is paginated independently. Verify effects at the returned locations. |
+| `trace FROM TO` | One shortest directed path in the static method graph with source locations. Default depth 6, maximum 12. Disambiguate the endpoints with `--file`, `--line`, `--column` and their `--to-*` equivalents. A missing path only rules out paths within the explored depth and known edges. |
+| `context NAME` | Declaration, containing type, nearby lines, members, calls, callers, usages and implementations. The result is capped at four UTF-8 bytes per requested token (256–16,000, default 4,000). This is a size estimate. Check `truncated` and follow up with narrower queries. |
+
+Use `Type.Member` when a simple name is ambiguous. `--compact` reduces repeated symbol details on graph edges. Each query stays on a single snapshot. Check `sha` (the HEAD commit) and `snapshot` (local content identity) across commands. A changed snapshot means that earlier locations may have moved.
+
+Local indexing runs on demand. It reads tracked edits, including staged changes as they appear on disk, deletions and non-ignored untracked inputs. Git's staging area, refs and working files are left untouched. The limit for captured changes is 256 MiB. Linked input files are rejected. Local code can be stored in the existing private review delta cache. Keep it out of shared folders. A running backend reuses its last local index for the same HEAD. Supplying `--port` requires a matching HEAD on that server. Otherwise a standalone build can use the disk cache.
+
+Unity projects reuse unaffected assemblies where possible. A single-assembly C# project or a changed compiler configuration may require full semantic analysis. Use `--unity` if the first assembly definition is still untracked. Check `index --local` for compiler errors, skipped inputs and reuse statistics. The Code tab and PR views keep their own committed snapshots.
 
 ## Query the graph
 

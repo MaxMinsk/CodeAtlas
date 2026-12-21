@@ -44,7 +44,8 @@ Handbook         ⎇ main                             2d ago
 - [x] Use the [agent CLI](docs/agent.md) and [skill](skills/codeatlas/SKILL.md) to open the desktop project, file range, local patch, PR, commit or assembly. Query the running Roslyn graph or warm the disk cache. Keep local comments and working tree diffs independent of indexing.
 - [x] Offer an explicit upstream fast-forward in Code for a clean, checked-out branch. Keep the agent commands read-only with respect to Git.
 - [x] Reuse the PR scroll and file layout controls in local review. Show outdated discussions, accept local agent replies and include them in the handoff.
-- [ ] Map changed lines to symbols and their direct callers. Separate indexed results from provisional matches on local edits.
+- [x] Build an on-demand local graph over HEAD. Support `changed-symbols`, `impact`, `trace` and bounded `context`. Check local and restored results against an independent committed build.
+- [x] Compare two agents on one controlled C# refactor. Both recovered the four-edge path and all seven callers. Warm graph access took 6 commands versus 16. The initial graph output was larger, prompting qualified lookup and compact edge output. Repeat on more tasks before generalizing.
 - [ ] Compare two indexed revisions for API and dependency changes. Benchmark compact responses against full file reads before adding an MCP adapter.
 
 ## Indexing performance

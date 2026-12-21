@@ -10,6 +10,8 @@ sealed class GitSource
 {
     private readonly string directory;
     public string Root { get; }
+    public WorktreeSnapshot? Worktree { get; init; }
+    public string GitRevision(string sha)=>Worktree?.Id==sha?Worktree.Head:sha;
     // Use the same spelling for all clone keys. Git still receives the real path.
     public string IdentityRoot { get; }
     public string RepositoryKey { get; }
@@ -149,14 +151,18 @@ sealed class GitSource
     public Dictionary<string,string> IndexBlobs(string sha,Options options)
     {
         var entries=Blobs(sha,p=>options.Accepts(p)||((IsMarkdown(p)||IsAssemblyFile(p))&&options.InScope(p)),out var docs);
-        if (entries.Keys.Any(options.Accepts))
+        if (entries.Keys.Any(options.Accepts)){
             foreach (var path in docs) entries.Remove(path);
+            if(Worktree!=null)foreach(var path in Worktree.Paths.Where(IsAssemblyFile))entries.Remove(path);
+        }
         return entries;
     }
 
     public Dictionary<string,string> Blobs(string sha, Func<string,bool> select) => Blobs(sha,select,out _);
     private Dictionary<string,string> Blobs(string sha, Func<string,bool> select,out string[] paths)
     {
+        if(Worktree is {} tree && tree.Id==sha && sha!=tree.Head)
+            return tree.Apply(Blobs(tree.Head,select,out paths),select);
         var docs=new List<string>();
         var entries = new Dictionary<string,string>(StringComparer.Ordinal);
         foreach (var row in Run("ls-tree","-rz","--full-tree",sha).Split('\0',StringSplitOptions.RemoveEmptyEntries))
@@ -245,14 +251,22 @@ sealed class GitSource
             using var stream=proc.StandardInput;
             stream.NewLine="\n";
             stream.AutoFlush=false;
-            foreach(var oid in entries.Values) await stream.WriteLineAsync(oid.AsMemory());
+            foreach(var oid in entries.Values)
+                if(Worktree?.Contains(oid)!=true)await stream.WriteLineAsync(oid.AsMemory());
         });
         using var input = new BufferedStream(proc.StandardOutput.BaseStream,65536);
         byte[] header = new byte[128], discard = new byte[32768];
         try
         {
-            foreach (var path in entries.Keys)
+            foreach (var (path,oid) in entries)
             {
+                if(Worktree?.Contains(oid)==true){
+                    var local=Worktree.Read(oid);
+                    bool fits=local.Length<=maxKiB*1024L&&local.Length<=budget;
+                    if(fits)budget-=local.Length;
+                    yield return (path,fits?local:null);
+                    continue;
+                }
                 int n = 0;
                 while (true)
                 {
@@ -305,6 +319,12 @@ sealed class GitSource
     // an addition, so no similarity analysis or checkout is needed.
     public Dictionary<string,string> ReviewTree(CodeIndex basis,string sha,Options options,out string[] changed)
     {
+        if(Worktree is {} tree&&tree.Id==sha){
+            changed=tree.Paths.ToArray();
+            if(basis.Tree==null||basis.DocumentsOnly)return IndexBlobs(sha,options);
+            var local=tree.Apply(basis.Tree,options.Accepts);
+            return local.Count>0?local:IndexBlobs(sha,options);
+        }
         var rows=Run("diff","--no-ext-diff","--no-renames","--raw","--no-abbrev","-z",basis.Sha,sha,"--")
             .Split('\0',StringSplitOptions.RemoveEmptyEntries);
         changed=new string[rows.Length/2];
@@ -344,6 +364,7 @@ sealed class GitSource
     }
 
     public string[] ChangedPaths(string previous, string sha) =>
+        Worktree?.Id==sha?Worktree.Paths.ToArray():
         Run("diff","--no-ext-diff","--no-renames","--name-only","-z",previous,sha,"--")
             .Split('\0',StringSplitOptions.RemoveEmptyEntries);
 
@@ -524,7 +545,7 @@ sealed class GitSource
     }
 
     public Revision[] History(string sha) =>
-        Run("log", "-30", "--format=%h%x09%an%x09%as%x09%s", sha, "--").Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        Run("log", "-30", "--format=%h%x09%an%x09%as%x09%s", GitRevision(sha), "--").Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(line => line.Split('\t', 4)).Select(p => new Revision(p[0],p[1],p[2],p[3])).ToArray();
 
     public List<Annotation> Blame(string sha, string file, CancellationToken token = default)

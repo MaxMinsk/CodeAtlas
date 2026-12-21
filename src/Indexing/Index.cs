@@ -122,9 +122,15 @@ sealed partial class CodeIndex(string sha)
         {
             progress(new(1,0,trees.Count,index.LineCount,0,0,index.Skipped));
             unity?.CountFiles(index.files);
-            if (trees.Count == 0) throw new InvalidDataException("No Unity sources found under Assets, .asmdef or .asmref");
-            unity?.PrepareFullIndex();
-            index.Analyze(trees,options,unity,progress,diagnostics);
+            // Local edits may remove the last Unity source, leaving only out-of-scope
+            // C# scripts. Keep their text and let changed-symbols report the deletion.
+            if (trees.Count == 0 && git.Worktree == null)
+                throw new InvalidDataException("No Unity sources found under Assets, .asmdef or .asmref");
+            if (trees.Count != 0)
+            {
+                unity?.PrepareFullIndex();
+                index.Analyze(trees,options,unity,progress,diagnostics);
+            }
         }
         index.Indexed = DateTimeOffset.UtcNow;
         index.Seconds = Math.Round(time.Elapsed.TotalSeconds,2);

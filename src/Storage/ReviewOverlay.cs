@@ -144,12 +144,15 @@ sealed partial class CodeIndex
             Calls=entry.Calls.Select(Shift).ToList(),Implementations=entry.Implementations.Select(Implementation).ToList()
         };
     }
-    public IEnumerable<object> Members(SourceFile file)
+    public IEnumerable<int> MemberIds(SourceFile file)
     {
         bool shared=overlay?.Shared(file)==true;
-        foreach(int member in file.Members)
+        foreach(int member in file.Members)yield return shared?overlay!.Map(member):member;
+    }
+    public IEnumerable<object> Members(SourceFile file)
+    {
+        foreach(int id in MemberIds(file))
         {
-            int id=shared?overlay!.Map(member):member;
             var s=Symbols[id];
             yield return new {declaration=s.Id==id?s.Declaration:s.Declaration with {Id=id},
                 count=s.Usages.Count,implementations=s.Implementations.Count};

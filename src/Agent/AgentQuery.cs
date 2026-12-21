@@ -1,9 +1,11 @@
 // Shared by one-shot commands and the already running project. IDs belong to
 // one index only. Prefer a file and source position when saving a location.
-sealed record AgentQuery(string Command,string? Value=null,string? File=null,int? Line=null,int? Column=null,
-    int Limit=20,int Offset=0,string Scope="symbols",int Depth=1)
+sealed partial record AgentQuery(string Command,string? Value=null,string? File=null,int? Line=null,int? Column=null,
+    int Limit=20,int Offset=0,string Scope="symbols",int Depth=1,bool Local=false,string? Destination=null,
+    string? ToFile=null,int? ToLine=null,int? ToColumn=null,int Budget=4000,bool Compact=false)
 {
-    public static readonly string[] Names=["index","search","outline","snippet","definition","usages","implementations","calls","callers","assemblies"];
+    public static readonly string[] Names=["index","search","outline","snippet","definition","usages","implementations","calls","callers","assemblies",
+        "impact","trace","context","changed-symbols"];
     public static object Summary(CodeIndex data)=>new {files=data.Files.Count,symbols=data.Symbols.Count,
         references=data.References,errors=data.Errors,skipped=data.Skipped,assemblies=data.Unity?.Summary.Assemblies,
         data.DocumentsOnly,data.Indexed};
@@ -17,10 +19,15 @@ sealed record AgentQuery(string Command,string? Value=null,string? File=null,int
         var page=records.Skip(Offset).Take(Limit+1).ToArray();
         return new {symbol,items=page.Take(Limit),nextOffset=page.Length>Limit?(int?)(Offset+Limit):null};
     }
-    public object Run(CodeIndex data)
+    public object Run(CodeIndex data,CodeIndex? basis=null,IEnumerable<string>? changes=null,Options? options=null)
     {
-        if(Limit is <1 or >100 || Offset is <0 or >1000000 || Depth is <1 or >4 || Line is <=0 || Column is <=0)
-            throw new ArgumentException("Invalid range. Limit 1–100, offset 0–1000000, depth 1–4, positions start at 1.");
+        if(Limit is <1 or >100 || Offset is <0 or >1000000 || Depth<1 || Depth>(Command=="trace"?12:4) ||
+            Line is <=0 || Column is <=0 || ToLine is <=0 || ToColumn is <=0 || Budget is <256 or >16000)
+            throw new ArgumentException("Invalid limit, offset, depth, position or budget.");
+        if(Command=="changed-symbols"){
+            if(basis==null||changes==null||options==null)throw new ArgumentException("Select a baseline for changed-symbols.");
+            return ChangedSymbols(basis,data,changes,options);
+        }
         if(Command=="index")return Summary(data);
         if(Command=="assemblies")
         {
@@ -38,38 +45,53 @@ sealed record AgentQuery(string Command,string? Value=null,string? File=null,int
         if(Command is "outline" or "snippet")
         {
             if(file==null)throw new ArgumentException("Supply the path of an indexed file.");
-            if(Command=="outline")return Page(file.Members.Select(id=>Brief(data.Symbol(id))));
+            if(Command=="outline")return Page(data.MemberIds(file).Select(id=>Brief(data.Symbol(id))));
             int first=Line??1;
             if(first>file.Lines.Length)throw new ArgumentException("Line outside file.");
             return Page(file.Lines.Skip(first-1).Select((text,i)=>new {line=first+i,text=Clip(text)}));
         }
         if(!Names.Contains(Command))throw new ArgumentException("Unknown query.");
-        SymbolEntry symbol;
-        if(file!=null&&Line is int row&&Column is int col)
-        {
-            if(row>file.Lines.Length)throw new ArgumentException("Line outside file.");
-            var piece=data.Tokens(file)[row-1]?.FirstOrDefault(p=>p.Start<=col-1&&p.Start+p.Length>=col);
-            if(piece?.Id is not int id)throw new ArgumentException("No indexed symbol at this position.");
-            symbol=data.Symbol(id);
-        }
-        else
-        {
-            if(string.IsNullOrWhiteSpace(Value)&&!(file!=null&&Line!=null))
-                throw new ArgumentException("Supply a symbol name or --file and --line (optionally --column).");
-            var candidates=data.Symbols.Where(s=>(Value==null||s.Name==Value||s.Signature==Value)&&
-                (File==null||s.Declaration.File==File)&&(Line==null||s.Declaration.Line==Line)).Take(21).ToArray();
-            if(candidates.Length==0)throw new ArgumentException("No matching symbol. Use search or specify a source position.");
-            if(candidates.Length>1)throw new Ambiguous(candidates.Take(20).Select(Brief).ToArray());
-            symbol=data.Symbol(candidates[0].Id);
-        }
+        var symbol=Resolve(data);
         var source=Brief(symbol);
         return Command switch {
             "definition"=>source,
             "usages"=>Page(symbol.Usages.Select(Location),source),
             "implementations"=>Page(symbol.Implementations.Select(Location),source),
             "calls" or "callers"=>Page(Trace(data,symbol),source),
+            "impact"=>Impact(data,symbol),
+            "trace"=>ShortestPath(data,symbol,(this with {File=ToFile,Line=ToLine,Column=ToColumn,Value=Destination}).Resolve(data)),
+            "context"=>Context(data,symbol),
             _=>throw new ArgumentException("Unknown query.")
         };
+    }
+
+    SymbolEntry Resolve(CodeIndex data)
+    {
+        var file=File==null?null:data.Files.GetValueOrDefault(File);
+        if(File!=null&&file==null)throw new ArgumentException("File is absent from this index.");
+        if(file!=null&&Line is int row&&Column is int col)
+        {
+            if(row>file.Lines.Length)throw new ArgumentException("Line outside file.");
+            var piece=data.Tokens(file)[row-1]?.FirstOrDefault(p=>p.Start<=col-1&&p.Start+p.Length>=col);
+            if(piece?.Id is not int id)throw new ArgumentException("No indexed symbol at this position.");
+            return data.Symbol(id);
+        }
+        else
+        {
+            if(string.IsNullOrWhiteSpace(Value)&&!(file!=null&&Line!=null))
+                throw new ArgumentException("Supply a symbol name or --file and --line (optionally --column).");
+            var qualifier=Value?.LastIndexOf('.')??-1;
+            string? member=qualifier>0?Value![(qualifier+1)..]:null;
+            var candidates=Enumerable.Range(0,data.Symbols.Count).Where(id=>{
+                var s=data.Symbols[id];
+                if(File!=null&&s.Declaration.File!=File||Line!=null&&s.Declaration.Line!=Line)return false;
+                return Value==null||s.Name==Value||s.Signature==Value||
+                    (member==s.Name&&Qualified(data,s).EndsWith("."+Value,StringComparison.Ordinal));
+            }).Take(21).ToArray();
+            if(candidates.Length==0)throw new ArgumentException("No matching symbol. Use search or specify a source position.");
+            if(candidates.Length>1)throw new Ambiguous(candidates.Take(20).Select(id=>Brief(data.Symbols[id])).ToArray());
+            return data.Symbol(candidates[0]);
+        }
     }
 
     // The index stores outgoing method references. For the reverse direction
@@ -83,32 +105,32 @@ sealed record AgentQuery(string Command,string? Value=null,string? File=null,int
         {
             if(current.Distance>=Depth)continue;
             var from=current.Symbol;
-            foreach(var (next,site) in Neighbors(from))
+            foreach(var (next,site) in Neighbors(data,from,Command=="calls"))
             {
                 if(!seen.Add(next.Id))continue;
                 if(seen.Count>5000)throw new ArgumentException("Graph traversal exceeded 5,000 symbols. Narrow the query.");
                 var (caller,callee)=Command=="calls"?(from,next):(next,from);
-                yield return new {depth=current.Distance+1,from=Brief(caller),to=Brief(callee),site=Location(site)};
+                yield return Edge(caller,callee,site,current.Distance+1);
                 if(current.Distance+1<Depth)queue.Enqueue((next,current.Distance+1));
             }
         }
-        IEnumerable<(SymbolEntry,Hit)> Neighbors(SymbolEntry symbol)
+    }
+    static IEnumerable<(SymbolEntry,Hit)> Neighbors(CodeIndex data,SymbolEntry symbol,bool outgoing)
+    {
+        if(outgoing)
         {
-            if(Command=="calls")
+            foreach(var edge in symbol.Calls)
+                if(edge.Id is int id)yield return (data.Symbol(id),edge);
+            yield break;
+        }
+        foreach(var path in symbol.Usages.Select(h=>h.File).Distinct())
+        {
+            if(!data.Files.TryGetValue(path,out var source))continue;
+            foreach(int id in data.MemberIds(source))
             {
-                foreach(var edge in symbol.Calls)
-                    if(edge.Id is int id)yield return (data.Symbol(id),edge);
-                yield break;
-            }
-            foreach(var path in symbol.Usages.Select(h=>h.File).Distinct())
-            {
-                if(!data.Files.TryGetValue(path,out var source))continue;
-                foreach(int id in source.Members)
-                {
-                    var caller=data.Symbol(id);
-                    foreach(var hit in caller.Calls)
-                        if(hit.Id==symbol.Id&&hit.File==path){yield return (caller,hit);break;}
-                }
+                var caller=data.Symbol(id);
+                foreach(var hit in caller.Calls)
+                    if(hit.Id==symbol.Id&&hit.File==path){yield return (caller,hit);break;}
             }
         }
     }

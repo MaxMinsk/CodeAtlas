@@ -164,6 +164,11 @@ static void CheckSnapshots()
     }
 }
 
+if (args is ["worktree-parity", var checkout, var reference])
+{
+    await WorktreeProbe.Run(checkout,reference);
+    return;
+}
 if (args is ["review-profile", var files, var rounds, ..var mode] && mode is [] or ["single"] or ["body"] or ["preview"])
 {
     ReviewProbe.Run(int.Parse(files), int.Parse(rounds), mode.Length == 1, mode is ["body"] or ["preview"], mode is ["preview"]);

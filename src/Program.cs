@@ -140,7 +140,7 @@ void WakeWatcher()
 using var readers=new BranchReaders();
 var updates=new BranchUpdates(git,options,main,diagnostics,WakeWatcher,app.Lifetime.ApplicationStopping);
 updates.Map(app,serverId);
-if(!options.Demo)AgentApi.Map(app,git,main,serverId);
+if(!options.Demo)AgentApi.Map(app,git,main,serverId,options);
 new LocalReview(git,options).Map(app,serverId);
 app.MapPost("/api/index/retry",(HttpRequest request)=>
 {

@@ -2,11 +2,13 @@ using System.Text.Json;
 
 static class AgentApi
 {
-    public static void Map(WebApplication app,GitSource git,IndexSession main,string session)
+    public static void Map(WebApplication app,GitSource git,IndexSession main,string session,Options options)
     {
+        // Drop the local delta together with its primary snapshot when HEAD moves.
+        var locals=new System.Runtime.CompilerServices.ConditionalWeakTable<CodeIndex,AgentWorktree>();
         app.MapGet("/api/agent/status",()=>{
             var index=main.Current;
-            return new {project=git.RepositoryKey,protocol=1,session,branch=main.Branch,sha=index?.Sha,
+            return new {project=git.RepositoryKey,protocol=2,session,branch=main.Branch,sha=index?.Sha,
                 main.Target,main.Busy,progress=main.Percent,ready=index!=null,failed=main.Failure!=null,
                 cache=main.DiskStatus.State,summary=index==null?null:AgentQuery.Summary(index)};
         });
@@ -19,9 +21,15 @@ static class AgentApi
             {
                 var query=await request.ReadFromJsonAsync<AgentQuery>(token);
                 if(query==null)return Results.BadRequest();
+                if(query.Local){
+                    var local=locals.GetValue(index,_=>new AgentWorktree(git,options));
+                    return Results.Json(await local.Query(query,index,"live",token));
+                }
                 return Results.Json(new {ok=true,sha,source="live",result=query.Run(index)});
             }
             catch(ArgumentException error){return Results.Json(Failure(error),statusCode:400);}
+            catch(Exception e) when(e is InvalidDataException or IOException or UnauthorizedAccessException or InvalidOperationException)
+            {return Results.Json(new {ok=false,error=e.Message},statusCode:422);}
             catch(JsonException){return Results.BadRequest();}
         });
     }

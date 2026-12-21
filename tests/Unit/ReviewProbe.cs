@@ -96,11 +96,21 @@ internal static class ReviewProbe
                 full.Symbols.Single(s => s.Name == "IValue").Implementations.Count != files + 1)
                 throw new InvalidOperationException("Expected ID shifts, shared calls and interface implementations");
 
-            void Verify(CodeIndex index)
+            void Verify(CodeIndex index,UnityGraph graph)
             {
+                // Match IndexSession.Publish after both compilation and deserialization.
+                index.Unity=graph;
                 if (index.References != full.References || index.Errors != full.Errors ||
                     index.Symbols.Count != full.Symbols.Count || index.Files.Count != full.Files.Count)
                     throw new InvalidOperationException("Different review totals");
+                foreach (var query in new[]{
+                    new AgentQuery("outline","Contract.cs","Assets/ZShared/Contract.cs"),
+                    new AgentQuery("impact","Source.Next",Depth:2),
+                    new AgentQuery("trace",$"Client{edit}.Read","Assets/AClient/Client"+edit+".cs",Destination:"Source.Next")
+                }){
+                    if(JsonSerializer.Serialize(query.Run(full))!=JsonSerializer.Serialize(query.Run(index)))
+                        throw new InvalidOperationException("CLI graph mismatch after ID shift: "+query.Command);
+                }
                 foreach (var expected in full.Symbols)
                 {
                     var actual = index.Symbol(expected.Id);
@@ -146,14 +156,14 @@ internal static class ReviewProbe
                     throw new InvalidOperationException("Expected exactly one rebuilt assembly");
                 if (bound != (body ? 1 : files) || result.Incremental.ReusedFilesInAssembly != (body ? files : 0))
                     throw new InvalidOperationException($"Unexpected binding scope for {files} callers: {bound} files");
-                Verify(result);
+                Verify(result,graph);
                 if (measure) Console.WriteLine($"REVIEW_PROBE {workers} {timer.ElapsedMilliseconds} {bound} {declarations} {references-declarations} {timer.ElapsedMilliseconds-references}");
                 if (review && rounds == 0)
                 {
                     using var bytes = new MemoryStream();
                     result.WriteSnapshot(bytes, "review", parent);
                     bytes.Position = 0;
-                    Verify(CodeIndex.ReadSnapshot(bytes, "review", head, git, parent));
+                    Verify(CodeIndex.ReadSnapshot(bytes, "review", head, git, parent),graph);
                 }
                 if (IndexProbe.Digest(parent) != before) throw new InvalidOperationException("Review changed base data");
             }

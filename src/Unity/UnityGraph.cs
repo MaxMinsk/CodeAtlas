@@ -193,7 +193,7 @@ sealed partial class UnityGraph
             var relative=Path.GetRelativePath(git.Root,candidate).Replace('\\','/');
             var prefix=relative=="." ? "" : relative+"/";
             if (!File.Exists(Path.Combine(candidate,"unity-references.json")) &&
-                git.Run("--literal-pathspecs","ls-tree","-z",sha,"--",prefix+"Library/Bee").Length==0)
+                git.Run("--literal-pathspecs","ls-tree","-z",git.GitRevision(sha),"--",prefix+"Library/Bee").Length==0)
                 folderPath=candidate;
         }
         // Desktop remembers the imported project directory. Cleaning Library

@@ -451,11 +451,10 @@ sealed partial class UnityGraph
         foreach (var unit in compilationOrder)
         {
             if (required != null && !required.Contains(unit.Name)) continue;
-            if (edited?.AssemblyName==unit.Name)
+            if (edited.Remove(unit.Name,out var replacement))
             {
-                built.Add(unit.Name,edited);
-                if (!review) branchCache.Retain(edited);
-                edited=null;
+                built.Add(unit.Name,replacement);
+                if (!review) branchCache.Retain(replacement);
                 continue;
             }
             if (stable?.Contains(unit.Name)==true && borrow?.Get(unit.Name) is {} cached)

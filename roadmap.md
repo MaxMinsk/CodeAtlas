@@ -2,6 +2,13 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
+## Incremental review and agent efficiency · 0.11.0 (unreleased)
+
+- [x] Preserve the scroll position in Commits when details arrive late. Cover dragging the separator after scrolling.
+- [x] Rebind a small batch of method edits across Unity assemblies. Verify fresh graph parity, cached deltas and fallback for mixed edits. [Batch measurements](docs/performance.md#editing-several-method-bodies)
+- [x] Add opt-in [table output](docs/agent.md#spend-fewer-tokens-on-graph-results) to the agent CLI. Compare response sizes and verify paths, roles, coverage and page cursors.
+- [x] Separate Git blob reading, Unity compilation planning and incremental file selection. Exercise malformed Git streams, cycles, inactive dependencies and symbol ID changes across edits.
+
 ## Agent field feedback · 0.10.0
 
 - [x] Add Index health and Agent activity to Backend statistics, including filters and source navigation.
@@ -70,7 +77,7 @@ Handbook         ⎇ main                             2d ago
 - [x] Compare pipelined Git reads and parsing with the existing streaming pass. Retain the current stream after measuring three layouts.
 - [x] Measure bounded Roslyn model retention. Keep per-pass models after testing limits of 128 and 512. Isolate graph writes and parallelize files during incremental Unity updates. [Review measurements](docs/performance.md#incremental-unity-reviews)
 - [x] Measure [a single method edit](docs/performance.md#editing-a-method-body) with and without a ready PR preview. Rebind one file when declarations are unchanged. Reuse a matching compilation when available and compare with a fresh graph and a disk-restored delta.
-- [ ] Profile remaining Git, parsing, diagnostic and merge costs separately on real projects. Evaluate small groups of body-only edits across files, retaining assembly-wide checks for ambiguous cases.
+- [ ] Profile remaining Git, parsing, diagnostic and merge costs separately on real projects. Validate the batch limit against real Unity reviews.
 - [ ] On a production-size Apple Silicon project, measure cold, warm and recovered caches with 1, 2, 4 and 8 workers. Include search latency during indexing, concurrent PRs, memory pressure and return trips from Code to Review.
 
 ## Public distribution and maintenance

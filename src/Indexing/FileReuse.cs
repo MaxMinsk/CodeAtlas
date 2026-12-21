@@ -2,36 +2,48 @@ sealed partial class CodeIndex
 {
     private sealed partial class Reuse
     {
-        private (int Start, int Count) oldFile, newFile;
+        private readonly List<(int Old, int Current)> replacements = [];
 
-        // The compiler still sees every source file. Only the declaration and
-        // reference passes are restricted to the edited syntax tree.
-        public void DeclareFile(string name, Action declare)
+        // Merge declarations in compilation order, even when workers finish
+        // out of order. Borrow each gap as a contiguous range of old IDs.
+        public sealed class DeclarationMerge(Reuse reuse, int start, int end)
         {
-            int first, end;
-            if (next.overlay != null)
+            private int cursor = start;
+
+            public void BeforeFile(string path)
             {
-                var part = previous.directory!.Assemblies[name];
-                first = part.Start;
-                end = first + part.Count;
+                var symbols = reuse.Previous.Symbols;
+                int first = cursor;
+                while (cursor < end && symbols[cursor].Declaration.File != path) cursor++;
+                if (cursor == end) throw new InvalidDataException("Missing file declarations");
+                reuse.RetainRange(first, cursor - first);
+                reuse.RecordReplacement(cursor);
+                while (cursor < end && symbols[cursor].Declaration.File == path) cursor++;
             }
-            else
+
+            public void Finish() => reuse.RetainRange(cursor, end - cursor);
+        }
+
+        private void RecordReplacement(int old) => replacements.Add((old, next.Symbols.Count));
+
+        public DeclarationMerge? StartAssembly(string name)
+        {
+            if (Edits == null) return null;
+            var part = previous.directory?.Assemblies[name];
+            int first = part?.Start ?? groups![name].First().Id;
+            int end = part != null ? first + part.Count : groups![name].Last().Id + 1;
+            return new(this, first, end);
+        }
+
+        private IEnumerable<SymbolEntry> EditedSymbols(CodeIndex index)
+        {
+            foreach (var pair in replacements)
             {
-                var symbols = groups![name];
-                first = symbols.First().Id;
-                end = symbols.Last().Id + 1;
+                int start = index == previous ? pair.Old : pair.Current;
+                string path = index.Symbols[start].Declaration.File;
+                for (int i = start; i < index.Symbols.Count && index.Symbols[i].Declaration.File == path; i++)
+                    yield return index.Symbols[i];
             }
-            int start = first;
-            while (start < end && previous.Symbols[start].Declaration.File != Edit!.FilePath) start++;
-            if (start == end) throw new InvalidDataException("Missing file declarations");
-            int after = start + 1;
-            while (after < end && previous.Symbols[after].Declaration.File == Edit!.FilePath) after++;
-            RetainRange(first, start - first);
-            oldFile = (start, after - start);
-            int firstNew = next.Symbols.Count;
-            declare();
-            newFile = (firstNew, next.Symbols.Count - firstNew);
-            RetainRange(after, end - after);
         }
 
         private void RetainRange(int start, int count)
@@ -46,13 +58,19 @@ sealed partial class CodeIndex
             next.Symbols.AddRange(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(previous.Symbols).Slice(start, count));
         }
 
-        // An old usage can point to a target the new file no longer mentions.
-        // Visit the owning assembly and its outgoing targets, detaching only
-        // records that actually received an edge from this file.
-        private void RemoveFileEdges(Partition part, string path)
+        // Visit each target once, even if two edited assemblies reference it.
+        // A target in a rebuilt assembly is already covered by its own range.
+        private void RemoveFileEdges(Dictionary<string,Partition> parts)
         {
-            for (int i = part.Start; i < part.Start + part.Count; i++) Remove(i);
-            foreach (int id in part.ExternalTargets) Remove(id);
+            var external = rebuild.Count > 1 ? new HashSet<int>() : null;
+            foreach (var name in rebuild)
+            {
+                var part = parts[name];
+                for (int i = part.Start; i < part.Start + part.Count; i++) Remove(i);
+                foreach (int id in part.ExternalTargets)
+                    if (external == null || (!rebuild.Contains(owners[previous.Symbols[id].Declaration.File]!) && external.Add(id)))
+                        Remove(id);
+            }
 
             void Remove(int id)
             {
@@ -60,13 +78,13 @@ sealed partial class CodeIndex
                 bool touched = false;
                 foreach (var hit in entry.Usages)
                 {
-                    if (hit.File != path) continue;
+                    if (!Edits!.Trees.ContainsKey(hit.File)) continue;
                     next.References--;
                     touched = true;
                 }
                 for (int i = 0; !touched && i < entry.Implementations.Count; i++)
-                    touched = previous.implementationOrigins.GetValueOrDefault((id, i), entry.Implementations[i].File) == path;
-                if (touched && entry.Declaration.File != path) Writable(Map(id));
+                    touched = Edits!.Trees.ContainsKey(previous.implementationOrigins.GetValueOrDefault((id, i), entry.Implementations[i].File));
+                if (touched && Retained(entry.Declaration.File)) Writable(Map(id));
             }
         }
     }

@@ -144,7 +144,7 @@ sealed class DiagnosticReport(Options options,IndexSession main,ReviewIndex revi
             string reason=build.FullReason==null?"":$" | reason {build.FullReason}";
             string changes=build.ChangedFiles==null?" | changes unknown":$" | changed C# {build.ChangedFiles}";
             if (build.ReusedFilesInAssembly>0)
-                changes+=$" | rebound 1 file, reused {build.ReusedFilesInAssembly} in assembly";
+                changes+=$" | rebound {build.ChangedFiles} file{(build.ChangedFiles==1?"":"s")}, reused {build.ReusedFilesInAssembly} in updated assemblies";
             if (build.ChangedConfigPaths!=null)
                 changes+=$", asmdef {build.ChangedAsmdefs}, asmref {build.ChangedAsmrefs}, config total {build.ChangedConfigPaths}";
             summary.Add($"{label} | {build.Mode}{reason} | stage {build.Stage} {build.StageLabel} | {build.Done}/{build.Total}{changes} | {build.ElapsedMs} ms total | {build.QueuedMs?.ToString()??"n/a"} ms to start | {build.PreviewMs?.ToString()??"n/a"} ms to preview");

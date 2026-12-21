@@ -149,7 +149,7 @@ sealed partial class CodeIndex(string sha)
             [CSharpCompilation.Create("CodeAtlasSnapshot",trees,
                 standard.Concat(options.Libraries).Distinct().Select(p=>MetadataReference.CreateFromFile(p)),settings)];
         var active = compilations.Where(c=>reuse==null || reuse.Rebuild.Contains(c.AssemblyName!)).ToArray();
-        Bind(active,reuse?.Edit!=null ? 1 : active.Sum(c=>c.SyntaxTrees.Length),progress,diagnostics,reuse,unity,options.IndexWorkers);
+        Bind(active,reuse?.Edits?.Trees.Count ?? active.Sum(c=>c.SyntaxTrees.Length),progress,diagnostics,reuse,unity,options.IndexWorkers);
         Diagnostics = diagnostics.Snapshot();
     }
 
@@ -186,15 +186,13 @@ sealed partial class CodeIndex(string sha)
                 if (active!.TryGetValue(name,out var compilation)) bind(compilation,null);
                 else retain(name);
         }
-        Visit((compilation,lane) =>
-        {
-            if (reuse?.Edit!=null) reuse.DeclareFile(compilation.AssemblyName!,()=>Declare(compilation,lane));
-            else Declare(compilation,lane);
-        },name=>reuse!.RetainSymbols(name));
+        var selected = reuse?.Edits?.SelectTrees(compilations);
+        Visit(Declare,name=>reuse!.RetainSymbols(name));
         reuse?.RestoreEdges();
         void Declare(CSharpCompilation compilation,AssemblyLane? lane)
         {
-            OrderedTrees(compilation, workers, lane, reuse?.Edit, (tree, _) =>
+            var splice = reuse?.StartAssembly(compilation.AssemblyName!);
+            OrderedTrees(selected?[compilation.AssemblyName!] ?? compilation.SyntaxTrees, workers, lane, (tree, _) =>
             {
                 var found = new List<(ISymbol,Location,string)>();
                 var model = compilation.GetSemanticModel(tree);
@@ -209,6 +207,7 @@ sealed partial class CodeIndex(string sha)
                 return found;
             }, (tree, found) =>
             {
+                splice?.BeforeFile(tree.FilePath);
                 if (done++ % 25 == 0) progress(new(1,done-1,total,LineCount,Symbols.Count,Errors,Skipped));
                 foreach (var (s,loc,signature) in found)
                 {
@@ -223,6 +222,7 @@ sealed partial class CodeIndex(string sha)
                     bySymbol[s] = entry;
                 }
             });
+            splice?.Finish();
         }
         void AddImplementation(SymbolEntry target, Hit declaration, string origin)
         {
@@ -284,8 +284,8 @@ sealed partial class CodeIndex(string sha)
         void RecordReferences(CSharpCompilation compilation,AssemblyLane? lane)
         {
             var local = new ErrorSummary(captureSites:true);
-            bool shared = reuse?.Edit==null && compilation.SyntaxTrees.Length >= FileDiagnostics.SharedThreshold;
-            OrderedTrees(compilation, workers, lane, reuse?.Edit, (tree, worker) =>
+            bool shared = selected==null && compilation.SyntaxTrees.Length >= FileDiagnostics.SharedThreshold;
+            OrderedTrees(selected?[compilation.AssemblyName!] ?? compilation.SyntaxTrees, workers, lane, (tree, worker) =>
             {
                 var hints=hintTables[worker];
                 var edges=new List<(int Target,int? Caller,Hit Hit)>();

@@ -28,9 +28,9 @@ sealed partial class CodeIndex
         {
             if (mixedUsages.Count == 0 && mixedImplementations.Count == 0) return;
             var order = graph.AssemblyOrder.Select((name, i) => (name, i)).ToDictionary(x => x.name, x => x.i);
-            // When one file was rebound, restore its original slot inside the
+            // Restore the original slots of rebound files inside each
             // assembly as well. The fast path never adds, moves or drops files.
-            var positions = Edit==null ? null : previous.directory?.FileIds ??
+            var positions = Edits==null ? null : previous.directory?.FileIds ??
                 previous.files.Select((f,i)=>(f.Path,i)).ToDictionary(x=>x.Path,x=>x.i);
             (int Assembly, int File) Rank(string file) => (order[graph.Owner(file)!], positions?[file] ?? 0);
 

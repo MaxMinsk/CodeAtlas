@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -51,15 +52,9 @@ sealed partial class CodeIndex
 
     // Compute in bounded windows. The merge owns all shared maps, symbol IDs,
     // incoming edges and progress. File order is identical for any worker count.
-    private static void OrderedTrees<T>(CSharpCompilation compilation, int workers, AssemblyLane? lane,
-        SyntaxTree? edit, Func<SyntaxTree,int,T> visit, Action<SyntaxTree,T> merge)
+    private static void OrderedTrees<T>(ImmutableArray<SyntaxTree> trees, int workers, AssemblyLane? lane,
+        Func<SyntaxTree,int,T> visit, Action<SyntaxTree,T> merge)
     {
-        if (edit!=null)
-        {
-            merge(edit,visit(edit,0));
-            return;
-        }
-        var trees = compilation.SyntaxTrees;
         if (lane!=null)
         {
             foreach (var tree in trees)

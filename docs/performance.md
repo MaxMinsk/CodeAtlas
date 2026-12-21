@@ -105,6 +105,23 @@ dotnet run --project tests/Unit -c Release -- review-profile 1000 6 body
 
 Each `REVIEW_PROBE` row reports workers, total milliseconds, bound files and the three intervals in milliseconds. The regular unit suite also checks branch updates, reopening a saved delta and a base restored without a live Roslyn compilation.
 
+### Editing several method bodies
+
+The `batch` fixture edits five of 1,001 source files in a Unity assembly. Local variables shift symbol IDs, one edited method calls another and an unchanged observer calls an edited method. A separate assembly provides the interface and shared targets. Both builds matched a fresh graph with 6,008 references.
+
+Windows x64, .NET 10 Release, warm PR preview, six measured updates per worker count after one warm-up each. The baseline was `435d38e` with the same fixture and an assembly-wide binding expectation. Both variants ran in separate processes. Times cover `CodeIndex.Update`, excluding network, preview creation and rendering.
+
+| Workers | Previous median (range) | Batch median (range) | Files rebound |
+| ---: | ---: | ---: | ---: |
+| 1 | 794 ms (586–1,903) | 72.5 ms (72–102) | 1,001 → 5 |
+| 4 | 312.5 ms (292–590) | 80 ms (72–101) | 1,001 → 5 |
+
+The 4-worker median improved by 3.9× in this synthetic case. The baseline varied substantially. Real repositories, cold caches and Apple Silicon need separate measurements. The unit suite also edits a dependency and its consumer together, compares their links to a full build and reopens the saved delta.
+
+```sh
+dotnet run --project tests/Unit -c Release -- review-profile 1000 6 batch
+```
+
 ### Bounded semantic model experiment
 
 A local prototype retained Roslyn semantic models between declaration and reference passes for the first 128 or 512 eligible trees, capped at 4,194,304 source characters. Three fresh processes per setting, rotated order, four workers, 3,000 files generated with `tests/unity-scale.mjs` and `--siblings 100` or `--siblings 1000`. The table shows median full indexing times.

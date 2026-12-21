@@ -169,9 +169,10 @@ if (args is ["worktree-parity", var checkout, var reference])
     await WorktreeProbe.Run(checkout,reference);
     return;
 }
-if (args is ["review-profile", var files, var rounds, ..var mode] && mode is [] or ["single"] or ["body"] or ["preview"])
+if (args is ["review-profile", var files, var rounds, ..var mode] && mode is [] or ["single"] or ["body"] or ["preview"] or ["batch"])
 {
-    ReviewProbe.Run(int.Parse(files), int.Parse(rounds), mode.Length == 1, mode is ["body"] or ["preview"], mode is ["preview"]);
+    ReviewProbe.Run(int.Parse(files), int.Parse(rounds), mode.Length == 1, mode is ["body"] or ["preview"] or ["batch"],
+        mode is ["preview"] or ["batch"], batch: mode is ["batch"]);
     return;
 }
 if (args is ["profile", ..var profile])
@@ -331,4 +332,6 @@ CheckSnapshots();
 ReviewProbe.Run();
 ReviewProbe.Run(32, single: true);
 ReviewProbe.Run(48, single: true, body: true, preview: true);
+ReviewProbe.Run(48, single: true, body: true, preview: true, batch: true);
+ReviewProbe.Run(48, single: true, body: true, preview: true, batch: true, crossAssembly: true);
 Console.WriteLine("PASS SnapshotCodec and ReviewDelta");

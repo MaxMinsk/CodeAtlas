@@ -39,7 +39,7 @@ sealed partial class UnityGraph
 
     private readonly CompilationCache branchCache=new();
     private CompilationCache? borrow;
-    private CSharpCompilation? edited;
+    private readonly Dictionary<string,CSharpCompilation> edited=new(StringComparer.Ordinal);
     private HashSet<string>? stable;
     private int cachedAssemblies,cachedFiles;
 
@@ -47,7 +47,7 @@ sealed partial class UnityGraph
     {
         stable=null;
         borrow=null;
-        edited=null;
+        edited.Clear();
         cachedAssemblies=cachedFiles=0;
     }
 
@@ -55,7 +55,7 @@ sealed partial class UnityGraph
     // graph, active assembly set and changed paths. Even an API-compatible body
     // change can move a declaration, so invalidate all consumers' compilations.
     public HashSet<string> PrepareReuse(UnityGraph? previous,HashSet<string> required,HashSet<string> affected,
-        SyntaxTree? edit=null)
+        IReadOnlyDictionary<string,SyntaxTree>? edits=null)
     {
         PrepareFullIndex();
         var parse=new HashSet<string>(required,StringComparer.Ordinal);
@@ -63,16 +63,29 @@ sealed partial class UnityGraph
         stable=new HashSet<string>(AssemblyOrder,StringComparer.Ordinal);
         stable.ExceptWith(Dependents(affected));
         borrow=previous.branchCache;
-        // A proven method edit keeps every other input to this compilation.
-        // ReplaceSyntaxTree returns a new compilation and preserves tree order.
-        if (edit!=null && Owner(edit.FilePath) is {} name && borrow.Get(name) is {} cached &&
-            cached.SyntaxTrees.Length==FileCount(name) &&
-            cached.SyntaxTrees.FirstOrDefault(t=>t.FilePath==edit.FilePath) is {} original &&
-            original.Options.Equals(edit.Options))
+        // Never borrow a consumer with a changed dependency. Its references
+        // still point at the old trees, including obsolete source positions.
+        if (edits!=null)
         {
-            edited=cached.ReplaceSyntaxTree(original,edit);
-            parse.Remove(name);
-            cachedFiles+=cached.SyntaxTrees.Length-1;
+            foreach (var group in edits.Values.GroupBy(t=>Owner(t.FilePath)!))
+            {
+                var name=group.Key;
+                if (units[name].Dependencies.Any(dep=>units[dep].Files>0 && !stable.Contains(dep)) ||
+                    borrow.Get(name) is not {} cached || cached.SyntaxTrees.Length!=FileCount(name)) continue;
+                var replacement=cached;
+                int count=0;
+                foreach (var tree in cached.SyntaxTrees)
+                {
+                    if (!edits.TryGetValue(tree.FilePath,out var editedTree)) continue;
+                    if (!tree.Options.Equals(editedTree.Options)) break;
+                    replacement=replacement.ReplaceSyntaxTree(tree,editedTree);
+                    count++;
+                }
+                if (count!=group.Count()) continue;
+                edited.Add(name,replacement);
+                parse.Remove(name);
+                cachedFiles+=cached.SyntaxTrees.Length-count;
+            }
         }
         foreach (var unit in compilationOrder)
         {

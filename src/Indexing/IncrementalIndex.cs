@@ -102,17 +102,10 @@ sealed partial class CodeIndex
         var all=graph.Dependents(direct);
         var affected=new HashSet<string>(direct,StringComparer.Ordinal);
         var moves=new Dictionary<string,Dictionary<(int,int),(int,int)>>(StringComparer.Ordinal);
-        SyntaxTree? edit = null;
-        if (!configChanged && changed.Count==1 && direct.Count==1)
-        {
-            var path=changed.Single();
-            var name=direct.Single();
-            if (graph.FileCount(name)>1 && owners.GetValueOrDefault(path)==name &&
-                !previous.assemblyErrors.ContainsKey(name) && previous.Files.TryGetValue(path,out var old) &&
-                old.Members.Count>0 && updated.TryGetValue(path,out var current))
-                edit=AssemblyApi.MethodEdit(path,old.Lines,current,graph,moves[path]=[]);
-        }
-        if (edit==null && all.Count>direct.Count)
+        var editsOnly = !configChanged && structural.Count==0
+            ? MethodEdits.TryCreate(graph, previous, owners, changed, direct, updated, moves)
+            : null;
+        if (editsOnly==null && all.Count>direct.Count)
         {
             // A consumer can only be skipped when every changed file of every upstream
             // assembly it uses keeps its declaration surface. Mixed edits take the union.
@@ -129,26 +122,26 @@ sealed partial class CodeIndex
         // Keep retired units in the invalidation set to remove old incoming
         // references, but never try to compile or count them in this revision.
         int rebuilt=affected.Count(active.Contains);
-        if (edit==null && rebuilt==active.Count) return Full("allAssembliesAffected");
+        if (editsOnly==null && rebuilt==active.Count) return Full("allAssembliesAffected");
         if(directory!=null) index.overlay=new Overlay(previous);
         int avoided=all.Count-affected.Count;
-        var boundary = edit!=null ? direct : avoided>0 ? graph.Dependencies(active.Except(affected)).Intersect(affected).ToHashSet() : [];
-        var reuse = new Reuse(previous,index,graph,owners,affected,boundary,moves,edit);
+        var boundary = editsOnly!=null ? direct : avoided>0 ? graph.Dependencies(active.Except(affected)).Intersect(affected).ToHashSet() : [];
+        var reuse = new Reuse(previous,index,graph,owners,affected,boundary,moves,editsOnly);
         index.Incremental = new("partial",rebuilt,active.Count-rebuilt,previous.Sha,
-            changed.Count,reuse.Required.Count-rebuilt,avoided,edit==null ? 0 : graph.FileCount(direct.Single())-1);
+            changed.Count,reuse.Required.Count-rebuilt,avoided,editsOnly?.ReusedFiles ?? 0);
         Console.WriteLine($"Unity · {affected.Count} assemblies affected · {index.Incremental.Reused} reused · {avoided} saved by API comparison");
-        var parse=graph.PrepareReuse(previous.Unity, reuse.Required, affected,edit);
+        var parse=graph.PrepareReuse(previous.Unity, reuse.Required, affected,editsOnly?.Trees);
         var trees = new List<SyntaxTree>();
         int done = 0;
         foreach (var (path,lines) in files)
         {
             if (done++ % 100 == 0) progress(new(0,done-1,files.Count,index.LineCount,0,0,skipped){ Partial=true });
             var owner=graph.Owner(path);
-            bool share=index.overlay!=null && !changed.Contains(path) && (edit!=null ||
+            bool share=index.overlay!=null && !changed.Contains(path) && (editsOnly!=null ||
                 (!affected.Contains(owners.GetValueOrDefault(path)!) && !affected.Contains(owner!)));
             index.AddFile(share?previous.Files[path]:new SourceFile(path,lines),false);
             if (owner is {} unit && parse.Contains(unit))
-                trees.Add(path==edit?.FilePath ? edit : CSharpSyntaxTree.ParseText(string.Join('\n',lines),graph.ParseOptions(path),path:path));
+                trees.Add(editsOnly?.Trees.GetValueOrDefault(path) ?? CSharpSyntaxTree.ParseText(string.Join('\n',lines),graph.ParseOptions(path),path:path));
         }
         index.UpdateTextIndex(previous,changed);
         index.Analyze(trees,options,graph,progress,diagnostics,reuse);
@@ -162,17 +155,17 @@ sealed partial class CodeIndex
     // retained IDs into the same declaration order a fresh build would use.
     private sealed partial class Reuse(CodeIndex previous, CodeIndex next, UnityGraph graph,
         Dictionary<string,string?> owners, HashSet<string> rebuild, HashSet<string> boundary,
-        Dictionary<string,Dictionary<(int,int),(int,int)>> moves, SyntaxTree? edit)
+        Dictionary<string,Dictionary<(int,int),(int,int)>> moves, MethodEdits? edits)
     {
         public CodeIndex Previous => previous;
-        public SyntaxTree? Edit { get; } = edit;
+        public MethodEdits? Edits { get; } = edits;
         public UnityGraph Graph => graph;
         public HashSet<string> Rebuild => rebuild;
         public HashSet<string> Required { get; } = graph.Dependencies(graph.AssemblyOrder.Where(rebuild.Contains));
         private readonly int[] ids = next.overlay==null?new int[previous.Symbols.Count]:[];
         private readonly ILookup<string?,SymbolEntry>? groups = next.overlay==null?previous.Symbols.ToLookup(s=>owners[s.Declaration.File]):null;
         private bool Retained(string path) => owners.GetValueOrDefault(path) is {} name &&
-            (Edit!=null ? path!=Edit.FilePath : !rebuild.Contains(name));
+            (Edits!=null ? !Edits.Trees.ContainsKey(path) : !rebuild.Contains(name));
 
         public void RetainSymbols(string name)
         {
@@ -204,15 +197,14 @@ sealed partial class CodeIndex
         {
             if (boundary.Count==0) return;
             var declarations=new Dictionary<(string,int,int),SymbolEntry>();
-            var current = Edit==null ? next.Symbols : next.Symbols.GetRange(newFile.Start,newFile.Count);
+            var current = Edits==null ? next.Symbols : EditedSymbols(next);
             foreach (var entry in current)
             {
                 var d=entry.Declaration;
                 if (owners.GetValueOrDefault(d.File) is {} owner && boundary.Contains(owner))
                     declarations.Add((d.File,d.Line,d.Column),entry);
             }
-            var originals = Edit==null ? boundary.SelectMany(OldAssembly) :
-                previous.Symbols.GetRange(oldFile.Start,oldFile.Count);
+            var originals = Edits==null ? boundary.SelectMany(OldAssembly) : EditedSymbols(previous);
             foreach (var old in originals)
             {
                 var d=old.Declaration;
@@ -261,14 +253,10 @@ sealed partial class CodeIndex
         {
             var parts=previous.directory!.Assemblies;
             next.References=previous.References;
-            foreach(string name in rebuild)
+            if (Edits!=null) RemoveFileEdges(parts);
+            else foreach(string name in rebuild)
             {
                 if (!parts.TryGetValue(name,out var part)) continue; // newly introduced assembly
-                if (Edit!=null)
-                {
-                    RemoveFileEdges(part,Edit.FilePath);
-                    continue;
-                }
                 next.References-=part.References;
                 foreach(int old in part.ExternalTargets)
                     if(Retained(previous.Symbols[old].Declaration.File))Writable(Map(old));

@@ -82,9 +82,9 @@ Bright turquoise edges point to dependencies. Dimmer purple edges come from cons
 
 ### Method edits
 
-For a single changed C# file in a multi-file Unity assembly, CodeAtlas can rebind just that file. It checks that declarations and compiler inputs are stable and the assembly had no previous errors. Other files remain available to Roslyn for type resolution. When a compatible compilation is in memory, CodeAtlas replaces its edited syntax tree in a new compilation. A disk-only base can still reuse navigation data while rebuilding compiler inputs.
+For changes to method bodies in up to 16 existing C# files, CodeAtlas can rebind only those files across multiple Unity assemblies. All files remain visible to Roslyn. A matching in-memory compilation can reuse unchanged syntax trees. When a dependency also changed, CodeAtlas builds a new consumer compilation to keep source locations accurate. A disk-only base can reuse navigation data while rebuilding compiler inputs.
 
-**Backend statistics** shows **Analyzed 1 file** and how many files were reused inside that assembly. A changed signature, a partial type in the edited file, syntax errors, configuration edits or multiple changed C# files use the usual assembly-level checks. Consumers may still be reused when the public API is unchanged.
+**Backend statistics** shows how many files were analyzed and reused across the affected assemblies. If any edit changes a declaration, involves a partial type, adds or removes a file or has syntax errors, CodeAtlas applies assembly-level checks to the batch. This also applies to configuration changes and previously failing assemblies. Downstream assemblies can still be skipped when the API is unchanged.
 
 ### Review and history deltas
 

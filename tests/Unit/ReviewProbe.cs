@@ -5,7 +5,8 @@ using System.Text.Json;
 // to borrowed members and many files writing to the same target.
 internal static class ReviewProbe
 {
-    public static void Run(int files = 105, int rounds = 0, bool single = false, bool body = false, bool preview = false)
+    public static void Run(int files = 105, int rounds = 0, bool single = false, bool body = false, bool preview = false,
+        bool batch = false, bool crossAssembly = false)
     {
         if (files is < 2 or > 5000 || rounds is < 0 or > 10) throw new ArgumentOutOfRangeException();
         var root = Directory.CreateTempSubdirectory("atlas-review-bind-");
@@ -49,16 +50,28 @@ internal static class ReviewProbe
                     }
                     """;
             int edit = body ? files / 2 : 0;
+            var targets = batch ? new[] { 0, 1, edit, files - 2, files - 1 }.Distinct().ToArray() :
+                single ? [edit] : Enumerable.Range(0, files).ToArray();
             if (body)
                 File.WriteAllText(Path.Combine(client, "Observer.cs"),
                     $"class Observer {{ public int See(Client{edit} c) => c.Read(); }}");
             for (int i = 0; i < files; i++)
-                File.WriteAllText(Path.Combine(client, $"Client{i}.cs"), single && i != edit
+                File.WriteAllText(Path.Combine(client, $"Client{i}.cs"), single && !targets.Contains(i)
                     ? Client(i) : $"class Client{i} {(body ? ": IValue" : "")} {{ public int Read() => Source.Previous(); }}");
             string basis = Commit("base");
             // New local declarations shift every retained ID, even for a one-file edit.
-            for (int i = edit; i < (single ? edit + 1 : files); i++)
-                File.WriteAllText(Path.Combine(client, $"Client{i}.cs"), Client(i));
+            foreach (var i in targets)
+            {
+                var code = Client(i);
+                if (batch && i == 0)
+                    code = code.Replace("source.Next(0)", "source.Next(new Client1().Read())");
+                File.WriteAllText(Path.Combine(client, $"Client{i}.cs"), code);
+            }
+            if (crossAssembly)
+            {
+                var contract = Path.Combine(shared, "Contract.cs");
+                File.WriteAllText(contract, File.ReadAllText(contract).Replace("=> 4;", "{ int n = 4; return n; }\n"));
+            }
             string head = Commit("head");
             Options Settings(int workers) => Options.Parse(["--repo", root.FullName, "--unity",
                 "--offline", "--no-cache", "--index-workers", workers.ToString()]);
@@ -91,7 +104,7 @@ internal static class ReviewProbe
             var full = Full(head);
             var paths = git.ChangedPaths(basis, head);
             var next = full.Symbols.Single(s => s.Name == "Next");
-            if (paths.Length != (single ? 1 : files) || next.Id == parent.Symbols.Single(s => s.Name == "Next").Id ||
+            if (paths.Length != targets.Length + (crossAssembly ? 1 : 0) || next.Id == parent.Symbols.Single(s => s.Name == "Next").Id ||
                 next.Usages.Count != files + 1 || full.Errors != 0 ||
                 full.Symbols.Single(s => s.Name == "IValue").Implementations.Count != files + 1)
                 throw new InvalidOperationException("Expected ID shifts, shared calls and interface implementations");
@@ -152,9 +165,11 @@ internal static class ReviewProbe
                 var result = CodeIndex.Update(git, head, options, graph, parent, Progress, new ErrorSummary(), prepared, review,
                     reason => throw new InvalidOperationException(reason), null)!;
                 timer.Stop();
-                if (result.IsOverlay != review || result.Incremental is not { Rebuilt: 1, Reused: 1 })
-                    throw new InvalidOperationException("Expected exactly one rebuilt assembly");
-                if (bound != (body ? 1 : files) || result.Incremental.ReusedFilesInAssembly != (body ? files : 0))
+                if (result.IsOverlay != review || result.Incremental?.Rebuilt != (crossAssembly ? 2 : 1) ||
+                    result.Incremental.Reused != (crossAssembly ? 0 : 1))
+                    throw new InvalidOperationException("Unexpected rebuilt assembly count");
+                if (bound != (body ? paths.Length : files) ||
+                    result.Incremental.ReusedFilesInAssembly != (body ? files + 1 - targets.Length : 0))
                     throw new InvalidOperationException($"Unexpected binding scope for {files} callers: {bound} files");
                 Verify(result,graph);
                 if (measure) Console.WriteLine($"REVIEW_PROBE {workers} {timer.ElapsedMilliseconds} {bound} {declarations} {references-declarations} {timer.ElapsedMilliseconds-references}");

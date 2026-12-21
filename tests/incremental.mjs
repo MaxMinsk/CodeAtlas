@@ -211,6 +211,22 @@ public static class SharedValue {
     const repaired=await editWorker('recheck assembly after a diagnostic','=> SharedValue.Number() + SharedValue.Offset;',0)
     assert.deepEqual(repaired,first)
 
+    // The consumer still calls Worker.Run even though both its file and
+    // another assembly changed. A declaration edit disables file reuse.
+    const unrelated='Assets/Independent/Unrelated.cs'
+    write(workerPath,'public class Worker : IWorker { public int Run() { var x = Obsolete.One(); return x; } }')
+    write(unrelated,'public class Unrelated { public int Other() => 8; }')
+    await compare(watch,'two method edits',commit('two bodies'),'partial',2,2)
+    const batch=(await watch.ready(latest.sha)).stats.incremental
+    assert.equal(batch.reusedFilesInAssembly,1)
+    assert.equal(batch.apiReused,1)
+    write(workerPath,'public class Worker : IWorker { public int Run() => SharedValue.Number() + SharedValue.Offset; }')
+    write(unrelated,'public class Unrelated { public int Other() => 9; public int Added() => 12; }')
+    await compare(watch,'mixed declaration and body edits',commit('mixed edit'),'partial',2,2)
+    assert.equal((await watch.ready(latest.sha)).stats.incremental.reusedFilesInAssembly,0)
+    write(unrelated,'public class Unrelated { public int Other() => 9; }')
+    assert.deepEqual(await compare(watch,'remove added member',commit('undo extra member'),'partial',1,3),first)
+
     write('Assets/Leaf/Consumer.cs','public class Consumer { public int Use() => ((IWorker)new Worker()).Run() + SharedValue.Bonus(); }')
     const leaf=await compare(watch,'leaf code change',commit('leaf code'),'partial',1,3)
     assert(leaf.diagnostics.some(group=>group.code==='CS0117'))
@@ -317,7 +333,6 @@ public static class SharedValue {
     const grown=await compare(watch,'source grows beyond size limit',commit('grow oversized source'),'partial',2,2)
     assert.deepEqual(grown,removedSkip)
 
-    const unrelated='Assets/Independent/Unrelated.cs'
     write(unrelated,oversized)
     const deactivated=await compare(watch,'last source in an assembly exceeds the limit',commit('deactivate assembly'),'full',3,0)
     assert.equal(deactivated.skipped,3)

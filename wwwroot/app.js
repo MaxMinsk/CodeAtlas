@@ -1752,8 +1752,10 @@ function updateView(update){
   const base=baseSha?' · from '+esc(baseSha.slice(0,7)):''
   const info=mode==='partial'?'<div>'+number(changedFiles)+' changed C# paths · '+number(contextAssemblies)+' dependencies loaded for binding</div>':''
   const avoided=apiReused?'<div>API unchanged · '+number(apiReused)+' dependent '+(apiReused===1?'assembly':'assemblies')+' skipped</div>':''
-  const scope=reusedFilesInAssembly?'<div>Analyzed 1 file · '+number(reusedFilesInAssembly)+' reused in the same assembly</div>':info
-  return '<div>'+label+base+' · '+number(rebuilt)+(reusedFilesInAssembly?' assembly updated':' rebuilt')+' · '+number(reused)+' reused</div>'+scope+avoided
+  const scope=reusedFilesInAssembly?'<div>Analyzed '+number(changedFiles)+(changedFiles===1?' file':' files')+
+    ' · '+number(reusedFilesInAssembly)+' reused in '+(rebuilt===1?'the same assembly':'updated assemblies')+'</div>':info
+  const action=reusedFilesInAssembly?(rebuilt===1?' assembly updated':' assemblies updated'):' rebuilt'
+  return '<div>'+label+base+' · '+number(rebuilt)+action+' · '+number(reused)+' reused</div>'+scope+avoided
 }
 function rebuildView(reason,changes,label='Full index'){
   if(!reason)return ''

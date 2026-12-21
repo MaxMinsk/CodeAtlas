@@ -22,6 +22,8 @@ Copy [skills/codeatlas](../skills/codeatlas/SKILL.md) including its scripts into
 
 For example, ask “Show my changes to SaveGame.cs in CodeAtlas. Read my open comments and reply to each one after verifying the fix.”
 
+When the skill is active for a C# edit, it instructs the agent to run `changed-symbols` and `impact` before finishing, including a check of the previous revision for removed or changed APIs. It scopes the review to the agent's edits and reports any gaps in coverage. This runs through agent instructions. Installing the skill does not install Git hooks or a background service.
+
 ## Review workflow
 
 Run examples from the target worktree root, or append `--repo DIR`. Replace `atlas` with the absolute backend path or the shell launcher. Paths are relative to the supplied directory. All coordinates start at 1.

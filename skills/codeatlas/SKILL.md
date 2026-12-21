@@ -1,6 +1,6 @@
 ---
 name: codeatlas
-description: Use CodeAtlas to show a project, file range, local edits, GitHub PR, commit or Unity assembly, read and reply to local review comments, or query the indexed C# symbol and dependency graph. Use when asked to show agent changes in CodeAtlas, follow callers, find implementations, or inspect an assembly map.
+description: Use when editing or refactoring C# in a Git worktree to automatically check affected callers and tests before finishing, even without an explicit CodeAtlas request. Also use to show projects, files, edits, PRs, commits or Unity assemblies in CodeAtlas, handle local review comments, or explore the C# dependency graph.
 ---
 
 # CodeAtlas
@@ -8,6 +8,16 @@ description: Use CodeAtlas to show a project, file range, local edits, GitHub PR
 Run `python "<skill-folder>/scripts/atlas.py" COMMAND ... --repo "<worktree-root>"` (or `python3`). The wrapper adds `agent`. Use `--help` to inspect the installed commands. If Python is unavailable, run the CodeAtlas **backend** executable with `agent COMMAND ...` directly. For a source build set `CODEATLAS_BIN` to the absolute backend executable or DLL. Version 0.8.0 predates these commands.
 
 Use the worktree the user is reviewing. Check `git rev-parse --show-toplevel` and `git status --short --branch` there. Use paths relative to that root and 1-based lines and columns. Read the JSON response and exit code. Never treat an error as zero results.
+
+## Automatic impact check before finishing C# edits
+
+Record the starting HEAD and any pre-existing edits before changing C#. After the last edit, run this check without waiting for a separate request, preferably before committing. Skip it for read-only work and tasks that leave no C# changes of your own.
+
+1. Run `changed-symbols` and match the results to your diff, including new files. Follow `result.symbols.nextOffset` with `--offset N`. For work already committed, also run `changed-symbols --base START_SHA --ref END_SHA` for the task's commits.
+2. Run `impact Game.Save --local --compact` for each distinct type or member you added or changed. Substitute the actual symbol. Resolve overloads using the declaration position from `outline PATH --local` and `impact --file PATH --line N --column N --local --compact`. For committed code replace `--local` with `--ref END_SHA`.
+3. For deletions, renames and signature changes, also check the old declaration with `impact OldType.Save --ref BASE_SHA --compact` against the commit before the change. Check old callers against the final code for broken references. For local edits the base is HEAD. If the old symbol existed only in uncommitted work, inspect the original diff and search for its uses.
+4. Inspect relevant callers, implementations, dependent assemblies and tests. Follow each list's `nextOffset` as needed. Run relevant tests when available. If you fix an issue or the local snapshot changes, repeat the affected checks on the final state.
+5. Briefly report verified impact, tests and any remaining risks. If the CLI is unavailable, symbols are unresolved, results are incomplete or the diff is missing from the index, use source search and tests as a fallback and state the gap. Never infer safety from an empty graph.
 
 ## Show work to the user
 

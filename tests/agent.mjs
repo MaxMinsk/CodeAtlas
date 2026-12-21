@@ -68,6 +68,20 @@ try{
   writeFileSync(join(repo,'Core','Types.cs'),'public interface ITest {} public class Test : ITest {}')
   const sha=save(repo,'initial')
   git(dir,'clone','-q',repo,client)
+  // Invalid CLI combinations are usage errors, including when table output
+  // was requested. Keep the error envelope independent of the transport.
+  for(const [input,message] of [
+    [['impact','--changed','--table','--table'],'Duplicate option --table'],
+    [['trace','Game.First','Third','--to-column','2'],'Provide --to-file and --to-line with --to-column.'],
+    [['changed-symbols','--table','--base','HEAD','--snapshot','x'],'Use --local only with graph commands on HEAD. Omit --base and --ref.'],
+    [['wait-ready','--cache-dir',dir],'Choose a running port or a standalone index.'],
+    [['file',source,'--line','3','--end-line','2','--link'],'Invalid --end-line, expected 3..2147483647.'],
+    [['diff',source,'--file',source],'Choose one file.']
+  ]){
+    const result=spawnSync('dotnet',[exe,'agent',...input,'--repo',client],{env,encoding:'utf8',windowsHide:true,timeout:10000})
+    assert.equal(result.status,2,input.join(' '))
+    assert.deepEqual(JSON.parse(result.stdout),{ok:false,error:message,candidates:null,nextOffset:null})
+  }
   await launch()
   const port=['--port',new URL(base).port]
   const live=(...args)=>cmd(...args,...port)
@@ -187,6 +201,8 @@ try{
   assert.equal(live('changes',source,'--line','2','--link').route,'#local=all&diff=Save%20Game.cs&diffLine=2&diffSide=RIGHT')
   assert.equal(live('file','a#b.cs','--line','2','--end-line','3','--link').url,base+'/#file=a%23b.cs&line=2&col=1&endLine=3&source=1')
   assert.equal(live('commit','HEAD','--link').route,'#commit='+sha)
+  assert.equal(live('changes','--line','5',source,'--base','origin/develop','--link').route,
+    '#local=branch&base=origin%2Fdevelop&diff=Save%20Game.cs&diffLine=5&diffSide=RIGHT')
   assert.equal(live('assembly','Core','--link').route,'#assemblies=Core')
   assert.equal(live('pr','32','--link').route,'#pr=32')
   run(false,'file','../outside','--link',...port)

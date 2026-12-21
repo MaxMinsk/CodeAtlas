@@ -313,6 +313,8 @@ CheckComparison();
 SemanticTests.Run();
 if (args is ["semantic"]) return;
 GitUnityTests.Run();
+ReviewPolicyTests.Run();
+AgentOptionsTests.Run();
 CheckHints();
 var journal=new AgentJournal();
 using(var metrics=new AgentMetrics(journal)){

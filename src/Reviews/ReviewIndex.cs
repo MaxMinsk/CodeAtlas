@@ -6,7 +6,6 @@ record ReviewHead(int Number,string Sha,GithubReviews? Provider=null,int Priorit
 sealed class ReviewIndex
 {
     private const long ActivityMs=60_000;
-    private const long MiB=1024*1024;
     private const int MaxPending=4;
     private readonly GitSource git;
     private readonly Options options;
@@ -349,35 +348,33 @@ sealed class ReviewIndex
     {
         "1"=>1, "2"=>2, _=>3
     };
-    private int Capacity() => Math.Min(capacityLimit,AutomaticCapacity());
-    private int AutomaticCapacity()
+    private int Capacity()
     {
         long managed=GC.GetTotalMemory(false);
         long available=GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-        if (available>0 && managed>=Math.Max(256*MiB,available/2)) return 1;
         var basis=main.Current;
-        if (basis!=null && pool.Values.Any(s=>s.Session.Current?.IsOverlay==true) &&
-            pool.Values.All(s=>s.Pending || s.Session.Current is { IsOverlay:true } && s.Basis==Identity(basis))) return 3;
-        if (managed>=1536*MiB) return 1;
-        if (managed>=512*MiB || (available>0 && managed>=Math.Max(128*MiB,available/4)) ||
-            basis?.Files.Count>=20_000) return 2;
-        return 3;
+        bool shared=basis!=null && pool.Values.Any(s=>s.Session.Current?.IsOverlay==true) &&
+            pool.Values.All(s=>s.Pending || s.Session.Current is { IsOverlay:true } && s.Basis==Identity(basis));
+        return ReviewRetention.Capacity(managed,available,basis?.Files.Count??0,shared,capacityLimit);
+    }
+
+    private IEnumerable<ReviewRetention.Entry> Completed()
+    {
+        foreach (var slot in pool.Values)
+            if (!slot.Pending)
+                yield return new(slot.Sha,slot.Used,slot.ActiveUntil,slot.Detached,
+                    slot.Session.Current!=null,slot.Session.Failure!=null);
     }
 
     private void Trim(int reserve=0)
     {
         long now=Environment.TickCount64;
         int capacity=Capacity();
-        var ready=pool.Values.Where(s=>!s.Pending).ToArray();
-        // One extra protected source is allowed while viewing a diff from a
-        // previous revision. Evicting it would invalidate the review itself.
+        var ready=Completed().ToArray();
         var source=pool.Values.MaxBy(s=>s.Priority)?.Preserve;
-        var drop=ready.OrderBy(s=>s.Sha==source).ThenBy(s=>s.Session.Failure==null)
-            .ThenBy(s=>!s.Detached && s.ActiveUntil>now).ThenBy(s=>s.Used);
-        if (source!=null && ready.Any(s=>s.Sha==source)) capacity=Math.Max(2,capacity);
-        foreach (var slot in drop.Take(Math.Max(0,ready.Length+reserve-capacity)))
+        foreach (var sha in ReviewRetention.Evictions(ready,source,now,capacity,reserve))
         {
-            pool.Remove(slot.Sha);
+            pool.Remove(sha);
             evicted++;
         }
     }
@@ -418,13 +415,11 @@ sealed class ReviewIndex
     {
         if (!next.Detached && !next.Background) return false;
         long now=Environment.TickCount64;
-        var readers=pool.Values.Where(s=>!s.Pending && !s.Detached && s.Session.Current!=null &&
-            s.ActiveUntil>now).ToArray();
-        if (readers.Length<Capacity()) return false;
+        if (ReviewRetention.ReaderDelay(Completed(),now,Capacity()) is not {} delay) return false;
         if (!waitingForReader)
         {
             waitingForReader=true;
-            _=ResumeAfterLease(readers.Min(s=>s.ActiveUntil)-now);
+            _=ResumeAfterLease(delay);
         }
         return true;
     }

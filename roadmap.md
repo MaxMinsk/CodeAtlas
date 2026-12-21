@@ -56,6 +56,13 @@ The desktop app is the current priority. The repository stays private until the 
 - [ ] Continue extracting Git, Unity and indexing responsibilities into independently tested components.
 - [ ] Revisit [centralized indexing and GitHub sign-in](STUDIO.md) after stabilizing local workflows.
 
+## Delivered in 0.8.0
+
+- Parallelize C# analysis, batch diagnostics on large compilations and schedule independent Unity assemblies together.
+- Rebind eligible method edits in one file, reuse cached compilation inputs and preserve navigation order across review deltas. [Measurements](PERFORMANCE.md#editing-a-method-body)
+- Resize the commit list. Drag assemblies with live layout updates, distinguish dependents from dependencies and customize hidden assembly prefixes.
+- Improve theme synchronization, update package selection and distribution checks. Provide English and Russian reference guides.
+
 ## Delivered in 0.7.0
 
 - Reconstruct Unity assembly graphs from Git, expose missing dependencies and compare with Bee on the same revision. [Validation notes](docs/benchmarks.ru.md)

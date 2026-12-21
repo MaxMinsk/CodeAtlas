@@ -6,7 +6,8 @@ The desktop app is the current priority. CodeAtlas is public under the MIT licen
 
 - [x] Measure [contract changes](docs/performance.md#local-contract-changes), verify concurrent requests and cold-build parity, and reuse unchanged syntax trees while rebinding consumers.
 - [ ] Replay archived edits on the same fully loaded Unity project with separate caches. Compare reference profiles, edited and dependent assemblies, exact caller and test locations, and diagnostics. Measure first checks, repeats and concurrent checks over five rounds before another agent experiment.
-- [ ] Profile semantic binding and Git discovery on large overlays. Trace the invalidation path per assembly before changing the dependency boundary. Evaluate a single paged final report with old and new signatures.
+- [ ] Profile semantic binding and Git discovery on large overlays. Trace the invalidation path per assembly before changing the dependency boundary.
+- [x] Combine changes, old and new signatures, callers and test candidates in one paged [agent check](docs/agent.md#one-final-check).
 - [x] Share [test profiles](CONTRIBUTING.md#local-checks) between local runs and CI. Run offline review UI checks on pull requests and verify toolbar alignment across workspace sizes.
 - [x] Isolate CLI option validation and review retention rules. Cover conflicting flags, memory thresholds, active readers and eviction order.
 - [x] Preserve the scroll position in Commits when details arrive late. Cover dragging the separator after scrolling.

@@ -89,6 +89,29 @@ async function replay(server,label,name,type){
   assert(result.tests.items.some(x=>x.name==='CheckRule'))
   assert(result.callers.items.some(x=>x.name==='ReadRule'))
   assert(!result.callers.items.some(x=>x.name==='Unrelated'))
+  const combined=await cli(server.port,'check','--snapshot',impact.snapshot,'--compact')
+  assert.equal(combined.timings.captures,0)
+  assert.equal(combined.snapshot,impact.snapshot)
+  const report=combined.result
+  assert.deepEqual(report.changes,symbols.result.symbols)
+  assert.equal(report.changeCount,report.changes.items.length)
+  for(const [key,value] of Object.entries(result)){
+    if(key!=='symbols')assert.deepEqual(report[key],value,key)
+  }
+  assert.equal(report.symbols.items.length,result.symbols.items.length)
+  const roots=report.symbols.items.filter(x=>x.file==='Assets/Contracts/IRule.cs'&&x.kind==='Method')
+  if(label==='signature'){
+    assert.equal(roots.length,1)
+    const [root]=roots
+    assert.match(root.signature,/Apply\(long/)
+    assert.match(root.oldSignature,/Apply\(int/)
+    assert.equal(root.oldLine,1)
+    assert.equal(root.oldColumn,root.column)
+  }else{
+    assert.equal(roots.length,2)
+    assert(roots.some(x=>x.change==='removed'&&x.revision==='base'&&x.signature.includes('Apply(')))
+    assert(roots.some(x=>x.change==='added'&&x.revision==='current'&&x.signature.includes('Evaluate(')))
+  }
   const repeat=await cli(server.port,'impact','--changed','--compact')
   assert.equal(repeat.cache,'memory')
   assert.equal(repeat.timings.indexMs,0)
@@ -139,6 +162,9 @@ class OriginalMode {}
         assert(!mode.result.items.some(x=>x.name==='OriginalMode'))
         assert.equal(mode.timings.frontier.parsed,1)
         assert.equal(mode.timings.frontier.syntaxReused,0)
+        const config=await cli(server.port,'check','--snapshot',mode.snapshot)
+        assert.equal(config.result.changeCount,0)
+        assert(config.result.warnings.items.some(w=>w.includes('Compilation inputs changed')))
       }
     })
   }

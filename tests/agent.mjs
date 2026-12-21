@@ -136,7 +136,26 @@ try{
   change('Ignored.cs','class NotIndexed {}')
   const before=git(client,'status','--porcelain=v1')
   const staged=git(client,'ls-files','--stage')
+  const combined=live('check','--compact')
+  assert.equal(combined.freshnessChecked,true)
+  assert.equal(combined.timings.captures,2)
   const local=live('changed-symbols')
+  assert.equal(combined.snapshot,local.snapshot)
+  assert.deepEqual(combined.result.changes,local.result.symbols)
+  assert.equal(combined.result.changeCount,local.result.symbols.items.length)
+  const pin=['--snapshot',combined.snapshot]
+  checkTable(live('check','--compact','--normalized',...pin),live('check','--table',...pin))
+  const first=live('check','--limit','1',...pin).result
+  assert(first.summary.hasMore)
+  assert.equal(first.changes.nextOffset,1)
+  const next=live('check','--limit','1','--offset','1',...pin).result
+  assert.deepEqual(next.changes.items,[local.result.symbols.items[1]])
+  assert.equal(first.summary.tests,combined.result.summary.tests)
+  const filtered=live('check','--file','Extra.cs',...pin).result
+  assert(filtered.changeCount>0&&filtered.changes.items.every(x=>x.file==='Extra.cs'))
+  const missing=live('check','--file','Ignored.cs',...pin).result
+  assert.equal(missing.changeCount,0)
+  assert(missing.warnings.items.some(x=>x.includes('No changed C# source')))
   checkTable(local,live('changed-symbols','--table'))
   assert.equal(local.changedFiles,3)
   const edits=local.result.symbols.items
@@ -154,6 +173,9 @@ try{
   const batch=live('impact','--changed','--compact')
   checkTable(live('impact','--changed','--compact','--normalized'),live('impact','--changed','--table'))
   assert.equal(batch.snapshot,local.snapshot)
+  assert.deepEqual(combined.result.callers,batch.result.callers)
+  assert.deepEqual(combined.result.tests,batch.result.tests)
+  assert.deepEqual(combined.result.coverage,batch.result.coverage)
   assert(batch.result.symbols.items.some(s=>s.name==='ITest'&&s.revision==='base'))
   assert(batch.result.symbols.items.some(s=>s.name==='Finish'&&s.revision==='current'))
   const graph=(data,status=200,key=session)=>post('local/graph',{head:sha,view:'all',...data},status,key)
@@ -241,6 +263,9 @@ try{
   assert.equal(git(client,'rev-parse','HEAD'),target)
   assert.equal(readFileSync(join(client,'README.md'),'utf8'),'Upstream')
   assert.equal(cmd('changed-symbols','--base',sha,'--ref',target,...cache).result.files,0)
+  const clean=cmd('check','--base',sha,'--ref',target,...cache)
+  assert.equal(clean.result.changeCount,0)
+  assert.equal(clean.result.summary.hasMore,false)
   assert.equal(cmd('impact','--changed','--base',sha,'--ref',target,...cache).result.summary.symbols,0)
   await pull(plan,409)
   assert.equal((await pull({...plan,sha:target})).result,'current')

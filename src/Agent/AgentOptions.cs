@@ -58,7 +58,7 @@ sealed class AgentOptions
             command="impact-changes";
         }
         Command=command;
-        bool batch=Command is "changed-symbols" or "impact-changes";
+        bool batch=Command is "changed-symbols" or "impact-changes" or "check";
         Compare=batch&&Has("--base");
         local=Has("--local")||Has("--snapshot")||batch&&!Compare;
         Standalone=Compare||Has("--standalone")||Unity||Plain||UnityReferences!=null||CacheDirectory!=null;
@@ -85,8 +85,10 @@ sealed class AgentOptions
     {
         var command=Command;
         if(Table&&!AgentTable.Supports(command))
-            throw new ArgumentException("Use --table with changed-symbols, impact, search, outline, usages, implementations, calls, callers, trace or diagnostics.");
-        if(Has("--normalized")&&command!="impact-changes")throw new ArgumentException("Use --normalized with impact --changed.");
+            throw new ArgumentException("Use --table with check, changed-symbols, impact, search, outline, usages, implementations, calls, callers, trace or diagnostics.");
+        if(Has("--normalized")&&command is not ("impact-changes" or "check"))throw new ArgumentException("Use --normalized with check or impact --changed.");
+        if(command=="check"&&(value!=null||Has("--line")||Has("--column")||Has("--end-line")))
+            throw new ArgumentException("Use check [--file PATH] without a symbol or position.");
         if(local&&(!AgentQuery.Names.Contains(command)||Has("--base")||Has("--ref")&&Arg("--ref")!="HEAD"))
             throw new ArgumentException("Use --local only with graph commands on HEAD. Omit --base and --ref.");
         if(command=="changed-symbols"&&value!=null)throw new ArgumentException("Use --file PATH to filter changed symbols.");
@@ -94,7 +96,7 @@ sealed class AgentOptions
         if(command!="trace"&&(Has("--to-file")||Has("--to-line")||Has("--to-column")))throw new ArgumentException("Destination options require trace.");
         if(Has("--to-column")&&!(Has("--to-file")&&Has("--to-line")))throw new ArgumentException("Provide --to-file and --to-line with --to-column.");
         if(Has("--base")&&!batch&&command is not ("changes" or "diff"))
-            throw new ArgumentException("Use --base with changes, diff, impact --changed or changed-symbols.");
+            throw new ArgumentException("Use --base with changes, diff, check, impact --changed or changed-symbols.");
         if(Has("--budget")&&command!="context")throw new ArgumentException("Use --budget with context.");
         if(IsNavigation||IsCheckout)return;
         if(!IsProbe&&!AgentQuery.Names.Contains(command))throw new ArgumentException("Unknown agent command. Run agent --help.");
@@ -125,13 +127,13 @@ sealed class AgentOptions
     {
         var file=FileIn(repository);
         if(Command is "outline" or "snippet")file=Relative(repository,Required());
-        bool trace=Command=="trace";
-        int depth=Number("--depth",1,trace?12:4)??(trace?6:Command=="impact-changes"?3:1);
+        bool trace=Command=="trace",impact=Command is "impact-changes" or "check";
+        int depth=Number("--depth",1,trace?12:4)??(trace?6:impact?3:1);
         return new AgentQuery(Command,value,file,Number("--line"),Number("--column"),Limit,Offset,
             Arg("--scope")??"symbols",depth,local,destination,
             Arg("--to-file") is {} dest?Relative(repository,dest):null,Number("--to-line"),Number("--to-column"),
             Number("--budget",256,16000)??4000,Compact:Has("--compact")||Table,Snapshot:Arg("--snapshot"),
-            Normalized:Has("--normalized")||Table&&Command=="impact-changes");
+            Normalized:Has("--normalized")||Table&&impact);
     }
 
     public string ReplyId()

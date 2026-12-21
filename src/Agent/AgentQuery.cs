@@ -6,7 +6,7 @@ sealed partial record AgentQuery(string Command,string? Value=null,string? File=
     string? Snapshot=null,bool Normalized=false)
 {
     public static readonly string[] Names=["index","search","outline","snippet","definition","usages","implementations","calls","callers","assemblies",
-        "impact","trace","context","changed-symbols","impact-changes","diagnostics"];
+        "impact","trace","context","changed-symbols","impact-changes","check","diagnostics"];
     public static object Summary(CodeIndex data)=>new {files=data.Files.Count,symbols=data.Symbols.Count,
         references=data.References,errors=data.Errors,skipped=data.Skipped,assemblies=data.Unity?.Summary.Assemblies,
         data.DocumentsOnly,data.Indexed};
@@ -27,9 +27,9 @@ sealed partial record AgentQuery(string Command,string? Value=null,string? File=
         if(Limit is <1 or >100 || Offset is <0 or >1000000 || Depth<1 || Depth>(Command=="trace"?12:4) ||
             Line is <=0 || Column is <=0 || ToLine is <=0 || ToColumn is <=0 || Budget is <256 or >16000)
             throw new ArgumentException("Invalid limit, offset, depth, position or budget.");
-        if(Command is "changed-symbols" or "impact-changes"){
+        if(Command is "changed-symbols" or "impact-changes" or "check"){
             if(basis==null||changes==null||options==null)throw new ArgumentException("Select a baseline for the comparison.");
-            if(Command=="impact-changes")return ChangedImpact(basis,data,changes,options);
+            if(Command!="changed-symbols")return ChangedImpact(basis,data,changes,options);
             return ChangedSymbols(basis,data,changes,options);
         }
         if(Command=="index")return Summary(data);

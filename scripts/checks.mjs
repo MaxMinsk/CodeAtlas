@@ -10,7 +10,7 @@ const staticUi=['review-loading','review-files','diff-folding','review-stream']
 const smoke=[...staticUi,'review-return']
 const profiles={
   quick:['unit-js','markdown'],
-  backend:['unit','cache-robustness',...common,'agent-size','agent-contracts','markdown-assets','incremental',
+  backend:['unit','cache-robustness',...common,'agent-size','agent-check','agent-contracts','markdown-assets','incremental',
     'reviews','diagnostics','commits','preview','revision-pool','review-queue'],
   desktop:[...common,'commits','review-queue','unity','unity-compilations','unity-defines','unity-plugins'],
   smoke,

@@ -30,7 +30,7 @@ Copy [skills/codeatlas](../skills/codeatlas/SKILL.md) including its scripts into
 
 For example, ask “Show my changes to SaveGame.cs in CodeAtlas. Read my open comments and reply to each one after verifying the fix.”
 
-When the skill is active for a C# edit, it instructs the agent to run `changed-symbols` and `impact` before finishing, including a check of the previous revision for removed or changed APIs. It scopes the review to the agent's edits and reports any gaps in coverage. This runs through agent instructions. Installing the skill does not install Git hooks or a background service.
+When the skill is active for a C# edit, it requests a final `check`, including the previous revision for removed or changed APIs. Older builds use `changed-symbols` and `impact --changed`. It scopes the review to the agent's edits and reports any gaps in coverage. This runs through agent instructions. Installing the skill does not install Git hooks or a background service.
 
 ## Review workflow
 
@@ -66,6 +66,7 @@ A new desktop project follows HEAD. Saved projects keep their selected Code snap
 
 ```sh
 atlas agent index --local
+atlas agent check --table
 atlas agent changed-symbols
 atlas agent impact --changed --compact
 atlas agent impact --changed --file Assets/Game.cs --depth 2
@@ -78,6 +79,7 @@ atlas agent changed-symbols --base origin/develop --ref HEAD
 
 | Query | Result |
 | --- | --- |
+| `check` | One snapshot for source changes, signatures, callers, test candidates and coverage. See [the final check](#one-final-check). |
 | `impact --changed` | Batch summary of changed declarations, referencing files, assemblies, callers and candidate tests. The default compares HEAD with disk. Use `--file` to restrict the starting file and `--base` with `--ref` to compare commits. |
 | `changed-symbols` | C# member or type changes and old/new ranges in `result.symbols.items`. Filter by `--file`. Unparseable files get an explicit marker. The default compares HEAD with the current worktree. With `--base REF` it compares committed snapshots directly, with `--ref` defaulting to HEAD. For PRs use the local merge-base and head SHAs. |
 | `impact NAME` | Direct usages, implementations, files and their assemblies, plus static callers up to `--depth` (1–4). Each list is paginated independently. Verify effects at the returned locations. |
@@ -89,6 +91,23 @@ Batch results include totals in `result.summary`. Follow `nextOffset` independen
 Both impact commands follow interface implementations in reverse. `contracts` lists the matching interface members. `possibleConsumers` and `possibleFiles` are separate from direct callers and tests. For example, a change to `Flag.Enabled` can reach `Consumer.Read(IFlag)` through `IFlag.Enabled`. Check the actual binding at runtime. Use `usages IFlag.Enabled` to inspect references without an identifiable enclosing member.
 
 `summary.hasMore` indicates at least one remaining page. `summary.truncated` means the traversal reached a safety limit. Ambiguous symbols still exit with code 2 and support `--limit` and `--offset`. Use `Type.Member` to narrow a search. `impact --changed --normalized` combines callers and tests into `members` with result-local IDs and role flags.
+
+### One final check
+
+Available when `agent --help` lists `check`. Run one of these after the last edit.
+
+```sh
+atlas agent check --table
+atlas agent check --file Assets/SaveGame.cs --depth 2
+atlas agent check --base origin/develop --ref HEAD --limit 50
+```
+
+The default compares HEAD with files on disk. The report uses one snapshot and one comparison per file. It does not run tests. The exit code reports whether the query ran successfully. Inspect coverage before relying on a result.
+
+- `result.changes` carries the same ranges as `changed-symbols`. `changeCount` includes formatting, moves and unavailable entries. These rows can differ from the resolved declarations in `result.symbols`.
+- For a paired signature edit, `signature`, `line` and `column` address the current declaration. `oldSignature`, `oldLine` and `oldColumn` address the previous one at `result.baseSha`. Removed declarations carry `revision: base`. Overloads are matched by the semantic diff. A rename can produce separate removed and added declarations.
+- The impact traversal covers both sides of a signature change. Use `--limit` and `--offset` for each page, including `changes`. A small page still traverses all matching roots. Check `summary.hasMore`, `summary.truncated` and `warnings`. Use a live snapshot for follow-up pages when possible.
+- Use `--compact` for shorter caller rows or `--table` to share paths and combine caller and test roles. Both retain old and new signatures on signature edits. To inspect timings, omit `--table`.
 
 ### Spend fewer tokens on graph results
 

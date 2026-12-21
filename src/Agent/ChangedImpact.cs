@@ -11,10 +11,17 @@ sealed partial record AgentQuery
 
     object ChangedImpact(CodeIndex before,CodeIndex after,IEnumerable<string> changes,Options options)
     {
-        var paths=changes.Where(options.Accepts).Where(p=>File==null||p==File).Distinct()
-            .Order(StringComparer.Ordinal).ToArray();
+        var inputs=changes as IReadOnlyCollection<string>??changes.ToArray();
+        var paths=ChangePaths(inputs,options);
+        var page=Command=="check"?new ChangePage(Offset,Limit):null;
+        var previousSignatures=new Dictionary<Affected,Affected>();
         var roots=new List<Affected>();
         var warnings=new HashSet<string>();
+        if(page!=null){
+            if(inputs.Any(CodeIndex.Configuration))
+                warnings.Add("Compilation inputs changed. Check assembly dependencies and diagnostics for effects beyond edited C# declarations.");
+            if(File!=null&&paths.Length==0)warnings.Add("No changed C# source matched the requested file.");
+        }
         var files=new SortedSet<string>(StringComparer.Ordinal);
         var assemblies=new SortedSet<string>(StringComparer.Ordinal);
         var callers=new List<Affected>();
@@ -78,7 +85,10 @@ sealed partial record AgentQuery
                 targets.Add((after,s.Id));
                 if(prior==null)continue;
                 left.Remove(prior);
-                if(prior.Signature!=s.Signature)targets.Add((before,prior.Id));
+                if(prior.Signature!=s.Signature){
+                    targets.Add((before,prior.Id));
+                    if(page!=null)previousSignatures[roots[^1]]=Describe(before,prior,0);
+                }
             }
             foreach(var s in left){
                 roots.Add(Describe(before,s,0,"removed"));
@@ -86,27 +96,7 @@ sealed partial record AgentQuery
             }
         }
 
-        foreach(var path in paths){
-            before.Files.TryGetValue(path,out var left);
-            after.Files.TryGetValue(path,out var right);
-            if(left==null&&right==null||left==null&&before.Tree?.ContainsKey(path)==true||
-                right==null&&after.Tree?.ContainsKey(path)==true){
-                warnings.Add(path+" · unavailable");continue;
-            }
-            var parse=after.Unity?.ParseOptions(path)??before.Unity?.ParseOptions(path)??fallback;
-            int count=roots.Count;
-            var diff=SemanticComparer.Compare(path,left?.Lines??[],right?.Lines??[],parse,default,changed:Changed);
-            if(!diff.Parsed){warnings.Add(path+" · parse failed");continue;}
-            var a=Types(left,parse);
-            var b=Types(right,parse);
-            foreach(var key in a.Keys.Union(b.Keys)){
-                var old=a.GetValueOrDefault(key);
-                var next=b.GetValueOrDefault(key);
-                if(old.Signature!=next.Signature)Changed(old.Node,next.Node);
-            }
-            if(count==roots.Count&&diff.Kind=="modified"&&!diff.Members.Any(m=>m.Moved))
-                warnings.Add(path+" · no matching changed declaration");
-        }
+        foreach(var path in paths)ScanFile(before,after,path,fallback,page,Changed,warnings);
 
         // A single reverse traversal per revision shares the work across all roots.
         var uniqueCallers=new HashSet<(string,string)>();
@@ -164,18 +154,31 @@ sealed partial record AgentQuery
         var merged=Normalized?callers.Concat(tests).Distinct().ToList():[];
         var callerSet=Normalized?callers.ToHashSet():[];
         var testSet=Normalized?tests.ToHashSet():[];
-        bool hasMore=new[]{roots.Count,assemblies.Count,files.Count,warnings.Count,dispatch.Consumers.Count,
+        bool hasMore=page?.More==true || new[]{roots.Count,assemblies.Count,files.Count,warnings.Count,dispatch.Consumers.Count,
             dispatch.Contracts.Count,dispatch.Files.Count,Normalized?merged.Count:Math.Max(callers.Count,tests.Count)}.Max()>Offset+Limit;
         var summary=new {changedFiles=paths.Length,symbols=roots.Count,methods=roots.Count(s=>s.Kind is "Method" or "Constructor"),
             files=files.Count,assemblies=assemblies.Count,callers=callers.Count,tests=tests.Count,warnings=warnings.Count,
             hasMore,possibleConsumers=dispatch.Consumers.Count,contracts=dispatch.Contracts.Count,possibleFiles=dispatch.Files.Count,
             errors=after.Errors,baseErrors=before.Errors,skipped=after.Skipped,truncated};
         object Pack(Affected item)=>Compact?new {item.File,item.Line,item.Column,item.Name,item.Kind,item.Revision,item.Depth,item.Change}:item;
-        return new {baseSha=before.Sha,depth=Depth,summary,coverage,symbols=Page(roots.Select(Pack)),
+        object Root(Affected item){
+            if(page==null)return Pack(item);
+            // Even compact checks need both addresses for follow-up queries on overloads.
+            if(previousSignatures.TryGetValue(item,out var prior))
+                return new {item.File,item.Line,item.Column,item.Name,item.Kind,item.Revision,item.Change,item.Signature,
+                    item.Assembly,item.Depth,oldSignature=prior.Signature,oldLine=prior.Line,oldColumn=prior.Column};
+            if(Compact&&item.Change!="removed"&&item.Change!="added")return Pack(item);
+            return item;
+        }
+        var report=new {baseSha=before.Sha,depth=Depth,summary,coverage,symbols=Page(roots.Select(Root)),
             tests=Normalized?null:Page(tests.Select(Pack)),callers=Normalized?null:Page(callers.Select(Pack)),
             members=Normalized?Page(merged.Select((item,id)=>new {id,caller=callerSet.Contains(item),test=testSet.Contains(item),symbol=Pack(item)})):null,
             possibleConsumers=Page(dispatch.Consumers),contracts=Page(dispatch.Contracts),possibleFiles=Page(dispatch.Files),
             files=Page(files),assemblies=Page(assemblies),warnings=Page(warnings)};
+        if(page==null)return report;
+        return new {report.baseSha,report.depth,summary,coverage,changeCount=page.Count,changes=page.Result(),
+            report.symbols,report.tests,report.callers,report.members,report.possibleConsumers,report.contracts,
+            report.possibleFiles,report.files,report.assemblies,report.warnings};
     }
 
     static bool IsTestAttribute(AttributeSyntax attribute)

@@ -133,6 +133,11 @@ class Check {
   const end=save(client,'update getter')
   const compare=[...impact,'--base',sha,'--ref',end,'--cache-dir',join(dir,'compare')]
   check(cmd(...compare).result)
+  const combined=['check','--base',sha,'--ref',end,'--cache-dir',join(dir,'compare')]
+  const result=cmd(...combined,'--compact').result
+  check(result)
+  assert.equal(result.changeCount,1)
+  checkTable(cmd(...combined,'--compact','--normalized'),cmd(...combined,'--table'))
   const cached=cmd(...compare)
   checkTable(cmd(...compare,'--normalized'),cmd(...compare,'--table'))
   check(cached.result)

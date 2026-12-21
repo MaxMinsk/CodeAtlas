@@ -15,11 +15,20 @@ internal static class SemanticComparer
 {
     public static SemanticComparison Compare(string path, string[] before, string[] after,
         CSharpParseOptions options, CancellationToken token, SemanticBlock[]? blocks = null,
-        Action<MemberDeclarationSyntax?,MemberDeclarationSyntax?>? changed = null)
+        Action<MemberDeclarationSyntax?,MemberDeclarationSyntax?>? changed = null) =>
+        CompareWithRoots(path,before,after,options,token,out _,out _,blocks,changed);
+
+    // Keep syntax roots out of cached comparison results. The agent also needs
+    // the type headers from this exact parse while processing a single file.
+    internal static SemanticComparison CompareWithRoots(string path,string[] before,string[] after,
+        CSharpParseOptions options,CancellationToken token,out SyntaxNode oldRoot,out SyntaxNode newRoot,
+        SemanticBlock[]? blocks=null,Action<MemberDeclarationSyntax?,MemberDeclarationSyntax?>? changed=null)
     {
         token.ThrowIfCancellationRequested();
         var left = new Document(before, options, path, token);
         var right = new Document(after, options, path, token);
+        oldRoot=left.Root;
+        newRoot=right.Root;
         if (!left.Valid || !right.Valid)
             return new(false, [], "modified", blocks?.Select(_ => "modified").ToArray(), []);
 
@@ -164,6 +173,7 @@ internal static class SemanticComparer
     private readonly record struct Piece(TextSpan Span, SyntaxKind Kind, string Text, bool Comment);
     private sealed class Document
     {
+        public readonly SyntaxNode Root;
         public readonly bool Valid;
         public readonly string Text;
         public readonly List<Piece> Pieces = [];
@@ -178,7 +188,7 @@ internal static class SemanticComparer
             Text = string.Join('\n', source);
             var tree = CSharpSyntaxTree.ParseText(Text, options, path, cancellationToken: token);
             lines = tree.GetText(token).Lines;
-            var root = tree.GetRoot(token);
+            var root = Root = tree.GetRoot(token);
             // Git counts LF-delimited lines. Roslyn also treats Unicode line
             // separators as newlines. Never emit locations in a different grid.
             Valid = (count == 0 || count == lines.Count) &&

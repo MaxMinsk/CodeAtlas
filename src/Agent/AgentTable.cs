@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 // contracts stay independent of the output format.
 static class AgentTable
 {
-    public static bool Supports(string command)=>command is "changed-symbols" or "impact" or "impact-changes"
+    public static bool Supports(string command)=>command is "check" or "changed-symbols" or "impact" or "impact-changes"
         or "search" or "outline" or "usages" or "implementations" or "calls" or "callers" or "trace" or "diagnostics";
 
     public static void Format(JsonObject reply)

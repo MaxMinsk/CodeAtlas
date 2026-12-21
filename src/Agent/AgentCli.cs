@@ -23,6 +23,7 @@ sealed class AgentCli(AgentOptions request,GitSource git)
           --snapshot ID                     reuse a live local snapshot without checking edits
           diagnostics [ASSEMBLY] [--file PATH]   coverage, diagnostic sites and skipped files
           impact NAME                       usages, implementations and upstream callers
+          check                             changed symbols, signatures and impact in one snapshot
           impact --changed                  deduplicated changes, callers and affected tests
             [--normalized]                  one members page with caller and test roles
             [--file PATH] [--depth 1..4]    defaults to local edits and depth 3

@@ -29,7 +29,8 @@ try{
     methods(i=>'[Test] public void Check'+i+'(){ Storage.Read'+i+'(); }')+'\n}\n')
   save(1)
   save(2)
-  for(const query of [['changed-symbols'],['impact','--changed','--compact','--normalized']]){
+  let separate=0
+  for(const query of [['changed-symbols'],['impact','--changed','--compact','--normalized'],['check','--compact','--normalized']]){
     const run=(...flags)=>invoke('dotnet',exe,'agent',...query,'--base','HEAD^','--ref','HEAD',
       '--plain','--cache-dir',join(root,'cache'),...flags)
     run() // warm cache
@@ -38,8 +39,11 @@ try{
     checkTable(a,b)
     assert.equal(a.result.symbols.items.length,20)
     assert.equal(b.result.symbols.items.length,20)
-    if(query[0]==='impact')assert.equal(b.result.summary.tests,20)
+    if(query[0]!=='changed-symbols')assert.equal(b.result.summary.tests,20)
+    if(query[0]==='check')assert.equal(b.result.changes.items.length,20)
     const before=Buffer.byteLength(normal),after=Buffer.byteLength(table)
+    if(query[0]==='check')assert(after<separate)
+    else separate+=after
     assert(after<before*0.75,query[0]+' should save at least 25% on the repeated-path fixture')
     if(process.argv.includes('--raw'))console.log(normal+'\n'+table)
     else console.log(query.join(' '),before,'→',after,'UTF-8 bytes')

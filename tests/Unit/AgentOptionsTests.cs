@@ -8,6 +8,12 @@ static class AgentOptionsTests
         AgentOptions Parse(params string[] args)=>AgentOptions.Parse(args,nested);
         AgentQuery Query(params string[] args)=>Parse(args).CreateQuery(root);
 
+        Equal(new AgentQuery("check",File:"Core/Actor.cs",Depth:3,Local:true,Compact:true,Normalized:true),
+            Query("check","--file","Actor.cs","--table"));
+        Equal(new AgentQuery("check",Depth:2),Query("check","--base","develop","--ref","feature","--depth","2"));
+        Reject(()=>Query("check","Actor"),"without a symbol");
+        Reject(()=>Query("check","--line","5"),"without a symbol");
+        Reject(()=>Query("check","--base","HEAD","--snapshot","old"),"Use --local");
         Equal(new AgentQuery("impact-changes",File:"Core/Actor.cs",Depth:3,Local:true,Compact:true,Normalized:true),
             Query("impact","--changed","--file","Actor.cs","--table"));
         Equal(new AgentQuery("changed-symbols",Local:true,Compact:true,Snapshot:"pinned"),

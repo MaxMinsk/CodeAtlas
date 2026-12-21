@@ -2,7 +2,7 @@
 
 [Russian version](indexing.ru.md)
 
-[Overview](../README.md) · [Development](development.md) · [Benchmarks](../PERFORMANCE.md)
+[Overview](../README.md) · [Development](development.md) · [Benchmarks](performance.md)
 
 ## First run
 

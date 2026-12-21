@@ -6,7 +6,7 @@ import {join} from 'node:path'
 
 const dir=mkdtempSync(join(tmpdir(),'CodeAtlas defines '))
 try{
-  copyFileSync(new URL('../UnityDefines.cs',import.meta.url),join(dir,'UnityDefines.cs'))
+  copyFileSync(new URL('../src/Unity/UnityDefines.cs',import.meta.url),join(dir,'UnityDefines.cs'))
   writeFileSync(join(dir,'NuGet.Config'),'<configuration><packageSources><clear /></packageSources></configuration>')
   writeFileSync(join(dir,'Check.csproj'),`<Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType>

@@ -16,7 +16,10 @@ node tests/preview.mjs .atlas/test-backend/CodeAtlas.dll
 node tests/incremental.mjs .atlas/test-backend/CodeAtlas.dll
 ```
 
-- **Backend** builds a snapshot per Git revision. Start in `IndexSession.cs` for progress and publication, `Index.cs` for Roslyn, `UnityGraph.cs` for assembly ownership and `ReviewHub.cs` for review sessions. Compare changes with a full build and a warm cache. See [benchmarks](PERFORMANCE.md).
+- **Backend** starts in [src/Program.cs](src/Program.cs). The project file stays at the root so the usual build commands keep working. Compare changes with a full build and a warm cache. See [benchmarks](docs/performance.md).
+  - [Indexing](src/Indexing) contains Roslyn analysis and index publication. [Unity](src/Unity) resolves assemblies and [Storage](src/Storage) owns snapshots and deltas.
+  - [Git](src/Git) handles local repositories and worktrees. [GitHub](src/GitHub) talks to GitHub. [Reviews](src/Reviews) serves PRs, commits and local discussions.
+  - [Agent](src/Agent) implements CLI commands and graph queries. [Hosting](src/Hosting), [Desktop](src/Desktop) and [Diagnostics](src/Diagnostics) cover configuration, desktop integration and diagnostic reports.
 - **Web UI** lives in `wwwroot`. Change source modules rather than generated files under `wwwroot/vendor`. Rebuild Markdown dependencies with `npm run assets:markdown`. Test keyboard navigation and narrow windows.
 - **Desktop** uses Rust and Tauri. Install the stable Rust toolchain and native build tools. Windows requires the MSVC C++ workload, Windows SDK and WebView2. On macOS use Xcode command line tools. Run `npm run desktop:prepare`, then `cargo test --locked --manifest-path desktop/Cargo.toml --features custom-protocol` and `node tests/launcher-acl.mjs`. To launch the app run `npm run desktop:dev`.
 

@@ -134,4 +134,4 @@ node tests/review-performance.mjs bin/Release/net10.0/CodeAtlas.dll --preview
 
 To compare versions, run the same probe from both checkouts against the same Git SHA. Record worker count, OS, SDK, reference inputs and cache state. The probe times index publication in offline mode. Process startup and digest calculation are outside the interval. The OS file cache is retained. The digest covers ordered symbols, usages, calls, implementations, source files, tokens, hints and diagnostic summaries. A mismatch fails the series.
 
-[Earlier experiments and detailed Unity comparisons in Russian](docs/benchmarks.ru.md)
+[Earlier experiments and detailed Unity comparisons in Russian](benchmarks.ru.md)

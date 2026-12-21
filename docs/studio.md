@@ -1,6 +1,6 @@
 # CodeAtlas as a shared studio service
 
-[Russian version](STUDIO.ru.md)
+[Russian version](studio.ru.md)
 
 This is a design proposal. Today's backend runs on loopback for one local user. Desktop account selection is process state and cannot isolate multiple users. Keep the current backend local.
 

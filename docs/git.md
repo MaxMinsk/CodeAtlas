@@ -16,6 +16,8 @@ CodeAtlas sends no local comments to GitHub. Check the preview before sharing pr
 
 The **Changes** tab between **Code** and **Pull requests** is the compact label for **Local changes**. Scroll **All files** with the current file highlighted, or select **One file** to see one full file at a time. Select **Tree** or **List**, filter paths and navigate with J/K. The layout and scroll mode persist in this browser.
 
+Use **Mark viewed** (V), **Hide viewed** and **Next unread** to track your place in the current comparison. Viewed flags last for this session. Refreshing checks Git object IDs and working file timestamps and sizes for changes.
+
 Agents can open a changed file, read open comments and reply through the [agent CLI](agent.md). Refresh to see replies immediately. **Outdated** in a local thread means CodeAtlas cannot uniquely match the original snippet in the comparison. Open **Comments** to inspect the old text even after the file leaves the diff. GitHub review threads use GitHub's line information.
 
 ## Pull the current branch

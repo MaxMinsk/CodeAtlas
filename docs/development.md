@@ -57,10 +57,10 @@ Start with [local checks](../CONTRIBUTING.md#local-checks) using Node.js 24. [CI
 | Diff alignment, syntax comparison and moved methods | `diff-pairing`, `semantic-comparer` |
 | Browser scrolling, drafts and returning to reviews with Playwright | `review-stream`, `review-context`, `review-switch` |
 
-- Build the sample with `dotnet build Sample/Starfall.slnx`. Run `node verify.mjs` against the original running demo.
+- Build the sample with `dotnet build Sample/Starfall.slnx`. Run `node tests/verify.mjs` against the original running demo.
 - For disk compatibility, run `node tests/deltas.mjs <new-CodeAtlas.dll> <previous-CodeAtlas.dll>`. Test history resumption with `node tests/desktop.mjs path/to/published/CodeAtlas.dll --history-resume`. The latter deliberately waits for a timeout.
-- For a large synthetic review run `node tests/review-performance.mjs bin/Release/net10.0/CodeAtlas.dll --preview`. See [measurements](../PERFORMANCE.md) for worker and cache comparisons. Set `CODEATLAS_REVIEW_CAPACITY` to 1 or 2 to limit ready reviews in memory.
-- Regenerate fonts and icons with `node assets.mjs` after `npm ci`. Use `npm run assets:markdown` for Markdown libraries and `npm run assets:icons` after changing [the logo](../wwwroot/atlas.svg).
+- For a large synthetic review run `node tests/review-performance.mjs bin/Release/net10.0/CodeAtlas.dll --preview`. See [measurements](performance.md) for worker and cache comparisons. Set `CODEATLAS_REVIEW_CAPACITY` to 1 or 2 to limit ready reviews in memory.
+- Regenerate fonts and icons with `node frontend/assets.mjs` after `npm ci`. Use `npm run assets:markdown` for Markdown libraries and `npm run assets:icons` after changing [the logo](../wwwroot/atlas.svg).
 
 ### Test a generated clone
 

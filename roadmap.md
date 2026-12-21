@@ -52,11 +52,11 @@ Handbook         ⎇ main                             2d ago
 - [x] Time Git preparation, declarations, references and cache reads and writes. Measure CPU, peak process memory and time to the first semantic file separately from result verification.
 - [x] Compare syntax batches, Roslyn concurrent builds, retaining semantic models and parallel file analysis with 1, 2, 4 and 8 workers. Preserve the order of symbols and graph edges.
 - [x] Benchmark 420 assemblies and revision switching. Check that changing a file in one leaf assembly reuses the other 419 assemblies.
-- [x] Compare per-file diagnostics with shared declarations and whole-compilation diagnostics on 500, 1,000, 2,000 and 4,000 files, including missing dependencies. Use assembly diagnostics after token publication from 2,000 files. [Measurements and commands](PERFORMANCE.md)
+- [x] Compare per-file diagnostics with shared declarations and whole-compilation diagnostics on 500, 1,000, 2,000 and 4,000 files, including missing dependencies. Use assembly diagnostics after token publication from 2,000 files. [Measurements and commands](docs/performance.md)
 - [x] Compare independent assembly scheduling with parallelism inside assemblies under a shared worker budget. Check cross-assembly references and stable diagnostic order.
 - [x] Compare pipelined Git reads and parsing with the existing streaming pass. Retain the current stream after measuring three layouts.
-- [x] Measure bounded Roslyn model retention. Keep per-pass models after testing limits of 128 and 512. Isolate graph writes and parallelize files during incremental Unity updates. [Review measurements](PERFORMANCE.md#incremental-unity-reviews)
-- [x] Measure [a single method edit](PERFORMANCE.md#editing-a-method-body) with and without a ready PR preview. Rebind one file when declarations are unchanged. Reuse a matching compilation when available and compare with a fresh graph and a disk-restored delta.
+- [x] Measure bounded Roslyn model retention. Keep per-pass models after testing limits of 128 and 512. Isolate graph writes and parallelize files during incremental Unity updates. [Review measurements](docs/performance.md#incremental-unity-reviews)
+- [x] Measure [a single method edit](docs/performance.md#editing-a-method-body) with and without a ready PR preview. Rebind one file when declarations are unchanged. Reuse a matching compilation when available and compare with a fresh graph and a disk-restored delta.
 - [ ] Profile remaining Git, parsing, diagnostic and merge costs separately on real projects. Evaluate small groups of body-only edits across files, retaining assembly-wide checks for ambiguous cases.
 - [ ] On a production-size Apple Silicon project, measure cold, warm and recovered caches with 1, 2, 4 and 8 workers. Include search latency during indexing, concurrent PRs, memory pressure and return trips from Code to Review.
 
@@ -101,12 +101,12 @@ Handbook         ⎇ main                             2d ago
 - [x] Test reopening a cached project after terminating its isolated backend. The Windows test recovered the same revision on the same port with a cache hit.
 - [ ] Exercise native window recovery and unsent draft retention on Windows and macOS.
 - [ ] Continue extracting Git, Unity and indexing responsibilities into independently tested components.
-- [ ] Revisit [centralized indexing and GitHub sign-in](STUDIO.md) after stabilizing local workflows.
+- [ ] Revisit [centralized indexing and GitHub sign-in](docs/studio.md) after stabilizing local workflows.
 
 ## Delivered in 0.8.0
 
 - Parallelize C# analysis, batch diagnostics on large compilations and schedule independent Unity assemblies together.
-- Rebind eligible method edits in one file, reuse cached compilation inputs and preserve navigation order across review deltas. [Measurements](PERFORMANCE.md#editing-a-method-body)
+- Rebind eligible method edits in one file, reuse cached compilation inputs and preserve navigation order across review deltas. [Measurements](docs/performance.md#editing-a-method-body)
 - Resize the commit list. Drag assemblies with live layout updates, distinguish dependents from dependencies and customize hidden assembly prefixes.
 - Improve theme synchronization, update package selection and distribution checks. Provide English and Russian reference guides.
 

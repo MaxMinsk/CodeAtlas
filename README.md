@@ -52,8 +52,8 @@ dotnet run -c Release --no-launch-profile -- --repo "/path/to/game" --ref HEAD -
 
 ## Help and development
 
-[Build and test](CONTRIBUTING.md) · [Performance](PERFORMANCE.md) · [Report a sensitive issue](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [MIT license](LICENSE)
+[Build and test](CONTRIBUTING.md) · [Performance](docs/performance.md) · [Report a sensitive issue](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [MIT license](LICENSE)
 
 For troubleshooting choose **Save diagnostics ZIP…** in Project or Desktop settings before exiting. The archive is saved locally. Review `summary.txt` before sharing any excerpt.
 
-Explore [desktop settings](docs/desktop.md), [Git and code review](docs/git.md), [Unity and caching](docs/indexing.md), [developer tooling](docs/development.md), [distribution](desktop/DISTRIBUTION.md) and [the team service proposal](STUDIO.md). Each guide links to a Russian edition.
+Explore [desktop settings](docs/desktop.md), [Git and code review](docs/git.md), [Unity and caching](docs/indexing.md), [developer tooling](docs/development.md), [distribution](desktop/DISTRIBUTION.md) and [the team service proposal](docs/studio.md). Each guide links to a Russian edition.

@@ -1,18 +1,19 @@
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
-import {rmSync,mkdtempSync,readFileSync,writeFileSync,copyFileSync,readdirSync} from 'node:fs'
+import {rmSync,mkdtempSync,readFileSync,writeFileSync,copyFileSync,cpSync} from 'node:fs'
 import {tmpdir} from "node:os"
 const project=mkdtempSync(join(tmpdir(),"CodeAtlas graph check "))
-const cwd=execFileSync('node',['tests/unity-scale.mjs','42000'],{encoding:'utf8'}).trim()
+const cwd=execFileSync('node',['tests/unity-scale.mjs',process.argv[2]||'42000'],{encoding:'utf8'}).trim()
 try{
-for(const file of readdirSync(".").filter(f=>f.endsWith(".cs")||f==="CodeAtlas.csproj"||f==="global.json")){
+for(const file of ["CodeAtlas.csproj","global.json"]){
   copyFileSync(file,join(project,file))
 }
+cpSync("src",join(project,"src"),{recursive:true})
 // Exercise internal graph accessors in a separate build without exposing a test API.
-const source=readFileSync("Program.cs","utf8")
+const source=readFileSync("src/Program.cs","utf8")
 const shared=source.indexOf("static class LocalSession")
 if(shared<0)throw Error("Program.cs layout changed")
-writeFileSync(join(project,"Program.cs"),readFileSync("tests/review-graph.cs.txt","utf8")+source.slice(shared))
+writeFileSync(join(project,"src","Program.cs"),readFileSync("tests/review-graph.cs.txt","utf8")+source.slice(shared))
 execFileSync("dotnet",["build","-c","Release","-o","out"],{cwd:project,stdio:"inherit"})
 const git=(...args)=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim()
 const head=git('rev-parse','HEAD')

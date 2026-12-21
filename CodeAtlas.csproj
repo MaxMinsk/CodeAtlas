@@ -11,9 +11,11 @@
     <PlatformTarget Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">AnyCPU</PlatformTarget>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <DefaultItemExcludes>$(DefaultItemExcludes);Sample/**;.atlas/**;node_modules/**;desktop/**;tests/Unit/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="src/**/*.cs" />
     <!-- The SDK includes every JSON file as web content, even local tooling configuration. -->
     <Content Remove="**/*.json;**/*.config" />
     <Content Include="wwwroot/**/*.json" />

@@ -63,16 +63,19 @@ export async function testWorkspaceNav(browser,base){
   async function measure(section){
     assert.equal(await loc('.workspaceNav [aria-current]').getAttribute('data-rv'),section)
     const result=[]
-    for(const width of [1600,1471,1330,1281,1131,1024,981,850,780,681,680,501,390,340,320]){
+    for(const width of [1600,1471,1330,1281,1131,1024,981,901,900,850,780,681,680,501,390,340,320]){
       await page.setViewportSize({width,height:760})
       const m=await page.evaluate(()=>{
         const node=document.querySelector('.workspaceNav'),bar=node.parentElement
-        return {overflow:bar.scrollWidth-bar.clientWidth,buttons:[...node.children].map(el=>{
+        return {overflow:bar.scrollWidth-bar.clientWidth,navOverflow:node.scrollWidth-node.clientWidth,
+          branchWidth:node.querySelector('#branch').clientWidth,buttons:[...node.children].map(el=>{
           const {x,y,width,height}=el.getBoundingClientRect()
           return [x,y,width,height]
         })}
       })
       assert.equal(m.overflow,0,section+' toolbar overflow at width '+width)
+      assert.equal(m.navOverflow,0,section+' tabs overlap controls at width '+width)
+      assert.ok(m.branchWidth>20,section+' branch hidden at width '+width)
       result.push(m.buttons)
     }
     await page.setViewportSize({width:1330,height:760})

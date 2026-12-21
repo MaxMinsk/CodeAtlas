@@ -92,4 +92,4 @@
   .workspaceNav [data-rv=local] span{display:none}
   .workspaceNav [data-rv=local]::after{content:"Changes"}
 }
-@media(max-width:900px){header .workspaceNav [data-rv=local]::after{display:none}}
+@media(max-width:900px){.workspaceNav [data-rv=local]::after{display:none}}

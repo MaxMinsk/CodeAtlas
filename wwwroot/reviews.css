@@ -20,7 +20,7 @@
 .rv-summary-top button[data-rv=browse]{background:#303f58;color:#c1d7ff;white-space:nowrap}
 .rv-summary-top button[data-rv=browse]:hover{background:#415677}
 #pulls svg{color:#8bcda2}
-header .search{min-width:120px;width:clamp(155px,24vw,480px)}
+header .search{min-width:120px;max-width:clamp(155px,24vw,480px);flex:1 1 0}
 header .nav{margin-left:auto}
 #tree .commit{display:block;width:100%;white-space:normal;text-align:left;line-height:1.44;padding:10px;overflow-wrap:anywhere}
 #tree .commit p{margin:4px 0}
@@ -116,7 +116,8 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .rv-index[data-state=ready]{color:#9adeb5;background:#295c484f}
 .rv-index[data-state=failed]{color:#efb681;background:#73402b55}
 .rv-index[data-state=indexing]{background:linear-gradient(#79adff,#79adff) left bottom/var(--indexed) 2px no-repeat,#34578366}
-.rv-live{min-width:0;overflow:hidden;text-overflow:ellipsis}
+@media(min-width:850px){.rv-top>.spacer:has(+.rv-live){display:none}}
+.rv-live{flex:1 1 0;text-align:right;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .rv-live.rv-checking{color:#b7ccf2}
 .rv-avatar{display:inline-grid;place-items:center;position:relative;vertical-align:middle;width:20px;height:20px;margin-right:6px;border-radius:50%;overflow:hidden;pointer-events:none;user-select:none;font:600 9px/1 system-ui,sans-serif;color:#e2ecff;background:#3e567c}
 .rv-avatar-1{background:#325f5c;color:#c1f9ed}
@@ -361,11 +362,11 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 }
 
 /* Identical geometry in the editor and the modal review workspace. */
-.workspaceNav{display:flex;align-items:center;height:100%;flex:none;font:13px 'Segoe UI',system-ui,sans-serif;white-space:nowrap}
+.workspaceNav{display:flex;align-items:center;height:100%;min-width:0;flex:0 1 auto;font:13px 'Segoe UI',system-ui,sans-serif;white-space:nowrap}
 .workspaceNav :is(.brand,.projectPicker){max-width:min(16vw,235px);gap:7px;margin:0 10px 0 0;font:600 14px 'Segoe UI',system-ui,sans-serif;letter-spacing:-.15px}
 .workspaceNav img{width:25px}
 .workspaceNav>i{display:block;margin:0 10px;height:20px}
-.workspaceNav #branchesButton{height:30px;gap:7px;padding:0 8px;background:#383646;color:#e3dcff;border:1px solid #514d68;border-radius:6px;font-weight:500}
+.workspaceNav #branchesButton{flex-shrink:1;min-width:0;height:30px;gap:7px;padding:0 8px;background:#383646;color:#e3dcff;border:1px solid #514d68;border-radius:6px;font-weight:500}
 .workspaceNav #branchesButton:hover{background:#464259;border-color:#776e9c}
 .workspaceNav #branch{display:block;max-width:min(18vw,32ch)}
 .workspaceNav [data-rv]:not(#branchesButton){height:100%;border-radius:0;gap:6px;padding:0 12px;font-weight:500;color:#b9bfca}
@@ -381,14 +382,14 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
   header:has([data-rv=assemblies]:not([hidden])) #reviewBack:before{content:'←';font-size:15px}
 }
 @media(max-width:1380px){
-  header:has([data-rv=assemblies]:not([hidden])) .search{font-size:0;gap:0;min-width:34px;width:34px}
+  header:has([data-rv=assemblies]:not([hidden])) .search{font-size:0;gap:0;min-width:34px;width:34px;flex:none}
   header:has([data-rv=assemblies]:not([hidden])) .search kbd{display:none}
 }
 @media(max-width:1000px){
   .workspaceNav:has([data-rv=assemblies]:not([hidden])) [data-rv]:not(#branchesButton){padding-inline:6px}
   header:has([data-rv=assemblies]:not([hidden])) .nav{display:none}
 }
-header .search{flex-shrink:1;overflow:hidden}
+header .search{overflow:hidden}
 header #indexed{max-width:14vw;overflow:hidden}
 @media(max-width:1600px){
   header:has(#reviewBack:not([hidden])) #sha{display:none}
@@ -396,7 +397,7 @@ header #indexed{max-width:14vw;overflow:hidden}
 @media(max-width:1470px){
   #sha{display:none}
   header{gap:6px}
-  header:has(#reviewBack:not([hidden])) .search{font-size:0;gap:0;min-width:34px;width:34px}
+  header:has(#reviewBack:not([hidden])) .search{font-size:0;gap:0;min-width:34px;width:34px;flex:none}
 }
 @media(max-width:1280px){
   .workspaceNav [data-rv]:not(#branchesButton){padding-inline:9px}
@@ -406,20 +407,20 @@ header #indexed{max-width:14vw;overflow:hidden}
   header #indexed svg{display:block}
 }
 @media(max-width:1130px){
-  header .search kbd{display:none}
+  header .search kbd,.rv-top>button span{display:none}
   .workspaceNav #pulls span{display:none}
   .workspaceNav #pulls:after{content:"PR"}
   .workspaceNav #branch{max-width:15vw}
   .workspaceNav :is(.brand,.projectPicker){max-width:14vw}
 }
 @media(max-width:980px){
-  header .search{font-size:0;gap:0;min-width:34px;width:34px}
+  header .search{font-size:0;gap:0;min-width:34px;width:34px;flex:none}
   .workspaceNav #pulls[data-open]:before{display:none}
   .workspaceNav>i{margin:0 6px}
 }
 @media(max-width:849px){
   header,.rv-top{padding-inline:6px;gap:3px}
-  .workspaceNav :is(.brand,.projectPicker){min-width:0;max-width:none;gap:3px;padding:3px;margin-right:4px}
+  .workspaceNav :is(.brand,.projectPicker){flex:none;min-width:0;max-width:none;gap:3px;padding:3px;margin-right:4px}
   .workspaceNav :is(.brand span,.projectPicker strong){display:none}
   .workspaceNav #branch{max-width:21vw}
   .workspaceNav #branchesButton svg:first-child{display:block}

@@ -7,6 +7,15 @@ The desktop app is the current priority. CodeAtlas is public under the MIT licen
 - [x] Join **Code** and **Changes** discussions in local storage. Show line markers, unread replies and earlier threads.
 - [x] Return unanswered questions by default. Move quiet threads to history after 24 hours and reopen on a user reply. Keep [history](docs/agent.md#inspect-work-in-progress) optional.
 - [x] Publish **Approve** and **Request changes** for a specific GitHub PR revision after checking the review account and head.
+- [x] Focus the [Codex skill](skills/codeatlas/SKILL.md) on showing changes, checking local comments, finding an entry point and opening a project.
+
+### Private PR questions (proposal)
+
+- [ ] Keep one line action. In PRs default to **GitHub** for each new comment, with **Ask agent** alongside it. In Code offer **Ask agent** only. Keep private drafts separate. Saving a question does not run an agent.
+- [ ] Store questions locally by worktree, repository and PR. Pin the reviewed revision, diff side, path, line range and excerpt. Keep questions available after closing Desktop. New pushes mark affected locations outdated without dismissing unanswered questions.
+- [ ] On an explicit chat request, fetch pending private questions in one batch. Prefer an explicit PR, otherwise the clearly active review in the matching project, then a single unambiguous pending PR. Clarify competing matches with numbers and counts. Never guess by branch or timestamp alone.
+- [ ] Read the pinned code without switching the checkout. Reply once per question in the original private thread, with source locations and a brief chat recap. Flag missing context. Show unread replies using the existing gutter and navigation controls.
+- [ ] Allow the reviewer to prepare an editable GitHub draft from a reply. Verify the current anchor and require a separate, explicit publication. Keep the private exchange local.
 
 ## Optional navigation and diagnostics · 0.12.0
 

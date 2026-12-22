@@ -30,7 +30,16 @@ For manual installation, follow these steps.
 
 Copy [skills/codeatlas](../skills/codeatlas/SKILL.md) including its scripts into `$CODEX_HOME/skills/codeatlas` (default `~/.codex/skills/codeatlas`). Start a new session and ask for `$codeatlas`. The Python 3 wrapper locates a standard installation. To select a development build, set `CODEATLAS_BIN` to an absolute backend executable or DLL path, or save that path as a single line in `cli-path.txt` in the installed skill directory. Keep this file outside Git.
 
-For example, ask “Show my changes to SaveGame.cs in CodeAtlas. Read my open comments and reply to each one after verifying the fix.”
+The development skill focuses on four requests. Ordinary coding has no mandatory Atlas calls.
+
+| Ask Codex | What to expect |
+| --- | --- |
+| “Show me what you changed.” | Opens the relevant diff or commit. Other local edits may appear in the list. |
+| “Check the comments I left.” | Reads pending local feedback or the supplied handoff and checks the code. Ask explicitly for edits or replies. |
+| “Show me where the game starts.” | Checks startup configuration and source, then opens the relevant lines. The agent identifies the entry point. |
+| “Open project Cuesta.” | Resolves the local checkout and opens or focuses it in Desktop. Give the path if the name is ambiguous. |
+
+Use the same checkout as the person reviewing changes. For local feedback, history and search require the development CLI for 0.13.0.
 
 The skill bundled with Desktop 0.12.0 has no mandatory calls. Update it separately after updating Desktop and start a fresh session. The 0.11.0 bundled skill still asks for a final check. For routine navigation, `scripts/navigate.py` uses only a running index for the current committed HEAD. Run at the checkout root. Set `CODEATLAS_PORT` or supply `--port N` for a custom server. Uncommitted edits require reading local files. The full `scripts/atlas.py` CLI remains available for explicit requests, including local analysis and review.
 

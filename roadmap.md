@@ -4,16 +4,17 @@ The desktop app is the current priority. CodeAtlas is public under the MIT licen
 
 ## Optional navigation and diagnostics · 0.12.0
 
+**Maintenance only.** Keep the existing skill, CLI and graph navigation available. Agents can use ordinary source tools throughout a task. No mandatory Atlas calls, new agent features or further adoption trials are planned.
+
 - [x] Simplify the [bundled skill](skills/codeatlas/SKILL.md). Make committed navigation optional and reserve local indexing, impact and review actions for explicit requests.
 - [x] Reuse the current file's syntax tree when resolving repeated method names. Cover escaped identifiers and overloads.
 - [x] Include bounded CLI, navigation and API failure records in the diagnostics ZIP.
-- [ ] Pass the [reliability gate](docs/navigation-trial.md) on the large macOS checkout before spending more agent sessions. The first optional trial returned graph answers in only three of twelve sessions.
-- [ ] Run one read-only architectural navigation trial. Keep agent features frozen unless elapsed time or actual input tokens improve by 20% or accuracy improves materially without other regressions.
+- [x] Measure [navigation reliability](docs/navigation-trial.md) on macOS. All 200 lookups succeeded. Median latency was 307 ms at idle and 341 ms alongside Git searches.
+- [x] Complete the read-only trial across five tasks and ten pairs. Hydrogen Medium made zero voluntary Atlas calls. The trial measured uptake and leaves the benefit of graph answers unknown.
 
 ## Incremental review and agent efficiency · 0.11.0
 
 - [x] Measure [contract changes](docs/performance.md#local-contract-changes), verify concurrent requests and cold-build parity, and reuse unchanged syntax trees while rebinding consumers.
-- [ ] Replay archived edits on the same fully loaded Unity project with separate caches. Compare reference profiles, edited and dependent assemblies, exact caller and test locations, and diagnostics. Measure first checks, repeats and concurrent checks over five rounds before another full impact experiment.
 - [ ] Profile semantic binding and Git discovery on large overlays. Trace the invalidation path per assembly before changing the dependency boundary.
 - [x] Combine changes, old and new signatures, callers and test candidates in one paged [agent check](docs/agent.md#one-final-check).
 - [x] Share [test profiles](CONTRIBUTING.md#local-checks) between local runs and CI. Run offline review UI checks on pull requests and verify toolbar alignment across workspace sizes.
@@ -31,7 +32,6 @@ The desktop app is the current priority. CodeAtlas is public under the MIT licen
 
 - [x] Separate possible interface consumers from exact impact, page ambiguous candidates and support normalized caller and test results.
 - [x] Reuse explicit local snapshots, verify checkout identity and expose per-stage timings, coverage and anonymous desktop diagnostics.
-- [ ] Repeat the warm and cold measurements on a production-sized Unity checkout on Apple Silicon. Compare live and pinned calls and verify the final unpinned snapshot after an edit.
 
 ## Local review with an agent · 0.9.0
 

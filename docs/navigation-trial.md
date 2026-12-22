@@ -1,5 +1,7 @@
 # Navigation reliability and architecture trial
 
+**Archived protocol.** The [0.12.0 trial](../roadmap.md#optional-navigation-and-diagnostics--0120) is complete. Navigation remains optional. The following instructions document how to reproduce the measurements.
+
 Run the reliability test first. It consumes no agent sessions. Keep query names, answers and the grading key local. Use a checkout with a ready committed HEAD and Git, Python 3.9+ and CodeAtlas Desktop 0.11.0 or 0.12.0. Version 0.12.0 includes the qualified lookup fix. Keep results for different backend versions separate.
 
 ## Run on macOS

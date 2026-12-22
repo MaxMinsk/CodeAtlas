@@ -39,9 +39,9 @@ The development skill focuses on four requests. Ordinary coding has no mandatory
 | “Show me where the game starts.” | Checks startup configuration and source, then opens the relevant lines. The agent identifies the entry point. |
 | “Open project Cuesta.” | Resolves the local checkout and opens or focuses it in Desktop. Give the path if the name is ambiguous. |
 
-Use the same checkout as the person reviewing changes. For local feedback, history and search require the development CLI for 0.13.0.
+Use the same checkout as the person reviewing changes. Private PR questions, local discussion history and search require the CLI from Desktop 0.13.0 or later.
 
-The skill bundled with Desktop 0.12.0 has no mandatory calls. Update it separately after updating Desktop and start a fresh session. The 0.11.0 bundled skill still asks for a final check. For routine navigation, `scripts/navigate.py` uses only a running index for the current committed HEAD. Run at the checkout root. Set `CODEATLAS_PORT` or supply `--port N` for a custom server. Uncommitted edits require reading local files. The full `scripts/atlas.py` CLI remains available for explicit requests, including local analysis and review.
+Since Desktop 0.12.0 the bundled skill has no mandatory calls. Update it separately after updating Desktop and start a fresh session. The 0.11.0 bundled skill still asks for a final check. For routine navigation, `scripts/navigate.py` uses only a running index for the current committed HEAD. Run at the checkout root. Set `CODEATLAS_PORT` or supply `--port N` for a custom server. Uncommitted edits require reading local files. The full `scripts/atlas.py` CLI remains available for explicit requests, including local analysis and review.
 
 For an isolated comparison without automatic final checks, use the [optional navigation trial](navigation-trial.md). Disable any older CodeAtlas skills during the trial.
 

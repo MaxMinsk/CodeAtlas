@@ -2,7 +2,7 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
-## Local discussions and GitHub reviews · 0.13.0 (unreleased)
+## Local discussions and GitHub reviews · 0.13.0
 
 - [x] Join **Code** and **Changes** discussions in local storage. Show line markers, unread replies and earlier threads.
 - [x] Return unanswered questions by default. Move quiet threads to history after 24 hours and reopen on a user reply. Keep [history](docs/agent.md#inspect-work-in-progress) optional.

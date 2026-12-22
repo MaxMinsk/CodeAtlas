@@ -2,7 +2,7 @@
 // process. Resolve relative files only once the checkout root is known.
 sealed class AgentOptions
 {
-    static readonly string[] Switches=["--link","--browser","--standalone","--unity","--plain","--local","--compact","--changed","--normalized","--table"];
+    static readonly string[] Switches=["--link","--browser","--standalone","--unity","--plain","--local","--compact","--changed","--normalized","--table","--history"];
     static readonly string[] Arguments=["--repo","--file","--line","--column","--end-line","--limit","--offset","--scope",
         "--depth","--ref","--cache-dir","--unity-refs","--view","--base","--port","--desktop-bin","--body",
         "--budget","--to-file","--to-line","--to-column","--snapshot","--timeout"];
@@ -20,6 +20,7 @@ sealed class AgentOptions
     public bool IsNavigation => Command is "open" or "file" or "assembly" or "changes" or "pr" or "commit";
     public bool IsCheckout => Command is "diff" or "comments" or "reply";
 
+    public bool History => Has("--history");
     public bool Table => Has("--table");
     public string Reference => Arg("--ref")??"HEAD";
     public string? Base => Arg("--base");
@@ -84,6 +85,7 @@ sealed class AgentOptions
     void Validate(bool batch)
     {
         var command=Command;
+        if(History&&command!="comments")throw new ArgumentException("Use --history with comments.");
         if(Table&&!AgentTable.Supports(command))
             throw new ArgumentException("Use --table with check, changed-symbols, impact, search, outline, usages, implementations, calls, callers, trace or diagnostics.");
         if(Has("--normalized")&&command is not ("impact-changes" or "check"))throw new ArgumentException("Use --normalized with check or impact --changed.");

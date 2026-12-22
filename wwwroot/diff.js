@@ -570,7 +570,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       actions.append(posting)
     }
     actions.append(copy, cancel, keep, publish)
-    if(local){
+    if(local&&!reply){
       const end=element('select','lc-range')
       end.setAttribute('aria-label','Comment range')
       for(let n=line;n<line+20&&byLine.has(side+':'+n);n++){
@@ -924,7 +924,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       const threadKey = anchor.inReplyToId ? String(anchor.inReplyToId) : commentKey(anchor)
       let thread = threads.get(threadKey)
       if (!thread) {
-        const id = typeof threadKey === 'string' ? Number(threadKey) : 0
+        const id = local ? threadKey : typeof threadKey === 'string' ? Number(threadKey) : 0
         const node = element('div', 'rd-thread')
         const threadLine = anchor.line || anchor.originalLine || 0
         thread = { id, node, row, side, line: threadLine, author: anchor.inReplyToId ? null : anchor.author }
@@ -945,7 +945,8 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       else thread.node.append(card)
     }
     for (const thread of threads.values()) {
-      if (typeof onReply !== 'function' || !Number.isSafeInteger(thread.id) || thread.id <= 0) continue
+      if (typeof onReply !== 'function') continue
+      if (local ? !/^[a-f0-9]{12}$/.test(thread.id) : !Number.isSafeInteger(thread.id) || thread.id <= 0) continue
       thread.trigger = button('Reply', 'rd-reply')
       thread.trigger.setAttribute('aria-label', 'Reply to ' + (thread.author || 'thread'))
       thread.trigger.addEventListener('click', () => startComposer(thread.row, thread.trigger, thread))

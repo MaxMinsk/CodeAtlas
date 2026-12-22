@@ -11,6 +11,7 @@ record PullDetails(PullItem Pull,string Body,string Base,string Head,string Head
 record ReviewComment(long Id,string Author,string Body,string Path,int? Line,string Side,string Date,string Url,
     long? InReplyToId=null,int? OriginalLine=null,bool Outdated=false,bool FileLevel=false,long? AvatarId=null);
 record CommentRequest(string Head,string Path,int Line,string Side,string Body,string? AccountId=null);
+record DecisionRequest(string Head,string Event,string? Body,string AccountId,string Reviewer);
 record ReplyRequest(string Head,long CommentId,string Body,string? AccountId=null);
 
 // One reader per page stream. The UI only sees counts, never patch contents.

@@ -120,7 +120,7 @@ var firstCommit = new { sha=first, author=user, parents=new[]{new { sha=primary 
     commit=new { message="Introduce coins", author=new { name="Fixture",date=updated_at } } };
 var lastCommit = new { sha=onDemandSha, author=user, parents=new[]{new { sha=first }},
     commit=new { message="On-demand PR", author=new { name="Fixture",date=updated_at } } };
-var pull = new { number = 7, title = "Update Game", state = "open", draft = true, user, updated_at, html_url = url,
+var pull = new { number = 7, title = "Update Game", state = "open", draft = true, user = File.Exists(update+".other") ? user with {login="author"} : user, updated_at, html_url = url,
     requested_reviewers=new[]{new {login="OctoCat"}},
     body = "Review Game", changed_files = 2, review_comments = 4, head = new { sha, @ref = "feature" }, @base = new { sha=new string(newBase?'d':'c',40), @ref = "develop" } };
 var comment = new { id = 11, user, body = "Fixture comment", path = "Game.cs", line = 1, side = "RIGHT",
@@ -146,6 +146,16 @@ else if (method=="GET" && endpoint.StartsWith(repo+"/pulls/comments/"))
     int id=int.Parse(endpoint.Split('/').Last());
     result=new { id, pull_request_url="https://api.github.com/"+repo+"/pulls/"+(id==13?8:7),
         in_reply_to_id=id==12?11:(int?)null };
+}
+else if (method=="POST" && endpoint==repo+"/pulls/7/reviews" && args.Contains("--input"))
+{
+    using var document=JsonDocument.Parse(Console.In.ReadToEnd());
+    var payload=document.RootElement;
+    bool approve=payload.GetProperty("event").GetString()=="APPROVE";
+    if(payload.GetProperty("commit_id").GetString()!=sha || (approve ? payload.TryGetProperty("body",out _) :
+        payload.GetProperty("event").GetString()!="REQUEST_CHANGES" || payload.GetProperty("body").GetString()!="Please fix"))return 6;
+    result=new {state=approve?"APPROVED":"CHANGES_REQUESTED",commit_id=sha};
+    status=201;
 }
 else if (method=="POST" && endpoint==repo+"/pulls/7/comments/11/replies" && args.Contains("--input"))
 {
@@ -618,6 +628,20 @@ try{
       'GET repos/Fixture/Game/pulls/comments/11','GET user',
       'GET repos/Fixture/Game/pulls/7','POST repos/Fixture/Game/pulls/7/comments/11/replies'
     ])
+    const decide=(status,fields={},h=headers)=>request('pull/review',{number:7},status,
+      post(h,{accountId:pull.accountId,reviewer:'octocat',event:'APPROVE',...fields}))
+    await decide(403)
+    writeFileSync(env.REVIEW_FIXTURE_UPDATE+'.other','')
+    await decide(403,{}, {...headers,origin:'https://untrusted.example'})
+    await decide(409,{accountId:'previous'})
+    await decide(409,{reviewer:'different'})
+    await decide(409,{head:'b'.repeat(40)})
+    await decide(400,{event:'REQUEST_CHANGES',body:' '})
+    await decide(400,{event:'MERGE'})
+    assert.doesNotMatch(readCalls(),/^POST .*\/reviews$/m)
+    assert.equal((await decide(200,{body:''})).state,'APPROVED')
+    assert.equal((await decide(200,{event:'REQUEST_CHANGES',body:' Please fix '})).state,'CHANGES_REQUESTED')
+    rmSync(env.REVIEW_FIXTURE_UPDATE+'.other')
   })
   // Explicit account discovery is independent of any environment-based default.
   // An invalid test value prevents an HTTP request from the default provider.

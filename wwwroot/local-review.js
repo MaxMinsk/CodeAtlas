@@ -1,3 +1,4 @@
+import {discussionDialog,quiet,threadLabel} from './local-discussions.js'
 import {renderDiff} from './diff.js'
 import {patchModel} from './diff-model.js'
 import {anchorAt,localDrafts,placeNote} from './local-anchors.js'
@@ -8,7 +9,7 @@ import {localGraph} from './local-graph.js'
 const views={all:['HEAD','Working tree'],staged:['HEAD','Index'],unstaged:['Index','Working tree'],branch:['Merge base','Working tree'],reviewed:['Last review','Working tree']}
 const statusLabel={added:'A',removed:'D',modified:'M',renamed:'R',untracked:'?',conflict:'!'}
 
-export function localReview({nav,icon,esc,getStatus,onCheckout}){
+export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
   const tab=document.querySelector('.workspaceNav [data-rv=local]')
   const tabs=tab.closest('.workspaceNav')
   const root=document.createElement('dialog')
@@ -50,6 +51,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     find('[data-next-reply]').hidden=!count
     find('[data-next-reply]').textContent='Next reply · '+count
   }
+  let priorNotes,historyMode=false
   async function pulse(){
     if(!enabled||polling||!checkout||document.hidden||busy)return
     polling=true
@@ -58,6 +60,10 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
       const info=await post('pulse',{branch})
       if(branch!==checkout.branch||busy)return
       unread(info.unread)
+      if(priorNotes!==info.notesVersion){
+        if(priorNotes!=null)onDiscussions?.()
+        priorNotes=info.notesVersion
+      }
       if(!root.open||!state||diff.querySelector('.rd-composer')||root.querySelector('dialog[open]'))return
       if(info.version!==state.version||info.notesVersion!==state.notesVersion||info.reviewedAt!==state.reviewedAt||
          Date.now()-lastChecked>(info.watching?90000:15000))await refresh(true)
@@ -141,7 +147,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
       if(hash.has('base'))base.value=hash.get('base')
       path=hash.get('diff')
       filters.value=''
-      showNotes=false
+      showNotes=historyMode=false
       if(path)focus={path,agent:true,line:Number(hash.get('diffLine'))||null,side:'RIGHT'}
     }
     if(root.open){void refresh(false,focus);return}
@@ -171,7 +177,8 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   })
   root.addEventListener('cancel',e=>{e.preventDefault();close()})
   find('[data-exit]').onclick=close
-  function openNotes(){return state.notes.filter(note=>!note.resolved)}
+  function openNotes(){return state.notes.filter(note=>!quiet(note)||!note.resolved&&note.replies?.some(r=>!r.read))}
+  function visibleNotes(){return historyMode?state.notes.filter(quiet):openNotes()}
   function updateSelection(reveal=false){
     const index=state.files.findIndex(f=>f.path===path),pos=order.indexOf(index)
     const previous=list.querySelector('[aria-current=true]'),next=list.querySelector('[data-file="'+index+'"]')
@@ -211,7 +218,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     find('[data-forget]').hidden=!reviewed
     notesButton.textContent='Comments · '+notes.length
     notesButton.setAttribute('aria-pressed',String(showNotes))
-    agent.disabled=!notes.length
+    agent.disabled=!notes.some(n=>n.status==='pending')
     const query=filters.value.toLowerCase(),files=state.files,tree=layout.mode==='tree'
     const hierarchy=reviewFileTree(files)
     order=(tree?hierarchy.order:files.map((_,i)=>i)).filter(i=>files[i].path.toLowerCase().includes(query)&&(!hideViewed||!viewed.has(files[i].path)))
@@ -247,7 +254,8 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   }
   async function checkNotes(container,signal){
     const groups=new Map()
-    for(const note of openNotes()){
+    for(const note of visibleNotes()){
+      if(note.view==='code')continue
       const key=JSON.stringify([note.path,note.view,note.view==='branch'?note.base:''])
       if(!groups.has(key))groups.set(key,[])
       groups.get(key).push(note)
@@ -269,11 +277,14 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   }
   function renderNotes(){
     rendered=null
-    diff.innerHTML='<div class="lc-notes"><h2>Open local comments</h2>'+
-      (openNotes().map((note,i)=>'<article data-note-id="'+esc(note.id)+'"><button data-go="'+i+'">'+esc(note.path)+' · '+note.line+(note.endLine>note.line?'–'+note.endLine:'')+' · '+note.view+'</button><small>'+note.head.slice(0,8)+'</small>'+
-        ' <span class="rd-outdated" hidden>Outdated</span><button data-resolve="'+i+'">'+icon('check')+'Resolve</button><p>'+esc(note.body)+'</p><code>'+esc(note.text)+'</code>'+
-        (note.replies||[]).map(reply=>'<p class="lc-reply'+(reply.read?'':' is-new')+'" data-reply="'+esc(reply.id)+'"><strong>Agent · local</strong> '+
-          (reply.read?'':'<button data-read="'+i+'">Mark read</button>')+esc(reply.body)+'</p>').join('')+'</article>').join('')||'<p>Use + beside a diff line to leave a private comment.</p>')+'</div>'
+    diff.innerHTML='<div class="lc-notes"><h2>Local comments</h2>'+
+      '<button data-history aria-pressed="'+historyMode+'">'+(historyMode?'Back to active':'History · '+state.notes.filter(quiet).length)+'</button>'+
+      (visibleNotes().map((note,i)=>'<article data-note-id="'+esc(note.id)+'"><button data-go="'+i+'">'+esc(note.path)+' · '+note.line+(note.endLine>note.line?'–'+note.endLine:'')+' · '+note.view+'</button><small>'+note.head.slice(0,8)+'</small>'+
+        ' <span class="rd-outdated" hidden>Outdated</span> <small>'+threadLabel(note)+'</small> '+
+        (quiet(note)?'':'<button data-resolve="'+i+'">'+icon('check')+'Resolve</button>')+
+        '<button data-respond="'+i+'">Reply</button><p>'+esc(note.body)+'</p><code>'+esc(note.text)+'</code>'+
+        (note.replies||[]).map(reply=>'<p class="lc-reply'+(reply.read?'':' is-new')+'" data-reply="'+esc(reply.id)+'"><strong>'+(reply.fromUser?'You':'Agent')+' · local</strong> '+
+          (reply.read?'':'<button data-read="'+i+'">Mark read</button>')+esc(reply.body)+'</p>').join('')+'</article>').join('')||(historyMode?'<p>No earlier discussions on this branch.</p>':'<p>Use + beside a diff line to leave a private comment.</p>'))+'</div>'
     void checkNotes(diff.firstElementChild,controller.signal)
   }
   function renderFile(file,focus,host=diff,slot){
@@ -281,7 +292,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
     const place=n=>placeNote(n,file,model,activeView)
     const comments=openNotes().filter(n=>n.path===file.path&&n.view===activeView).flatMap(note=>{
       const parent=place(note)
-      return [parent,...(note.replies||[]).map(reply=>({...reply,path:file.path,inReplyToId:note.id,author:'Agent · local'}))]
+      return [parent,...(note.replies||[]).map(reply=>({...reply,path:file.path,inReplyToId:note.id,author:reply.fromUser?'You · local':'Agent · local'}))]
     })
     const mark=focus?.agent?focus:focus&&place(focus)
     const full=isFull(file.path),draftStore=localDrafts(state.reviewId,activeView,file.path)
@@ -293,6 +304,12 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
         ?graph.navigation(file.path,host):null,
       draftStore,
       onDraftChange:message=>notice(message||''),
+      async onReply({commentId,body}){
+        const {notes,added}=await post('respond',{path:file.path,id:commentId,body})
+        state.notes=notes
+        renderList()
+        return {...added.replies.at(-1),path:file.path,inReplyToId:commentId,author:'You · local'}
+      },
       async onComment(comment){
         const {notes,added}=await post('add',{...comment,previousPath:file.previousPath,patch:file.stamp,full,...anchorAt(model,comment.side,comment.line,comment.endLine)})
         state.notes=notes
@@ -483,6 +500,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   let lastReply=''
   find('[data-next-reply]').onclick=async()=>{
     if(!state||!canLeave())return
+    if(historyMode){historyMode=false;if(showNotes)renderNotes()}
     if(!showNotes){showNotes=true;await refresh(false,null,true)}
     const items=[...diff.querySelectorAll('.lc-reply.is-new')]
     const next=items[(items.findIndex(el=>el.dataset.reply===lastReply)+1)%items.length]
@@ -573,9 +591,14 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
   }
   notesButton.onclick=()=>{if(state&&canLeave()){showNotes=!showNotes;void refresh(false,null,true)}}
   diff.addEventListener('click',async e=>{
+    if(e.target.closest('[data-history]')&&state){
+      historyMode=!historyMode
+      renderNotes()
+      return
+    }
     const read=e.target.closest('[data-read]')
     if(read&&state){
-      const note=openNotes()[Number(read.dataset.read)]
+      const note=visibleNotes()[Number(read.dataset.read)]
       const el=read.closest('[data-reply]')
       try{
         const result=await post('read',{id:note.id,preview:el.dataset.reply})
@@ -588,9 +611,20 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
       return
     }
     if(e.target.closest('[data-branch]'))selectView('branch')
-    const button=e.target.closest('[data-resolve],[data-go]')
+    const button=e.target.closest('[data-resolve],[data-go],[data-respond]')
     if(!button||!state)return
-    const note=openNotes()[Number(button.dataset.resolve??button.dataset.go)]
+    const note=visibleNotes()[Number(button.dataset.resolve??button.dataset.go??button.dataset.respond)]
+    if(button.hasAttribute('data-respond')||button.hasAttribute('data-go')&&note.view==='code'){
+      const {branch,head}=state
+      discussionDialog({host:root,notes:[note],path:note.path,line:note.line,end:note.endLine,branch,esc,async save(body){
+        const result=await post('respond',{id:note.id,path:note.path,body,branch,head})
+        state.notes=result.notes
+        historyMode=false
+        renderList()
+        renderNotes()
+      }})
+      return
+    }
     if(button.hasAttribute('data-go')){
       filters.value=''
       path=note.path
@@ -613,7 +647,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout}){
       if(!root.open)return
       const dialog=document.createElement('dialog')
       dialog.className='lc-preview'
-      dialog.innerHTML='<h2>Share local review</h2><p>Check these excerpts before sharing. Only open comments are included.</p>'+
+      dialog.innerHTML='<h2>Share local review</h2><p>Check these excerpts before sharing. Only comments awaiting an agent are included.</p>'+
         '<textarea aria-label="Review preview" readonly></textarea><p role="status"></p><div><button data-cancel>Close</button>'+
         '<button data-text>Copy as text</button><button data-path>Copy for agent</button></div>'
       const area=dialog.querySelector('textarea')

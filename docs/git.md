@@ -6,11 +6,19 @@
 
 ## Local review
 
+Right-click a line or selection in **Code** and choose **Add local comment**. Hover a gutter marker to preview the latest message or click it to read and reply. A blue dot indicates an unread agent reply. Gray markers show earlier discussions, including other branches in this worktree. Replying to an older branch continues a copy on the current checkout branch. The original stays on its branch.
+
+**Changes → Comments** shows the current branch. You can reply there or directly in a diff. Discussions and code excerpts stay in CodeAtlas application data outside the repository. The checkout branch owns the discussion even when **Code** shows another revision. The note records the viewed SHA.
+
+- A new question stays active until the agent replies or CodeAtlas observes a change to the marked excerpt.
+- For automatic change detection the right-side excerpt must match the working file when saved. CodeAtlas checks readable text files up to 2 MiB when reading discussions. Moving identical lines does not start the timer. A change indicates possible work on the issue, regardless of who made it.
+- After 24 hours without a follow-up, the thread moves to **History**. The timer starts at the agent reply or the first observation of a change. Silence never counts as explicit approval. Reply again to bring the discussion back. **Resolve** remains optional.
+
 Open **Projects** and find the agent's worktree by folder or branch. Up to three recently changed checkouts appear first. Click the file count or choose **Local changes** in the editor. This view follows the local checkout even when **Code** is pinned elsewhere.
 
 1. **All edits** compares HEAD with disk. **Staged** compares HEAD with the index. **Unstaged** compares the index with disk. Untracked files appear in the disk views. Ignored files are excluded. For committed work select **Branch changes**, enter the base ref and press Enter. This compares the merge base with disk.
 2. Click **+** on either side of a diff, select up to 20 consecutive visible lines and choose **Save locally**. Saved comments belong to this worktree and branch and survive a restart. Drafts stay in the current tab. Use **Comments** to revisit or resolve feedback. Review the original excerpt if its location becomes ambiguous.
-3. **Copy for agent** previews open comments, including paths, revisions and source excerpts. Confirm to write a Markdown snapshot under the worktree's Git metadata directory and copy a request with its absolute path. The agent can read it after CodeAtlas closes. Share a new snapshot for later changes. Old exports remain on disk after resolution. **Copy as text** works when the agent cannot access the same filesystem.
+3. **Copy for agent** previews comments awaiting an agent, including paths, revisions and source excerpts. Confirm to write a Markdown snapshot under the worktree's Git metadata directory and copy a request with its absolute path. The agent can read it after CodeAtlas closes. Share a new snapshot for later changes. Old exports remain on disk after resolution. **Copy as text** works when the agent cannot access the same filesystem.
 
 CodeAtlas sends no local comments to GitHub. Check the preview before sharing proprietary content with any agent. **Code** stays on its selected commit.
 
@@ -99,6 +107,8 @@ Choose **History** next to Blame in Code or in a review file header. History rea
 In **Blame**, older lines are darker and newer lines brighter. Click the author to open the associated merged PR when available, with a commit fallback. Right-click to choose **Open pull request** or **Open commit** explicitly.
 
 ## Reviewing changes
+
+On the full diff of an open GitHub PR, select **Review**. Check the repository, PR number, head SHA and account. Choose **Approve** (optional summary) or **Request changes** (explanation required) and confirm on the GitHub submission button. This publishes a review immediately. Inline comments are sent separately. You cannot review your own PR. If the account or head changes, refresh before submitting. If delivery is uncertain, check GitHub before retrying.
 
 Filter **Pull requests** by repository, state or author. Pick a suggested login or press Enter after entering the full login. **Closed** excludes merged PRs. Combine **Review requested from me** with the other filters. The compact queue can expand again after you pick a PR. **Reading changes** shows the current stage and elapsed time.
 

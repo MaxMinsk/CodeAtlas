@@ -252,7 +252,12 @@ try{
   const note=cmd('comments').items[0]
   assert.equal(note.body,'Review')
   const reply=cmd('reply',note.id,'--body','Updated Game.').reply
-  assert.equal(cmd('comments').items[0].replies[0].id,reply.id)
+  assert.equal(cmd('comments').total,0)
+  const waiting=cmd('comments','--history',source).items[0]
+  assert.equal(waiting.status,'waiting')
+  assert.equal(waiting.replies[0].id,reply.id)
+  await post('local',{...context,action:'respond',id:note.id,body:'One more detail'})
+  assert.equal(cmd('comments').items[0].replies.at(-1).fromUser,true)
   assert.match((await post('local',{...context,action:'preview'})).text,/Updated Game\./)
   await post('local',{...context,action:'resolve',id:note.id})
   run(false,'reply',note.id,'--body','Too late')

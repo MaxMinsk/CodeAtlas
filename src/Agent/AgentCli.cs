@@ -51,7 +51,7 @@ sealed class AgentCli(AgentOptions request,GitSource git)
 
         Read the working tree without indexing
           diff [--view all|staged|unstaged|branch] [--base REF] [--file PATH]
-          comments                          open local notes for the current checkout
+          comments [FILE] [--history]       pending local notes or full discussion history
           reply ID --body TEXT              append a local agent reply without resolving
         """;
     static readonly HttpClient Http=new(new HttpClientHandler {AllowAutoRedirect=false,UseProxy=false}){Timeout=TimeSpan.FromMinutes(30)};
@@ -255,7 +255,8 @@ sealed class AgentCli(AgentOptions request,GitSource git)
         int offset=request.Offset;
         if(request.Command=="comments")
         {
-            var notes=LocalReview.LoadNotes(git,current.Branch).Where(n=>!n.Resolved&&(file==null||n.Path==file)).ToList();
+            var notes=(await LocalReview.Discussions(git,current,file,request.History,default))
+                .Where(n=>request.History||n.Status=="pending").ToList();
             return new {ok=true,current.Branch,current.Head,total=notes.Count,items=notes.Skip(offset).Take(limit)};
         }
         var view=request.View();

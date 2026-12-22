@@ -6,12 +6,13 @@ sealed partial class LocalReview(GitSource git,Options options)
 {
     readonly LocalCheckout checkout=new(git);
     static string Hash(string text)=>Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
-    public record Reply(string Id,string Body,DateTimeOffset Date,bool Read=false);
-    public record Note(string Id,string Path,string Side,int Line,string Body,string Text,string Before,string After,
-        string View,string Base,string Head,string Patch,DateTimeOffset Date,bool Resolved=false,int EndLine=0,Reply[]? Replies=null);
+    public record Reply(string Id,string Body,DateTimeOffset Date,bool Read=false,bool FromUser=false);
+    public partial record Note(string Id,string Path,string Side,int Line,string Body,string Text,string Before,string After,
+        string View,string Base,string Head,string Patch,DateTimeOffset Date,bool Resolved=false,int EndLine=0,Reply[]? Replies=null,
+        string? Branch=null,bool Tracking=false,DateTimeOffset? ChangedAt=null,bool OtherBranch=false);
     public record Request(string Action,string View="all",string? Target=null,string? Branch=null,string? Head=null,
         string? Path=null,string? PreviousPath=null,bool Full=false,string? Patch=null,string? Id=null,string? Body=null,string? Side=null,
-        int Line=0,string? Text=null,string? Before=null,string? After=null,string? Preview=null,int? EndLine=null);
+        int Line=0,string? Text=null,string? Before=null,string? After=null,string? Preview=null,int? EndLine=null,string? SourceSha=null);
 
     public void Map(WebApplication app,string session)
     {
@@ -85,14 +86,17 @@ sealed partial class LocalReview(GitSource git,Options options)
     async Task<IResult> Handle(Request r,CancellationToken token)
     {
         if(r.Action=="pulse")return Pulse(r.Branch);
+        if(r.Action=="threads"&&!Directory.Exists(Path.GetDirectoryName(StorePath(git,""))))
+            return Results.Ok(new {notes=Array.Empty<Note>()});
         var state=await checkout.Current(token);
+        if(r.Action=="checkout")return Results.Ok(state);
         if(r.Action=="context")return Results.Ok(new {state.Branch,state.Head,suggested=await checkout.SuggestedBase(state,token)});
         if(r.Branch!=null&&(r.Branch!=state.Branch||r.Head!=state.Head))
             return Error("Checkout changed. Refresh before continuing.");
+        if(r.Action is "threads" or "code-add" or "respond")return await Discuss(r,state,token);
         string basis=await checkout.Basis(state,r.View,r.Target,token);
         string path=StorePath(git,state.Branch);
         string key=Path.GetFileNameWithoutExtension(path);
-        List<Note> Load()=>LoadNotes(git,state.Branch);
 
         if(r.Action=="mark"&&r.Branch!=null)return await Mark(r,state,path,token);
         if(r.Action=="forget"&&r.Branch!=null){
@@ -115,15 +119,16 @@ sealed partial class LocalReview(GitSource git,Options options)
             var files=checkpoint==null?await checkout.Files(r.View,basis,token):await Since(checkpoint,token);
             if(state!=await checkout.Current(token))return Error("Checkout changed while reading files. Refresh to retry.");
             var saved=CheckpointPath(path);
+            var discussions=await Discussions(git,state,null,false,token);
             var notesVersion=File.GetLastWriteTimeUtc(path).Ticks.ToString();
-            return Results.Ok(new {state.Branch,state.Head,basis,root=git.Root,files,notes=Load(),reviewId=git.RepositoryKey+"-"+key,
+            return Results.Ok(new {state.Branch,state.Head,basis,root=git.Root,files,notes=discussions,reviewId=git.RepositoryKey+"-"+key,
                 version,notesVersion,stamp=Stamp(files),checkpointVersion=File.GetLastWriteTimeUtc(saved).Ticks.ToString(),
                 reviewedAt=File.Exists(saved)?File.GetLastWriteTimeUtc(saved):(DateTime?)null});
         }
         if(r.Branch==null)return Results.BadRequest();
         if(r.Action=="preview"||r.Action=="export")
         {
-            var notes=Load().Where(n=>!n.Resolved).ToArray();
+            var notes=(await Discussions(git,state,null,false,token)).Where(n=>n.Status=="pending").ToArray();
             if(notes.Length==0)return Error("There are no open comments.");
             var text=Markdown(notes,state);
             var version=Hash(text);
@@ -170,7 +175,8 @@ sealed partial class LocalReview(GitSource git,Options options)
                 ||r.Text==null||r.Text.Length>8192||r.Before?.Length>8192||r.After?.Length>8192)
                 return Error("Choose up to 20 lines (8,192 characters) and enter a comment of up to 16,000 characters.",400);
             added=new(Guid.NewGuid().ToString("N")[..12],entry.Path,r.Side,r.Line,r.Body.Trim(),r.Text,
-                r.Before??"",r.After??"",r.View,basis,state.Head,stamp,DateTimeOffset.UtcNow,EndLine:end);
+                r.Before??"",r.After??"",r.View,basis,state.Head,stamp,DateTimeOffset.UtcNow,EndLine:end,Branch:state.Branch);
+            added=added with {Tracking=ContainsAnchor(git,added,true)==true};
         }
         else if(r.Action is not ("resolve" or "read"))return Results.BadRequest();
 
@@ -199,7 +205,7 @@ sealed partial class LocalReview(GitSource git,Options options)
             text.AppendLine($"Base {item.Base} · reviewed HEAD {item.Head} · diff {item.Patch[..12]}\n");
             text.AppendLine(item.Body).AppendLine().AppendLine("    "+item.Text.Replace("\n","\n    "));
             foreach(var reply in item.Replies??[])
-                text.AppendLine($"\nAgent · {reply.Date:u} · {reply.Id}\n").AppendLine(reply.Body);
+                text.AppendLine($"\n{(reply.FromUser?"You":"Agent")} · {reply.Date:u} · {reply.Id}\n").AppendLine(reply.Body);
         }
         return text.ToString();
     }

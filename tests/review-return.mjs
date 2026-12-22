@@ -26,7 +26,7 @@ try{
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
   const repo='Studio/Starfall',accountId='current',number=9
-  const item={number,state:'open',title:'Review daily rewards',author:'Reviewer',date:'2026-12-16',url:''}
+  const item={number,state:'open',title:'Review daily rewards',author:'Contributor',date:'2026-12-16',url:''}
   const path=status.files.find(p=>p.endsWith('/DamageService.cs'))
   const source=await (await fetch(base+'/api/file?'+new URLSearchParams({path,sha:status.sha}))).json()
   const line=source.lines.findIndex(s=>s.includes('ApplyDamage(Character'))+1
@@ -36,6 +36,7 @@ try{
     pull:item,canComment:true,reviewer:'Reviewer',comments:[],files:[{path,status:'modified',additions:1,deletions:0,
       patch:'@@ -'+(line-1)+',0 +'+line+',1 @@\n+'+source.lines[line-1]}]}
   let files=0,previews=0,checks=0,stale=false,miss=false,posting=0
+  const decisions=[]
   let holdEditor,holdReview
   const delay=500
   const loc=s=>page.locator(s)
@@ -68,6 +69,11 @@ try{
       }
       case '/api/revision':return reply({sha:status.sha})
       case '/api/status':if(p.has('revision'))return reply(status);break
+      case '/api/pull/review':{
+        const decision=route.request().postDataJSON()
+        decisions.push(decision)
+        return reply({state:decision.event==='APPROVE'?'APPROVED':'CHANGES_REQUESTED'})
+      }
       case '/api/pull/comment':posting++;return route.abort()
     }
     return route.continue()
@@ -88,6 +94,23 @@ try{
     await loc('#code .current').waitFor()
   }
   const first=await time(loc('#pulls'))
+  if(!process.env.CODEATLAS_RETURN_BASELINE){
+    const submit=loc('.rv-decision [type=submit]')
+    await loc('.rv-submit-review').click()
+    assert(await submit.isDisabled())
+    await loc('.rv-decision [value=REQUEST_CHANGES]').click()
+    assert(await submit.isDisabled())
+    await loc('.rv-decision textarea').fill('Add coverage')
+    await submit.click()
+    await loc('.rv-decision').waitFor({state:'detached'})
+    await loc('.rv-submit-review').click()
+    await loc('.rv-decision [value=APPROVE]').click()
+    await submit.click()
+    await loc('.rv-decision').waitFor({state:'detached'})
+    assert.deepEqual(decisions.map(d=>d.event),['REQUEST_CHANGES','APPROVE'])
+    assert.equal(decisions[0].body,'Add coverage')
+    assert(decisions.every(d=>d.accountId===accountId&&d.reviewer==='Reviewer'&&d.head===status.sha))
+  }
   const times=[]
   for(let i=0;i<3;i++){
     await open()

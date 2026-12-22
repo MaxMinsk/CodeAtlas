@@ -1,3 +1,4 @@
+import {reviewDecision} from './review-decision.js'
 import {renderDiff} from './diff.js'
 import {hasReviewLine,blameAddition} from './diff-model.js'
 import {readRepositorySetting} from './repository-settings.js'
@@ -859,6 +860,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         '<span class="rv-brief clip" title="'+branches+'">'+branches+'</span>'+
         '<span class="rv-by clip">'+by+'</span><div class="spacer"></div>'+
         (localRevision()&&localRevision()!==getStatus().sha?control('browse','Browse '+short(localRevision())):'')+
+        (p&&row.source==='github'&&!commit&&p.state==='open'?'<button class="rv-submit-review" type="button" aria-haspopup="dialog">Review</button>':'')+
         control('copy','Copy link','link')+(p?link(p.url)+reviewAccount(row,data):'')+
         '<button type="button" data-rv="summary" aria-expanded="true" aria-controls="rv-description" title="Collapse description" aria-label="Collapse description"><span>Description</span>'+icon('chevron-down')+'</button></div>'+
         '<div id="rv-description"><h2>'+esc(title)+'</h2><div class="rv-branch">'+(p?esc(row.repo)+' · ':'')+branches+'</div>'+
@@ -883,6 +885,11 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         (p&&files.length>1?'<button data-rv="hide-viewed" aria-pressed="false">Hide viewed</button>':'')+
         (files.length>4?'<input id="rv-findfile" type="search" placeholder="Filter files" aria-label="Filter changed files">':'')+
         '<div class="rv-filelist" role="group" aria-label="Files · arrows to navigate, Enter to open, V to mark viewed"></div></div><div class="rv-diff"></div></div>'
+      reviewDecision(work.querySelector('.rv-submit-review'),row,data,input=>{
+        if(checking===data||details!==data||obsolete||blockedAccount===data||stale===data||!active())
+          throw Error('Refresh this pull request before submitting your review.')
+        return request('pull/review',{repo:row.repo,number:row.number},input)
+      })
       const search=find('#rv-findfile')
       if(search){
         search.oninput=()=>{

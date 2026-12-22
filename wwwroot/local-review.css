@@ -93,3 +93,29 @@
   .workspaceNav [data-rv=local]::after{content:"Changes"}
 }
 @media(max-width:900px){.workspaceNav [data-rv=local]::after{display:none}}
+
+.lineno{position:relative}
+.lineno .lc-marker{position:absolute;left:-5px;width:16px;height:18px;padding:0;justify-content:center;color:var(--blue);background:transparent}
+.lc-marker::before{content:"";width:11px;height:10px;border-radius:3px;background:currentColor;clip-path:polygon(0 0,100% 0,100% 78%,45% 78%,12% 100%,12% 78%,0 78%)}
+.lc-marker.is-quiet{color:var(--muted);opacity:.55}
+.lc-marker.is-unread,.lc-marker:hover{opacity:1;color:#b9ceff}
+.lc-marker.is-unread::after{content:"";position:absolute;top:0;right:0;width:6px;height:6px;border-radius:50%;background:#569aff;border:1px solid var(--bg)}
+.lc-notes [data-history]{margin-bottom:12px}
+.lc-notes [data-respond]{margin-left:8px;color:var(--blue)}
+.lc-thread,.rv-decision{width:min(490px,92vw);padding:22px;border:1px solid var(--border);border-radius:12px;background:var(--bar);color:var(--text);box-shadow:0 16px 60px #0006}
+:is(.lc-thread,.rv-decision)::backdrop{background:#070b1688}
+:is(.lc-thread,.rv-decision) form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;font-size:14px;overflow-wrap:anywhere}
+:is(.lc-thread,.rv-decision) h2{margin:0;font-size:18px}
+:is(.lc-thread,.rv-decision) small,.rv-decision p{margin:0;color:var(--muted)}
+:is(.lc-thread,.rv-decision) [role=alert]{color:#ef9c93}
+:is(.lc-thread,.rv-decision) [role=alert]:empty,.lc-thread section:empty{display:none}
+:is(.lc-thread,.rv-decision) textarea,.lc-thread select{padding:10px;resize:vertical;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;font:inherit}
+:is(.lc-thread,.rv-decision) footer{display:flex;justify-content:flex-end;gap:10px}
+:is(.lc-thread,.rv-decision) button{padding:8px 12px}
+:is(.lc-thread,.rv-decision) button[type=submit],.rv-summary-top button.rv-submit-review{background:var(--accent);color:#10142a;font-weight:600}
+.rv-decision label{display:flex;align-items:center;gap:6px;cursor:pointer}
+.lc-thread section{max-height:38vh;overflow:auto}
+.lc-thread article{padding-top:10px;border-top:1px solid var(--border)}
+.lc-thread pre,.lc-thread p{white-space:pre-wrap}
+.lc-thread pre{background:var(--bg);padding:8px;font:12px/1.55 var(--mono)}
+.lc-thread b{color:var(--blue)}

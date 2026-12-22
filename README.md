@@ -23,6 +23,8 @@ Read C# code, follow calls across Unity assemblies and review GitHub pull reques
 | Update the checkout | In **Code**, select the checked-out branch and use [Pull](docs/git.md#pull-the-current-branch) to confirm a fast-forward. |
 | Use a coding agent | Install the [Codex skill](docs/agent.md#install-the-codex-skill) from **Desktop settings → Agent settings** or [run the CLI](docs/agent.md#inspect-work-in-progress). Navigation uses a ready HEAD index. On request, use [`atlas agent check --table`](docs/agent.md#one-final-check) to review changed declarations, callers and candidate tests. |
 | Investigate missing references | Open **Backend statistics → Index health** to filter diagnostics. **Agent activity** shows recent graph queries and timings. |
+| Discuss code locally | Right-click a line in **Code** → **Add local comment**. Open a gutter marker to reply or revisit a [local discussion](docs/git.md#local-review). |
+| Review a GitHub PR | Open the full PR → **Review** → **Approve** or **Request changes**. Verify the account and revision before sending. |
 | Comment on a line | Click **+**, check **Posting as**, then **Publish to GitHub**. This sends the comment to GitHub. |
 | Compare file versions | Open **History**, then select **From** and **To**. Open **Blame** for individual lines. |
 | Explore dependencies | Open **Assemblies**. Search can reveal a hidden assembly. Edit hidden prefixes under **Project settings → Assemblies**. |

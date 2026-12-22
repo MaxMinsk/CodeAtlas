@@ -250,11 +250,44 @@ internal sealed partial class GithubReviews
         return ParseComment((await Request(endpoint+"/comments/"+id+"/replies",token,payload)).Body);
     }
 
+    public async Task<object> Decide(int number,DecisionRequest input,CancellationToken token)
+    {
+        string endpoint=PullPath(number);
+        string body=input.Body?.Trim()??"";
+        if(!IsSha(input.Head)||input.Event is not ("APPROVE" or "REQUEST_CHANGES")||
+            body.Length>65536||input.Event=="REQUEST_CHANGES"&&body.Length==0)
+            throw new ReviewException(400,"Choose a review and describe any requested changes (up to 65,536 characters).");
+        if(await AuthMode(token)=="anonymous")throw new ReviewException(401,"Sign in before reviewing.");
+        var reviewer=await Identity(token);
+        if(!reviewer.Equals(input.Reviewer,StringComparison.OrdinalIgnoreCase))
+            throw new ReviewException(409,"The reviewer changed. Refresh this pull request.");
+        var pull=(await Request(endpoint,token)).Body;
+        CheckReviewHead(pull,input.Head);
+        if(Text(pull,"state")!="open")throw new ReviewException(409,"This pull request is no longer open.");
+        if(reviewer.Equals(Author(pull),StringComparison.OrdinalIgnoreCase))
+            throw new ReviewException(403,"You cannot approve or request changes on your own pull request.");
+        var payload=new Dictionary<string,string>{{"commit_id",input.Head},{"event",input.Event}};
+        if(body.Length>0)payload["body"]=body;
+        try
+        {
+            var result=(await Request(endpoint+"/reviews",token,JsonSerializer.Serialize(payload))).Body;
+            var state=Text(result,"state");
+            if(state!=(input.Event=="APPROVE"?"APPROVED":"CHANGES_REQUESTED")||
+                !input.Head.Equals(Text(result,"commit_id"),StringComparison.OrdinalIgnoreCase))
+                throw new ReviewException(502,"Unexpected review response. Check GitHub before retrying.");
+            return new {state};
+        }
+        catch(ReviewException e) when(e.Status==422)
+        {
+            throw new ReviewException(422,"GitHub rejected the review. Check your permissions and pending reviews on GitHub.");
+        }
+    }
+
     private static void CheckReviewHead(JsonElement pull, string head)
     {
         if (Flag(pull, "locked")) throw new ReviewException(403, "This pull request is locked.");
         if (!string.Equals(Text(Child(pull, "head"), "sha"), head, StringComparison.OrdinalIgnoreCase))
-            throw new ReviewException(409, "The pull request head changed. Reload the diff before commenting.");
+            throw new ReviewException(409, "The pull request head changed. Reload the diff before submitting.");
     }
 
     private static bool IsSha(string? value) =>
@@ -425,7 +458,7 @@ internal sealed partial class GithubReviews
         403 when rateLimited => new ReviewException(429, "GitHub rate limited the request. Wait and try again."),
         401 => new ReviewException(401, "GitHub could not authenticate. Sign in again or update GH_TOKEN."),
         403 => new ReviewException(403, write
-            ? "GitHub denied the comment. Check pull request write access for this repository."
+            ? "GitHub denied the submission. Check pull request write access for this repository."
             : "GitHub denied access. Check repository permissions and organization SSO."),
         404 => new ReviewException(404, "GitHub could not find the repository or pull request. Check the name and access."),
         409 when write => new ReviewException(409, "GitHub reported a conflict. Reload the pull request before retrying."),
@@ -437,7 +470,7 @@ internal sealed partial class GithubReviews
 
     private static ReviewException Unavailable(bool write, bool timedOut) => new(timedOut ? 504 : 502,
         write
-            ? "GitHub did not confirm the comment. Reload the pull request before trying again."
+            ? "GitHub did not confirm the submission. Check GitHub before trying again."
             : timedOut ? "GitHub took too long to respond. Try again." : "GitHub could not complete the request. Try again.");
 
     private static async Task<string?> FindAuthenticatedCli()

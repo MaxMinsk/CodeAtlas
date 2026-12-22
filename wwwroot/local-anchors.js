@@ -26,7 +26,7 @@ export function localDrafts(id,view,path){
     load(target){
       try{
         const item=JSON.parse(sessionStorage.getItem(key))
-        if(item&&(!target||item.target.line===target.line&&item.target.side===target.side))return item
+        if(item&&(!target||item.target.line===target.line&&item.target.side===target.side&&(item.target.commentId||0)===(target.commentId||0)))return item
       }catch{/* Storage may be unavailable in a private window. */}
     },
     save(target,body){

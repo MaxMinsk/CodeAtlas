@@ -40,8 +40,8 @@ sealed class LocalReviewAccounts
         finally { publishing.Release(); }
     }
 
-    public async Task<ReviewComment> Publish(string repo,string? accountId,
-        Func<GithubReviews,Task<ReviewComment>> publish,CancellationToken token)
+    public async Task<T> Publish<T>(string repo,string? accountId,
+        Func<GithubReviews,Task<T>> publish,CancellationToken token)
     {
         await publishing.WaitAsync(token);
         try

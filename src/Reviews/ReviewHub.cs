@@ -380,6 +380,12 @@ sealed class ReviewHub
                 return await accounts.Publish(repo,input.AccountId,github=>
                     github.Comment(number,input.Head,input.Path,input.Line,input.Side,input.Body.Trim(),token),token);
             },token));
+        app.MapPost("/api/pull/review",(HttpContext context,string sha,string repo,int number,
+            DecisionRequest input,CancellationToken token)=>Execute(Work.GitHub,async ()=>{
+                RequireSession(context.Request);
+                Snapshot(sha);
+                return await accounts.Publish(repo,input.AccountId,github=>github.Decide(number,input,token),token);
+            },token));
         app.MapPost("/api/pull/reply",(HttpContext context,string sha,string repo,int number,
             ReplyRequest input,CancellationToken token)=>Execute(Work.GitHub,async ()=>{
                 RequireSession(context.Request);

@@ -7,6 +7,7 @@ import {createFileFind} from './file-find.js'
 import {editorKeys,shortcut} from './editor-keys.js'
 import {createReviews} from './reviews.js'
 import {workspaceNav} from './workspace-nav.js'
+import {codeDiscussions} from './local-discussions.js'
 import {localReview} from './local-review.js'
 import {checkoutPull} from './checkout-pull.js'
 import {assemblyBrowser} from './assembly-browser.js'
@@ -162,7 +163,8 @@ const fileFind=createFileFind({code,getFile:()=>file,cursor:()=>({line,col}),sho
 })
 const nav=workspaceNav(icon)
 const pull=checkoutPull({modal,dialog,esc,toast,revision,revisionBranch,getStatus:()=>status})
-const local=localReview({nav,icon,esc,getStatus:()=>status,onCheckout:pull.update})
+const discussions=codeDiscussions({code,esc,getStatus:()=>status,toast})
+const local=localReview({nav,onDiscussions:discussions.refresh,icon,esc,getStatus:()=>status,onCheckout:pull.update})
 const reviews=createReviews({getStatus:()=>status,currentPath:()=>file?.path,openFile,toast,icon,esc,snippet,chooseReviewAccount,branches,search,
   nav,assemblies:showAssemblies})
 const keys = {'Pull requests':'Alt 9','Next / previous file in review':'J / K','Mark file viewed locally in PR':'V','Git history':'Alt 8','Search Everywhere':'Ctrl / ⌘ K','Find in File':'Ctrl / ⌘ F','Find in Files':'Ctrl / ⌘ Shift F','Go to Declaration':'Ctrl B','Find Usages':'Alt F7','Go to Implementations':'Ctrl Alt B','Solution':'Alt 1','Assembly graph':'Alt 6','File Structure':'Alt 7','Find Results':'Alt 3','Back / Forward':'Alt ← / →','Toggle Git Blame':'Alt B','Copy Link':'Ctrl Shift L'}
@@ -398,6 +400,7 @@ function renderCode(){
   code.classList.toggle('lexical',!!file.pending&&!file.scanned)
   bindTypeHints(code,file)
   code.innerHTML=html||'<div class="pad muted">Empty file</div>'
+  discussions.render(file)
   highlight()
   fileFind.refresh()
 }
@@ -1140,6 +1143,7 @@ async function menu(id,x,y,selection,blameSha,keyboard=false){
   const start=selection?+selection.first.dataset.line:n
   const end=selection?+selection.last.dataset.line:n
   addLineActions(popup,doc.path,n,githubFileLink(status.stats.githubRepository,status.sha,doc.path,start,end),selection)
+  discussions.addMenu(popup,doc,start,end)
   menuScroll={top:code.scrollTop,left:code.scrollLeft}
   popup.hidden=false
   placeMenu(popup,x,y+5)

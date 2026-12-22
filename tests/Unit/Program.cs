@@ -328,6 +328,15 @@ using(var metrics=new AgentMetrics(journal)){
 var completed=journal.Snapshot();
 Check(completed.Active==0&&completed.Failed==1&&completed.Total==1&&
     !System.Text.Json.JsonSerializer.Serialize(completed.Recent).Contains("sensitive"),"Unexpected diagnostic outcome");
+var date=DateTimeOffset.UtcNow;
+var thread=new LocalReview.Note("note","Game.cs","RIGHT",1,"Question","code","","","code","","","",date);
+Check(thread.StatusAt(date.AddDays(60))=="pending","Unanswered comments must never expire");
+var answered=thread with {Replies=[new("a","Done",date)]};
+Check(answered.StatusAt(date.AddHours(24).AddTicks(-1))=="waiting","Reply quiet period shortened");
+Check(answered.StatusAt(date.AddHours(24))=="archived"&&!answered.Resolved,"Quiet does not mean confirmed");
+Check((thread with {ChangedAt=date}).StatusAt(date.AddDays(1))=="archived","Code edit quiet period");
+Check((answered with {Replies=[..answered.Replies!,new("u","Again",date,true,true)]}).StatusAt(date.AddDays(30))=="pending",
+    "User follow-up needs agent attention");
 CheckHintCodec();
 Console.WriteLine("PASS TypeHints and snapshot hint encoding");
 CheckSnapshots();

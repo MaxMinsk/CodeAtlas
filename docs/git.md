@@ -6,7 +6,7 @@
 
 ## Local review
 
-Right-click a line or selection in **Code** and choose **Add local comment**. Hover a gutter marker to preview the latest message or click it to read and reply. A blue dot indicates an unread agent reply. Gray markers show earlier discussions, including other branches in this worktree. Replying to an older branch continues a copy on the current checkout branch. The original stays on its branch.
+Right-click a line or selection in **Code** and choose **Ask agent**. Hover a gutter marker to preview the latest message or click it to read and reply. A blue dot indicates an unread agent reply. Gray markers show earlier discussions, including other branches in this worktree. Replying to an older branch continues a copy on the current checkout branch. The original stays on its branch.
 
 **Changes → Comments** shows the current branch. You can reply there or directly in a diff. Discussions and code excerpts stay in CodeAtlas application data outside the repository. The checkout branch owns the discussion even when **Code** shows another revision. The note records the viewed SHA.
 
@@ -125,9 +125,17 @@ Ctrl+click or F12 jumps to a declaration inside the review when possible. Use Al
 
 **Moved** folds an unchanged method. **Moved · Modified** shows edits at the destination. Use **From** and **To** to jump between locations. Cross-file detection only sees complete declarations in the C# patches of this comparison. Ambiguous or incomplete matches may remain ordinary additions and removals.
 
+### Private PR questions
+
+1. Click **+** in a PR. New comments default to **GitHub** where publishing is available. Choose **Ask agent**, optionally select up to 20 consecutive lines on either side and click **Save question**. Repeat anywhere in the diff.
+2. In your agent chat for this worktree, say “I'm reviewing a PR. Please answer my questions in CodeAtlas.” Saving a question does not start an agent. The [skill](agent.md#private-pr-questions) uses the open PR or asks you to disambiguate.
+3. Click **Agent** in the PR header for unread answers. **Reply privately** continues the thread. **Draft GitHub comment** copies only that answer into an editable draft at the first line. Review the text and account before publishing.
+
+Questions and replies stay in local application data for this worktree, outside Git. They survive closing Desktop. Switching the GitHub account does not isolate these discussions. A different head, comparison base or individual commit can mark the thread **Outdated**. It keeps the original excerpt and cannot create a GitHub draft there. If the file disappears, expand the PR's inline comments.
+
 ### Comments and drafts
 
-Click **+** next to a line or select it and choose **Comment**. Check the side, line and **Posting as** account. **Publish to GitHub** or Ctrl+Enter posts immediately. The server checks the account, revision and coordinates. **Comments off** explains any restrictions. Expand **inline comments** to jump to existing threads.
+Click **+** next to a line or select it and choose **Comment**. On the **GitHub** tab, check the side, line and **Posting as** account. **Publish to GitHub** or Ctrl+Enter posts immediately. The server checks the account, revision and coordinates. **Comments off** explains any restrictions. Expand **inline comments** to jump to existing threads.
 
 **Keep draft** saves text in the current tab's `sessionStorage`. Drafts are scoped to repository, PR, account, SHA, path and side plus line or thread. Changing accounts or revisions can hide a draft. Avoid closing the tab with unsent work. In Starfall, **Save demo comment** stays in the tab and **Clear demo comments** removes those comments.
 

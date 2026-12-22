@@ -247,6 +247,35 @@ try{
   assert.equal(cmd('diff','--view','staged').items[0].path,source)
   assert(cmd('diff',source).lines.some(l=>l.includes('NewGame')))
   const context={branch:'develop',head:sha,view:'all',path:source}
+  const reader='1'.repeat(32),pr={pull:'Studio/Game#71',reader}
+  const ask={...pr,action:'pr-ask',head:sha,path:source,line:2,side:'LEFT',text:'Old body',body:'Is this safe?'}
+  const {questions:[questionOne]}=await post('local',ask)
+  assert.equal(cmd('comments').total,0)
+  const inbox=cmd('questions')
+  assert.equal(inbox.pull,'studio/game#71')
+  assert.equal(inbox.items[0].head,sha)
+  assert.equal(inbox.items[0].side,'LEFT')
+  assert.equal(inbox.items[0].id,questionOne.id)
+  const another={pull:'Studio/Game#72',reader:'2'.repeat(32)}
+  await post('local',{...ask,...another})
+  const ambiguous=cmd('questions')
+  assert(ambiguous.choosePull&&ambiguous.choices.length===2&&!ambiguous.items)
+  assert.equal(cmd('questions','71').total,1)
+  await post('local',{...another,action:'pr-leave'})
+  assert.equal(cmd('questions').pull,inbox.pull)
+  await post('local',{...pr,action:'pr-leave'})
+  assert(cmd('questions').choosePull)
+  const answer=cmd('reply',questionOne.id,'--body','Private answer').reply
+  run(false,'reply',questionOne.id,'--body','Duplicate')
+  assert.equal(cmd('questions','Studio/Game#71').total,0)
+  assert.equal(cmd('questions',questionOne.id).thread.messages.at(-1).body,answer.body)
+  await post('local',{...pr,action:'pr-read',id:questionOne.id,preview:answer.id})
+  await post('local',{...pr,action:'pr-ask',id:questionOne.id,body:'What about the old code?'})
+  run(false,'reply',questionOne.id,'--body','Stale')
+  const follow=cmd('questions','71').items[0]
+  assert.notEqual(follow.id,questionOne.id)
+  assert.equal(follow.earlier,2)
+  assert.equal(cmd('questions',follow.id).thread.messages[1].read,true)
   const diff=await post('local',{...context,action:'file'})
   await post('local',{...context,action:'add',side:'RIGHT',line:1,body:'Review',text:'class NewGame {',patch:diff.stamp})
   const note=cmd('comments').items[0]

@@ -1,3 +1,4 @@
+import {privateReview} from './private-review.js'
 import {reviewDecision} from './review-decision.js'
 import {renderDiff} from './diff.js'
 import {hasReviewLine,blameAddition} from './diff-model.js'
@@ -185,7 +186,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     fileRead=new AbortController()
     opening=null
   }
+  let questions
   function leaveDetail(){
+    questions?.close()
+    questions=null
     graphRequests.cancel()
     backSteps.length=forwardSteps.length=0
     outside=-1
@@ -264,6 +268,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const notice=find('.rv-notice')
     notice.hidden=false
     notice.textContent=input?.disabled?'Wait for the comment to finish saving.':
+      input?.closest('.rd-private-form')?'Save or discard your private question before leaving.':
       'Choose Keep draft to leave without posting, or Discard draft to delete your text.'
     notice.dataset.draftMessage=notice.textContent
     return false
@@ -420,7 +425,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   function confirmBrowse(){
     const data=details
-    if(!data||stale===data||blockedAccount===data||find('[data-dirty=true] .rd-input:disabled')){
+    if(!data||stale===data||blockedAccount===data||find('[data-dirty=true] .rd-input:disabled,[data-dirty=true] .rd-private-form')){
       proceed()
       return false
     }
@@ -823,6 +828,14 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       }finally{reading?.stop()}
       if(id!==detailId)return
       details=data
+      if(row.number&&row.source!=='demo'&&!config.demo&&(data.headSha||data.pullHead)){
+        questions=privateReview({row,data,request,changed(){
+          if(id!==detailId||!active()||details!==data)return
+          renderFiles()
+          if(stream)stream.each((view,i)=>view.updateComments(commentsForFile(i)))
+          else diffView?.updateComments(commentsForFile(focused))
+        }})
+      }
       if(cached)checking=data
       if(row.source==='demo'&&!commit)data.comments=demoNotes()
       draftScope=data.pull?{repo:row.repo,number:row.number,head:data.headSha,
@@ -861,6 +874,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         '<span class="rv-by clip">'+by+'</span><div class="spacer"></div>'+
         (localRevision()&&localRevision()!==getStatus().sha?control('browse','Browse '+short(localRevision())):'')+
         (p&&row.source==='github'&&!commit&&p.state==='open'?'<button class="rv-submit-review" type="button" aria-haspopup="dialog">Review</button>':'')+
+        (questions?'<button type="button" class="rv-private-unread" hidden></button>':'')+
         control('copy','Copy link','link')+(p?link(p.url)+reviewAccount(row,data):'')+
         '<button type="button" data-rv="summary" aria-expanded="true" aria-controls="rv-description" title="Collapse description" aria-label="Collapse description"><span>Description</span>'+icon('chevron-down')+'</button></div>'+
         '<div id="rv-description"><h2>'+esc(title)+'</h2><div class="rv-branch">'+(p?esc(row.repo)+' · ':'')+branches+'</div>'+
@@ -977,6 +991,14 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       row.className='rv-comment-unmatched'
       row.lastElementChild.append('File outside this diff')
       row.append(body)
+      if(c.private&&c.unread){
+        const read=document.createElement('button')
+        read.type='button'
+        read.className='rd-agent-unread'
+        read.textContent='Mark read'
+        read.onclick=()=>questions.read(c).catch(()=>{read.textContent='Retry mark read'})
+        row.append(read)
+      }
       row.insertAdjacentHTML('beforeend',link(c.url))
     }
     return row
@@ -1002,7 +1024,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     details.files.forEach((file,index)=>{if(file.previousPath)pathIndices.set(file.previousPath,index)})
     details.files.forEach((file,index)=>pathIndices.set(file.path,index))
     const counts=new Map()
-    const comments=details.comments||[]
+    const comments=questions?.comments.length?[...(details.comments||[]),...questions.comments]:details.comments||[]
     commentFiles=new Map()
     for(const comment of comments){
       const index=pathIndices.get(comment.path)
@@ -1011,6 +1033,26 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       counts.set(index,(counts.get(index)||0)+1)
     }
     renderCommentList(comments)
+    const badge=find('.rv-private-unread')
+    if(badge){
+      const unread=questions?.comments.filter(c=>c.unread)||[]
+      badge.hidden=!unread.length
+      badge.textContent='Agent · '+unread.length
+      badge.title='Go to unread private answers'
+      badge.onclick=async()=>{
+        const first=unread[0]
+        if(!first)return
+        if(commentFiles.has(first))await findComment(first)
+        else{
+          const list=find('.rv-comments')
+          if(!list)return
+          compactSummary(false)
+          list.open=true
+          list.ontoggle?.()
+          list.querySelector('.rd-agent-unread')?.focus()
+        }
+      }
+    }
     const tree=treeMode()
     fileOrder=tree?hierarchy.order:flatOrder
     matches=fileOrder.filter(matchesFilter)
@@ -1066,7 +1108,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     file.scrollIntoView({block:'nearest'})
   }
   function commentsForFile(index){
-    return (details?.comments||[]).filter(comment=>commentFiles.get(comment)===index)
+    return [...commentFiles.keys()].filter(comment=>commentFiles.get(comment)===index)
   }
   async function findComment(comment){
     const data=details
@@ -1543,6 +1585,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         onSplit:adaptSplit,onMissingLine,
         autoReveal:!!(row.number&&!slot&&!position&&!focusDraft&&!saved),
         onComment:submitComment,onReply:github?input=>submitComment(input,true):null,draftStore,
+        questions:!file.binary?questions:null,
         focusDraft,onDraftChange:message=>{
           if(!current())return
           if(blockedAccount===data&&!dirty())return void refreshPull()
@@ -1815,7 +1858,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     }
     if(b.dataset.viewed!=null)return toggleViewed(+b.dataset.viewed)
     if(b.dataset.rvfile!=null)return showFile(+b.dataset.rvfile)
-    if(b.dataset.rvcomment!=null)return findComment(details?.comments?.[+b.dataset.rvcomment])
+    if(b.dataset.rvcomment!=null)return findComment(find('.rv-comments')?.comments?.[+b.dataset.rvcomment])
     if(b.dataset.layout){
       if(b.dataset.layout===layout.mode)return
       if(!layout.set(b.dataset.layout))toast('File layout applies to this tab only.')

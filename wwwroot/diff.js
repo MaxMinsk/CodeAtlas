@@ -280,7 +280,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
 
 let nextHintId = 0
 
-export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, draftStore, onDraftChange, focusDraft, onOpen, onHistory, focusLine, focusSide, onSelect, onMissingLine, onSplit, autoReveal, demo = false, navigation, locations, githubLink, comparison, commentHint, viewMode, folds, viewport, sides = {left:'Previous', right:'Current'} }) {
+export function renderDiff(root, { file, comments = [], canComment = false, onComment, onReply, reviewer, questions, draftStore, onDraftChange, focusDraft, onOpen, onHistory, focusLine, focusSide, onSelect, onMissingLine, onSplit, autoReveal, demo = false, navigation, locations, githubLink, comparison, commentHint, viewMode, folds, viewport, sides = {left:'Previous', right:'Current'} }) {
   root.classList.add('rd-host')
   delete root.dataset.dirty
   const panel = element('div', 'rd-diff')
@@ -316,7 +316,8 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   const singleVersion = isDeleted || file?.status === 'added'
   const open = typeof onOpen === 'function' && file && !isDeleted ? button('Open in code', 'rd-open') : null
   const local = reviewer?.local === true
-  const commentable = canComment && typeof onComment === 'function' && !commentHint
+  const publicComposer = canComment && typeof onComment === 'function' && !commentHint
+  const commentable = publicComposer || !!questions
   const addHeaderComment = commentable && hasLines ? button('Comment', 'rd-view rd-comment-action') : null
   const mode = element('div', 'rd-view-controls')
   const wrap = button('Wrap', 'rd-view')
@@ -521,7 +522,8 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     target.focus({ preventScroll: true })
   }
 
-  function startComposer(row, trigger, reply, restored, selectedSide) {
+  function startComposer(row, trigger, reply, restored, selectedSide, ask = false, suggestion) {
+    const privateMode = !!questions && (reply ? reply.private : ask || !publicComposer)
     const side = reply?.side || restored?.target.side || selectedSide || (row.right == null ? 'LEFT' : 'RIGHT')
     if (composer && (composer.pending || root.dataset.dirty === 'true' ||
       composer.row === row && composer.target.side === side && composer.target.commentId === reply?.id)) {
@@ -531,7 +533,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     closeComposer()
     const line = reply?.line ?? restored?.target.line ?? (side === 'LEFT' ? row.left : row.right)
     const target = { line, side, commentId: reply?.id, text: row?.text }
-    restored ??= draftStore?.load({ line, side, commentId: reply?.id || 0 })
+    if(!privateMode) restored ??= draftStore?.load({ line, side, commentId: reply?.id || 0 })
     if (restored && !reply && restored.target.text !== row.text) {
       onDraftChange?.('The saved line has changed. Open Drafts to compare the original text.')
       return
@@ -539,18 +541,42 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     if (row) select(row, side)
     const form = element('form', 'rd-composer')
     form.tabIndex = -1
+    if(privateMode)form.classList.add('rd-private-form')
+    if(questions&&!reply){
+      const toggle=element('div','rd-destination')
+      for(const agent of [false,true]){
+        const choice=button(agent?'Ask agent':'GitHub','rd-channel')
+        choice.setAttribute('aria-pressed',String(agent===privateMode))
+        choice.disabled=!agent&&!publicComposer
+        choice.onclick=()=>{
+          if(agent===privateMode||draft.pending)return
+          if(input.value&&!draft.saved){
+            error.textContent=privateMode?'Save or discard this question before switching.':'Save or discard your draft before switching.'
+            return
+          }
+          closeComposer()
+          startComposer(row,trigger,null,null,side,agent)
+        }
+        toggle.append(choice)
+      }
+      form.append(toggle)
+    }
     const label = element('label', 'rd-composer-label', reply
       ? 'Reply to ' + (reply.author || 'thread')
       : 'Comment on ' + (side === 'LEFT' ? 'old' : 'new') + ' line ' + line)
     const input = element('textarea', 'rd-input')
     input.placeholder = reply ? 'Write a reply…' : 'Write a comment…'
     input.rows = 3
+    if(privateMode){
+      input.placeholder='Ask a question, then ask your agent in chat to answer it.'
+      input.maxLength=16000
+    }
     input.value = restored?.body || ''
     label.append(input)
     const error = element('div', 'rd-error')
     error.setAttribute('role', 'alert')
     const actions = element('div', 'rd-composer-actions')
-    const idleHint = local ? shortcut('Local only · Ctrl+Enter to save') : demo ? 'Demo · This tab only' : shortcut('Ctrl+Enter to publish')
+    const idleHint = privateMode ? 'Private · Saved locally for your agent' : local ? shortcut('Local only · Ctrl+Enter to save') : demo ? 'Demo · This tab only' : shortcut('Ctrl+Enter to publish')
     const hint = element('span', 'rd-submit-hint', idleHint)
     hint.setAttribute('role', 'status')
     const cancel = button('Discard draft', 'rd-cancel')
@@ -558,19 +584,23 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const copy = button('Copy text', 'rd-copy')
     copy.hidden = true
     keep.disabled = true
-    const submitLabel = local ? 'Save locally' : demo ? 'Save demo comment' : 'Publish to GitHub'
-    const publish = element('button', 'rd-publish', submitLabel)
+    if(privateMode){
+      keep.hidden=true
+      cancel.textContent='Discard'
+    }
+    const submitLabel = privateMode ? (reply?'Reply privately':'Save question') : local ? 'Save locally' : demo ? 'Save demo comment' : 'Publish to GitHub'
+    const publish = element('button', privateMode?'rd-ask-save':'rd-publish', submitLabel)
     publish.type = 'submit'
     publish.disabled = true
     const login = typeof reviewer === 'string' ? reviewer : reviewer?.login
     actions.append(hint)
-    if (typeof login === 'string' && login && !demo) {
+    if (typeof login === 'string' && login && !demo && !privateMode) {
       const posting = element('span', 'rd-posting-as', 'Posting as @' + login.replace(/^@/, ''))
       posting.insertAdjacentHTML('afterbegin', avatar(login, reviewer?.avatarId))
       actions.append(posting)
     }
     actions.append(copy, cancel, keep, publish)
-    if(local&&!reply){
+    if((local||privateMode)&&!reply){
       const end=element('select','lc-range')
       end.setAttribute('aria-label','Comment range')
       for(let n=line;n<line+20&&byLine.has(side+':'+n);n++){
@@ -593,6 +623,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       publish.disabled = !input.value.trim() || Boolean(reply && !replyThreads.has(reply.id))
     }
     const save = () => {
+      if(privateMode)return true
       const saved = draftStore?.save(target, input.value)
       copy.hidden = Boolean(saved)
       if (!saved) {
@@ -616,6 +647,14 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       root.dataset.dirty = 'true'
       if (save() && !input.value) delete root.dataset.dirty
     })
+    if(suggestion&&!privateMode){
+      if(restored)error.textContent='An existing GitHub draft was restored. It has not been overwritten.'
+      else{
+        input.value=suggestion
+        input.dispatchEvent(new Event('input'))
+        hint.textContent='Draft from private answer · Review and edit before publishing'
+      }
+    }
     copy.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(input.value)
@@ -655,9 +694,19 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       root.dataset.dirty = 'true'
       input.disabled = publish.disabled = cancel.disabled = keep.disabled = true
       form.focus({ preventScroll: true })
-      publish.textContent = demo || local ? 'Saving…' : 'Publishing…'
+      publish.textContent = privateMode || demo || local ? 'Saving…' : 'Publishing…'
       error.textContent = ''
       try {
+        if(privateMode){
+          const context=n=>byLine.get(side+':'+n)?.text?.slice(0,8192)||''
+          await questions.ask(reply?{id:reply.id,body}:{
+            path:file.path,previousPath:file.previousPath,side,line,endLine:target.endLine,body,
+            text:Array.from({length:target.endLine-line+1},(_,i)=>context(line+i)).join('\n'),
+            before:context(line-1),after:context(target.endLine+1)
+          })
+          if(root.firstChild===panel)closeComposer(true)
+          return
+        }
         const result = reply ? await onReply({ commentId: reply.id, body })
           : await onComment({ path: file.path, line, side, body, ...(local?{endLine:target.endLine}:{}) })
         const cleared = !draft.saved || draftStore.save(target, '')
@@ -919,15 +968,33 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       const side = normalizeSide(anchor.side)
       const row = anchor.outdated || anchor.fileLevel ? undefined : byLine.get(side + ':' + anchor.line)
       const card = displayComment(comment, locations, !anchor.fileLevel && (anchor.outdated||!anchor.line) && comment===anchor)
+      if(comment.private&&questions){
+        card.classList.add('rd-private')
+        const header=card.querySelector('.rd-comment-heading')
+        if(comment.endLine>comment.line)header.append(element('span','','Lines '+comment.line+'–'+comment.endLine))
+        if(comment.outdated&&!comment.inReplyToId){
+          card.insertBefore(element('pre','rd-private-source',comment.reviewedSha.slice(0,8)+' · L'+comment.line+'  '+comment.originalText),header.nextSibling)
+        }
+        if(comment.unread){
+          const read=button('Mark read','rd-agent-unread')
+          read.onclick=()=>questions.read(comment).catch(()=>{read.textContent='Retry mark read'})
+          header.append(read)
+        }
+        if(comment.answer&&row&&!anchor.outdated&&publicComposer){
+          const create=button('Draft GitHub comment','rd-to-github')
+          create.onclick=()=>startComposer(row,create,null,null,side,false,comment.body)
+          header.append(create)
+        }
+      }
       card.tabIndex = -1
       commentCards.set(key, { card, row, side })
       const threadKey = anchor.inReplyToId ? String(anchor.inReplyToId) : commentKey(anchor)
       let thread = threads.get(threadKey)
       if (!thread) {
-        const id = local ? threadKey : typeof threadKey === 'string' ? Number(threadKey) : 0
+        const id = local || anchor.private ? threadKey : typeof threadKey === 'string' ? Number(threadKey) : 0
         const node = element('div', 'rd-thread')
         const threadLine = anchor.line || anchor.originalLine || 0
-        thread = { id, node, row, side, line: threadLine, author: anchor.inReplyToId ? null : anchor.author }
+        thread = { id, node, row, side, line: threadLine, private:anchor.private, author: anchor.inReplyToId ? null : anchor.author }
         threads.set(threadKey, thread)
         threadNodes.push(node)
         if (row) {
@@ -945,9 +1012,13 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       else thread.node.append(card)
     }
     for (const thread of threads.values()) {
-      if (typeof onReply !== 'function') continue
-      if (local ? !/^[a-f0-9]{12}$/.test(thread.id) : !Number.isSafeInteger(thread.id) || thread.id <= 0) continue
-      thread.trigger = button('Reply', 'rd-reply')
+      if(thread.private){
+        if(!questions)continue
+      }else{
+        if (typeof onReply !== 'function') continue
+        if (local ? !/^[a-f0-9]{12}$/.test(thread.id) : !Number.isSafeInteger(thread.id) || thread.id <= 0) continue
+      }
+      thread.trigger = button(thread.private?'Reply privately':'Reply', 'rd-reply')
       thread.trigger.setAttribute('aria-label', 'Reply to ' + (thread.author || 'thread'))
       thread.trigger.addEventListener('click', () => startComposer(thread.row, thread.trigger, thread))
       thread.node.append(thread.trigger)
@@ -1155,7 +1226,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const thread = replyThreads.get(target.commentId)
     const reply = { ...target, id: target.commentId, author: thread?.author }
     startComposer(thread?.row, thread?.trigger, reply, restored)
-  } else if (restored && commentable) {
+  } else if (restored && publicComposer) {
     const { line, side, text } = restored.target
     const row = byLine.get(side + ':' + line)
     if (row && row.text === text) startComposer(row, row.node.querySelector('.rd-add-comment'), null, restored)
@@ -1190,7 +1261,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   return { updateComments, revealComment, step:smart?.step, focusLine:goToLine, restoring:smart?.restoring,
     find,closeFind:()=>finder?.close(),
     keepDraft(){
-      if (composer && !composer.pending) composer.keep.click()
+      if (composer && !composer.pending && !composer.keep.hidden) composer.keep.click()
       return !composer
     },
     syncLayout(state){

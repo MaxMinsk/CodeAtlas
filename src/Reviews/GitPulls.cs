@@ -90,7 +90,7 @@ sealed class GitPulls(GitSource git,string repository,bool demo)
         if (e.From==null || e.To==null)
             return new(e.Item,e.Description,e.Base,e.Head,e.Advertised??"",[],[],true,false);
         var files=CommitReview.FilesBetween(git,e.From,e.To,out bool truncated);
-        return new(e.Item,e.Description,e.Base,e.Head,e.To,files,[],truncated,false);
+        return new(e.Item,e.Description,e.Base,e.Head,e.To,files,[],truncated,false,BaseSha:e.From);
     }
 
     public async Task<ReviewFile> File(string sha,int number,string head,string path,CancellationToken token)

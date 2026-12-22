@@ -18,7 +18,8 @@ sealed class AgentOptions
     public bool Standalone { get; }
     public bool IsProbe => Command is "status" or "wait-ready";
     public bool IsNavigation => Command is "open" or "file" or "assembly" or "changes" or "pr" or "commit";
-    public bool IsCheckout => Command is "diff" or "comments" or "reply";
+    public bool IsCheckout => Command is "diff" or "comments" or "reply" or "questions";
+    public string? QuestionSelector=>value;
 
     public string? ThreadId => Arg("--thread");
     public string? DiscussionSearch => Arg("--search")?.Trim();
@@ -107,6 +108,8 @@ sealed class AgentOptions
         if(Has("--base")&&!batch&&command is not ("changes" or "diff"))
             throw new ArgumentException("Use --base with changes, diff, check, impact --changed or changed-symbols.");
         if(Has("--budget")&&command!="context")throw new ArgumentException("Use --budget with context.");
+        if(command=="questions"&&flags.Keys.Any(k=>k is not ("--repo" or "--limit" or "--offset")))
+            throw new ArgumentException("Use questions [PR or question ID] [--repo DIR] [--limit N --offset N].");
         if(IsNavigation||IsCheckout)return;
         if(!IsProbe&&!AgentQuery.Names.Contains(command))throw new ArgumentException("Unknown agent command. Run agent --help.");
         if(Standalone&&(Has("--port")||IsProbe||Has("--snapshot")))throw new ArgumentException("Choose a running port or a standalone index.");

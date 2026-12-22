@@ -79,6 +79,21 @@ For earlier context, `comments FILE --history` requires one file. It returns the
 
 Only reply to an open comment in the current checkout and branch. Read the original lines and any earlier replies first. A reply or detected edit takes a thread out of the pending list. A reviewer follow-up returns it. To verify a reply, read `comments FILE --thread ID` before retrying. No local reply is published to GitHub. See [discussion timing and storage](git.md#local-review).
 
+### Private PR questions
+
+Use this workflow only when asked about a PR in CodeAtlas. Run in the same worktree as the reviewer. The CLI reads local application data even when Desktop is closed. It does not launch indexing or access GitHub.
+
+```sh
+atlas agent questions
+atlas agent questions "owner/repo#81"
+atlas agent questions QUESTION_ID
+atlas agent reply QUESTION_ID --body "The guard at Rewards.cs:42 skips duplicate events."
+```
+
+An explicit PR takes priority. Otherwise a single active review wins. With no active review, one pending PR is selected automatically. If `choosePull` is true, ask which of the listed PRs to use. Read all pages for that pull using `--offset` and `nextOffset` before answering. Each reply removes the item from the pending list. Use the latest question ID, including its `pr-` prefix, and inspect the thread before retrying an uncertain write.
+
+The excerpt covers `line` through `endLine` on the original diff side. On RIGHT inspect `commit` or `head`. On LEFT check `previousPath` for renames and verify the comparison base against the saved text. The GitHub base tip may differ from the merge base. Report missing context if the reviewed objects are unavailable. A private reply never publishes a GitHub comment.
+
 ## Show a location
 
 ```sh

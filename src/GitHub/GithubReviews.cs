@@ -193,7 +193,7 @@ internal sealed partial class GithubReviews
         var details = new PullDetails(item, Text(pull, "body"), Text(Child(pull, "base"), "ref"),
             Text(Child(pull, "head"), "ref"), head, files.Items, comments.Items,
             incomplete || comments.Truncated, author!=null,AccountId,author,author==null?null:reviewer?.AvatarId,
-            readOnlyReason,incomplete?null:key,reuse);
+            readOnlyReason,incomplete?null:key,reuse,basis);
         if (!reuse) RememberSourceFiles(number,head,null,null,files.Items,details);
         else if (details.DiffKey is { } diff && ReviewPreview(number,diff) is { } previous)
         {

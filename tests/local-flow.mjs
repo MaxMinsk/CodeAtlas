@@ -1,4 +1,5 @@
 // Optional browser integration. See tests/review-switch.mjs for Playwright setup.
+import {testPrivateReview} from './private-review.mjs'
 import {launchBrowser} from './browser.mjs'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
@@ -157,7 +158,7 @@ try{
   await p.waitForFunction(()=>document.querySelector('#localReview select').value==='all'&&document.querySelectorAll('.lc-file').length===2)
   await click('[data-exit]')
   await p.locator('#code .line[data-line="3"] pre').click({button:'right'})
-  await p.getByText('Add local comment',{exact:true}).click()
+  await p.getByText('Ask agent',{exact:true}).click()
   await p.locator('.lc-thread textarea').fill('Why is this type public?')
   await p.locator('.lc-thread [type=submit]').click()
   const marker=p.locator('.line[data-line="3"] .lc-marker')
@@ -181,6 +182,7 @@ try{
   await p.getByLabel('File filter',{exact:true}).fill('MissionTests')
   await p.locator('.health-row:enabled').first().click()
   await p.waitForFunction(()=>document.title.includes('MissionTests.cs'))
+  await testPrivateReview(browser,address,cli)
   assert.deepEqual(errors,[])
   console.log('PASS local file layouts, scrolling, replies and outdated anchors')
 }finally{

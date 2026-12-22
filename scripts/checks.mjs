@@ -14,7 +14,7 @@ const profiles={
     'reviews','diagnostics','commits','preview','revision-pool','review-queue'],
   desktop:[...common,'commits','review-queue','unity','unity-compilations','unity-defines','unity-plugins'],
   smoke,
-  browser:[...smoke,'hover','assembly-browser','review-context','file-history','diff-workflow']
+  browser:[...smoke,'local-flow','hover','assembly-browser','review-context','file-history','diff-workflow']
 }
 
 export function plan(profile,args){

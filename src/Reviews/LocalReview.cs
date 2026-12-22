@@ -12,7 +12,8 @@ sealed partial class LocalReview(GitSource git,Options options)
         string? Branch=null,bool Tracking=false,DateTimeOffset? ChangedAt=null,bool OtherBranch=false);
     public record Request(string Action,string View="all",string? Target=null,string? Branch=null,string? Head=null,
         string? Path=null,string? PreviousPath=null,bool Full=false,string? Patch=null,string? Id=null,string? Body=null,string? Side=null,
-        int Line=0,string? Text=null,string? Before=null,string? After=null,string? Preview=null,int? EndLine=null,string? SourceSha=null);
+        int Line=0,string? Text=null,string? Before=null,string? After=null,string? Preview=null,int? EndLine=null,string? SourceSha=null,
+        string? Pull=null,string? Reader=null);
 
     public void Map(WebApplication app,string session)
     {
@@ -44,16 +45,23 @@ sealed partial class LocalReview(GitSource git,Options options)
     }
     public static List<Note> LoadNotes(GitSource repo,string branch)
     {
-        string path=StorePath(repo,branch);
+        return LoadStored<Note>(StorePath(repo,branch));
+    }
+    static List<T> LoadStored<T>(string path)
+    {
         if(!File.Exists(path))return [];
         using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
-        return JsonSerializer.Deserialize<List<Note>>(stream)??[];
+        return JsonSerializer.Deserialize<List<T>>(stream)??[];
     }
 
     // Desktop and CLI are independent processes. Serialize the whole read-modify-write.
-    static async Task<List<Note>> Edit(GitSource repo,LocalCheckout.State state,Action<List<Note>> edit,CancellationToken token)
+    static Task<List<Note>> Edit(GitSource repo,LocalCheckout.State state,Action<List<Note>> edit,CancellationToken token)=>
+        EditStored(StorePath(repo,state.Branch),edit,token,async ()=>{
+            if(await new LocalCheckout(repo).Current(token)!=state)throw new InvalidDataException("Checkout changed. Refresh before continuing.");
+        });
+
+    static async Task<List<T>> EditStored<T>(string path,Action<List<T>> edit,CancellationToken token,Func<Task>? validate=null)
     {
-        var path=StorePath(repo,state.Branch);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         FileStream? lease=null;
         for(int i=0;lease==null;i++){
@@ -61,8 +69,8 @@ sealed partial class LocalReview(GitSource git,Options options)
             catch(IOException) when(i<50){await Task.Delay(40,token);}
         }
         using(lease){
-            if(await new LocalCheckout(repo).Current(token)!=state)throw new InvalidDataException("Checkout changed. Refresh before continuing.");
-            var notes=LoadNotes(repo,state.Branch);
+            if(validate!=null)await validate();
+            var notes=LoadStored<T>(path);
             edit(notes);
             var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
             try {await File.WriteAllTextAsync(temp,JsonSerializer.Serialize(notes),token);File.Move(temp,path,true);}
@@ -85,6 +93,7 @@ sealed partial class LocalReview(GitSource git,Options options)
 
     async Task<IResult> Handle(Request r,CancellationToken token)
     {
+        if(r.Action is "pr-list" or "pr-ask" or "pr-read" or "pr-leave")return await PrivateReview(r,token);
         if(r.Action=="pulse")return Pulse(r.Branch);
         if(r.Action=="threads"&&!Directory.Exists(Path.GetDirectoryName(StorePath(git,""))))
             return Results.Ok(new {notes=Array.Empty<Note>()});

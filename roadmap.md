@@ -9,13 +9,12 @@ The desktop app is the current priority. CodeAtlas is public under the MIT licen
 - [x] Publish **Approve** and **Request changes** for a specific GitHub PR revision after checking the review account and head.
 - [x] Focus the [Codex skill](skills/codeatlas/SKILL.md) on showing changes, checking local comments, finding an entry point and opening a project.
 
-### Private PR questions (proposal)
+### Private PR questions
 
-- [ ] Keep one line action. In PRs default to **GitHub** for each new comment, with **Ask agent** alongside it. In Code offer **Ask agent** only. Keep private drafts separate. Saving a question does not run an agent.
-- [ ] Store questions locally by worktree, repository and PR. Pin the reviewed revision, diff side, path, line range and excerpt. Keep questions available after closing Desktop. New pushes mark affected locations outdated without dismissing unanswered questions.
-- [ ] On an explicit chat request, fetch pending private questions in one batch. Prefer an explicit PR, otherwise the clearly active review in the matching project, then a single unambiguous pending PR. Clarify competing matches with numbers and counts. Never guess by branch or timestamp alone.
-- [ ] Read the pinned code without switching the checkout. Reply once per question in the original private thread, with source locations and a brief chat recap. Flag missing context. Show unread replies using the existing gutter and navigation controls.
-- [ ] Allow the reviewer to prepare an editable GitHub draft from a reply. Verify the current anchor and require a separate, explicit publication. Keep the private exchange local.
+- [x] Keep **GitHub** as the default when available. Offer **Ask agent** in PRs and Code. Save questions and excerpts locally with their worktree, PR, revision, side and line range.
+- [x] Teach the skill to [answer on request](docs/agent.md#private-pr-questions), disambiguate PRs and use the pinned code. Guard against duplicate or stale replies.
+- [x] Show unread answers and private follow-ups. Mark changed revisions **Outdated** and keep answers available outside the patch.
+- [x] Prepare an editable GitHub draft from a selected answer on a current line. Require explicit publication.
 
 ## Optional navigation and diagnostics · 0.12.0
 

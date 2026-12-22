@@ -55,6 +55,7 @@ sealed class AgentCli(AgentOptions request,GitSource git)
           comments FILE --history           latest 3 summaries, --limit 1..5 and --offset N
           comments [FILE] --search TEXT     search local questions, replies, excerpts and paths
           comments FILE --thread ID         one complete local discussion
+          questions [PR|ID]                 private PR questions, optional number, owner/repo#N or pr-... ID
           reply ID --body TEXT              append a local agent reply without resolving
         """;
     static readonly HttpClient Http=new(new HttpClientHandler {AllowAutoRedirect=false,UseProxy=false}){Timeout=TimeSpan.FromMinutes(30)};
@@ -246,6 +247,10 @@ sealed class AgentCli(AgentOptions request,GitSource git)
 
     async Task<object> Local()
     {
+        if(request.Command=="questions")
+            return LocalReview.Questions(git,request.QuestionSelector,request.Limit,request.Offset);
+        if(request.Command=="reply"&&request.ReplyId().StartsWith("pr-",StringComparison.Ordinal))
+            return await LocalReview.Answer(git,request.ReplyId(),request.Body);
         var file=request.FileIn(git.Root);
         var local=new LocalCheckout(git);
         var current=await local.Current(default);

@@ -647,7 +647,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       if(!root.open)return
       const dialog=document.createElement('dialog')
       dialog.className='lc-preview'
-      dialog.innerHTML='<h2>Share local review</h2><p>Check these excerpts before sharing. Only comments awaiting an agent are included.</p>'+
+      dialog.innerHTML='<h2>Share local review</h2><p>Check the preview before sharing. It may include up to two earlier discussions from the same files across branches.</p>'+
         '<textarea aria-label="Review preview" readonly></textarea><p role="status"></p><div><button data-cancel>Close</button>'+
         '<button data-text>Copy as text</button><button data-path>Copy for agent</button></div>'
       const area=dialog.querySelector('textarea')

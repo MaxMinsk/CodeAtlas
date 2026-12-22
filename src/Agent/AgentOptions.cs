@@ -5,7 +5,7 @@ sealed class AgentOptions
     static readonly string[] Switches=["--link","--browser","--standalone","--unity","--plain","--local","--compact","--changed","--normalized","--table","--history"];
     static readonly string[] Arguments=["--repo","--file","--line","--column","--end-line","--limit","--offset","--scope",
         "--depth","--ref","--cache-dir","--unity-refs","--view","--base","--port","--desktop-bin","--body",
-        "--budget","--to-file","--to-line","--to-column","--snapshot","--timeout","--thread"];
+        "--budget","--to-file","--to-line","--to-column","--snapshot","--timeout","--thread","--search"];
 
     readonly Dictionary<string,string> flags=new(StringComparer.Ordinal);
     readonly string root;
@@ -21,7 +21,8 @@ sealed class AgentOptions
     public bool IsCheckout => Command is "diff" or "comments" or "reply";
 
     public string? ThreadId => Arg("--thread");
-    public bool History => Has("--history")||ThreadId!=null;
+    public string? DiscussionSearch => Arg("--search")?.Trim();
+    public bool History => Has("--history")||ThreadId!=null||DiscussionSearch!=null;
     public bool Table => Has("--table");
     public string Reference => Arg("--ref")??"HEAD";
     public string? Base => Arg("--base");
@@ -86,7 +87,9 @@ sealed class AgentOptions
     void Validate(bool batch)
     {
         var command=Command;
-        if(History&&(command!="comments"||string.IsNullOrWhiteSpace(Arg("--file"))))
+        if(DiscussionSearch!=null&&(command!="comments"||ThreadId!=null||DiscussionSearch.Length is <2 or >100))
+            throw new ArgumentException("Use comments [FILE] --search TEXT with 2 to 100 characters.");
+        if(History&&DiscussionSearch==null&&(command!="comments"||string.IsNullOrWhiteSpace(Arg("--file"))))
             throw new ArgumentException("Choose one file: comments FILE --history or comments FILE --thread ID.");
         if(ThreadId is {} id&&(id.Length!=12||!id.All(Uri.IsHexDigit)||Has("--limit")||Has("--offset")))
             throw new ArgumentException("Use comments FILE --thread ID with a 12-character thread ID and no paging.");

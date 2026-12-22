@@ -128,9 +128,10 @@ sealed partial class LocalReview(GitSource git,Options options)
         if(r.Branch==null)return Results.BadRequest();
         if(r.Action=="preview"||r.Action=="export")
         {
-            var notes=(await Discussions(git,state,null,false,token)).Where(n=>n.Status=="pending").ToArray();
+            var all=await Discussions(git,state,null,false,token);
+            var notes=all.Where(n=>n.Status=="pending").ToArray();
             if(notes.Length==0)return Error("There are no open comments.");
-            var text=Markdown(notes,state);
+            var text=Markdown(notes,state,DiscussionContext.ForPage(git,state,all,notes,token));
             var version=Hash(text);
             if(r.Action=="preview")return Results.Ok(new {text,version});
             if(r.Preview!=version)return Error("The comments changed. Preview them again.");
@@ -193,7 +194,7 @@ sealed partial class LocalReview(GitSource git,Options options)
         return Results.Ok(new {notes=updated,added});
     }
 
-    string Markdown(Note[] notes,LocalCheckout.State state)
+    string Markdown(Note[] notes,LocalCheckout.State state,DiscussionContext.Related? related)
     {
         var text=new StringBuilder("# Local code review\n\n");
         text.AppendLine($"Worktree  {git.Root}").AppendLine($"Branch  {state.Branch}").AppendLine($"HEAD  {state.Head}");
@@ -206,6 +207,18 @@ sealed partial class LocalReview(GitSource git,Options options)
             text.AppendLine(item.Body).AppendLine().AppendLine("    "+item.Text.Replace("\n","\n    "));
             foreach(var reply in item.Replies??[])
                 text.AppendLine($"\n{(reply.FromUser?"You":"Agent")} · {reply.Date:u} · {reply.Id}\n").AppendLine(reply.Body);
+        }
+        if(related!=null)
+        {
+            text.AppendLine($"\n## Earlier discussions in these files ({related.Total})");
+            text.AppendLine("Background only. These excerpts are not new requests or confirmed decisions.");
+            foreach(var example in related.Examples)
+            {
+                text.AppendLine($"\n- {example.Path}#L{example.Line} · {example.Branch} · {example.Updated:u} · {example.Id} · {example.Status}");
+                text.AppendLine($"  - User: {example.Question}");
+                if(example.LastReply!=null)text.AppendLine($"  - {example.From}: {example.LastReply}");
+            }
+            text.AppendLine("\nOptional local lookup: `comments FILE --search TEXT` or `comments FILE --thread ID`.");
         }
         return text.ToString();
     }

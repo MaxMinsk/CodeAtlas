@@ -70,7 +70,12 @@ sealed partial class LocalReview
                 }
             },token);
         var result=notes.Where(Match).Select(n=>n with {Branch=state.Branch}).ToList();
-        if(!history)return result;
+        return history?WithHistory(repo,state,result,Match,token):result;
+    }
+
+    internal static List<Note> WithHistory(GitSource repo,LocalCheckout.State state,List<Note> result,
+        Func<Note,bool> match,CancellationToken token)
+    {
         var here=StorePath(repo,state.Branch);
         var folder=Path.GetDirectoryName(here)!;
         if(!Directory.Exists(folder))return result;
@@ -84,14 +89,14 @@ sealed partial class LocalReview
             {
                 using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
                 foreach(var n in JsonSerializer.Deserialize<List<Note>>(stream)??[])
-                    if(Match(n)&&ids.Add(n.Id))result.Add(n with {OtherBranch=true});
+                    if(match(n)&&ids.Add(n.Id))result.Add(n with {OtherBranch=true});
             }
             catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException)
             {
                 // An unavailable older branch should not hide current discussions.
             }
         }
-        return result.OrderByDescending(n=>n.Replies?.LastOrDefault()?.Date??n.Date).ToList();
+        return result.OrderByDescending(n=>n.Replies?.LastOrDefault()?.Date??n.Date).ThenBy(n=>n.Id,StringComparer.Ordinal).ToList();
     }
 
     async Task<IResult> Discuss(Request r,LocalCheckout.State state,CancellationToken token)

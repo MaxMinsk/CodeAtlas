@@ -157,6 +157,11 @@ try{
   await call({...codeNote,sourceSha:'invalid'},400)
   const local=(await call(codeNote)).added
   assert(local.tracking)
+  const withRelated=await call({action:'preview',...context})
+  assert(withRelated.text.includes('Earlier discussions in these files (2)'))
+  assert(withRelated.text.includes(added.id)&&withRelated.text.includes(multi.added.id))
+  assert(withRelated.text.indexOf(added.id)<withRelated.text.indexOf(multi.added.id))
+  assert(withRelated.text.includes('comments FILE --search TEXT'))
   const threads=async()=> (await call({action:'threads',path:source})).notes
   const current=async()=> (await threads()).find(n=>n.id===local.id)
   change(source,'// moved\nclass Game {\n    int Score = 42;\n}\n')

@@ -18,7 +18,7 @@ Open **Projects** and find the agent's worktree by folder or branch. Up to three
 
 1. **All edits** compares HEAD with disk. **Staged** compares HEAD with the index. **Unstaged** compares the index with disk. Untracked files appear in the disk views. Ignored files are excluded. For committed work select **Branch changes**, enter the base ref and press Enter. This compares the merge base with disk.
 2. Click **+** on either side of a diff, select up to 20 consecutive visible lines and choose **Save locally**. Saved comments belong to this worktree and branch and survive a restart. Drafts stay in the current tab. Use **Comments** to revisit or resolve feedback. Review the original excerpt if its location becomes ambiguous.
-3. **Copy for agent** previews comments awaiting an agent, including paths, revisions and source excerpts. Confirm to write a Markdown snapshot under the worktree's Git metadata directory and copy a request with its absolute path. The agent can read it after CodeAtlas closes. Share a new snapshot for later changes. Old exports remain on disk after resolution. **Copy as text** works when the agent cannot access the same filesystem.
+3. **Copy for agent** previews comments awaiting an agent, including paths, revisions and source excerpts. Check the background section before sharing. It may contain up to two earlier threads from those files across branches. Confirm to write a Markdown snapshot under the worktree's Git metadata directory and copy a request with its absolute path. The agent can read it after CodeAtlas closes. Share a new snapshot for later changes. Old exports remain on disk after resolution. **Copy as text** works when the agent cannot access the same filesystem.
 
 CodeAtlas sends no local comments to GitHub. Check the preview before sharing proprietary content with any agent. **Code** stays on its selected commit.
 
@@ -38,7 +38,7 @@ The **Changes** tab between **Code** and **Pull requests** is the compact label 
 
 Use **Mark viewed** (V), **Hide viewed** and **Next unread** to track your place. This browser saves marks separately by checkout, branch and comparison mode. Refresh clears stale marks using Git object IDs and working file timestamps and sizes.
 
-Agents can open a changed file, read pending comments and reply through the [agent CLI](agent.md). Use `comments FILE --history` for three short previews and `comments FILE --thread ID` for one complete discussion. Refresh to see replies immediately. **Outdated** in a local thread means CodeAtlas cannot uniquely match the original snippet in the comparison. Open **Comments** to inspect the old text even after the file leaves the diff. GitHub review threads use GitHub's line information.
+Agents can open a changed file, read pending comments and reply through the [agent CLI](agent.md). Use `comments FILE --history` for three short previews, `comments [FILE] --search TEXT` to find a topic and `comments FILE --thread ID` for one complete discussion. Refresh to see replies immediately. **Outdated** in a local thread means CodeAtlas cannot uniquely match the original snippet in the comparison. Open **Comments** to inspect the old text even after the file leaves the diff. GitHub review threads use GitHub's line information.
 
 ## Pull the current branch
 

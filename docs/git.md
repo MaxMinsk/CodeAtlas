@@ -38,7 +38,7 @@ The **Changes** tab between **Code** and **Pull requests** is the compact label 
 
 Use **Mark viewed** (V), **Hide viewed** and **Next unread** to track your place. This browser saves marks separately by checkout, branch and comparison mode. Refresh clears stale marks using Git object IDs and working file timestamps and sizes.
 
-Agents can open a changed file, read open comments and reply through the [agent CLI](agent.md). Refresh to see replies immediately. **Outdated** in a local thread means CodeAtlas cannot uniquely match the original snippet in the comparison. Open **Comments** to inspect the old text even after the file leaves the diff. GitHub review threads use GitHub's line information.
+Agents can open a changed file, read pending comments and reply through the [agent CLI](agent.md). Use `comments FILE --history` for three short previews and `comments FILE --thread ID` for one complete discussion. Refresh to see replies immediately. **Outdated** in a local thread means CodeAtlas cannot uniquely match the original snippet in the comparison. Open **Comments** to inspect the old text even after the file leaves the diff. GitHub review threads use GitHub's line information.
 
 ## Pull the current branch
 

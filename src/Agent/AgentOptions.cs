@@ -5,7 +5,7 @@ sealed class AgentOptions
     static readonly string[] Switches=["--link","--browser","--standalone","--unity","--plain","--local","--compact","--changed","--normalized","--table","--history"];
     static readonly string[] Arguments=["--repo","--file","--line","--column","--end-line","--limit","--offset","--scope",
         "--depth","--ref","--cache-dir","--unity-refs","--view","--base","--port","--desktop-bin","--body",
-        "--budget","--to-file","--to-line","--to-column","--snapshot","--timeout"];
+        "--budget","--to-file","--to-line","--to-column","--snapshot","--timeout","--thread"];
 
     readonly Dictionary<string,string> flags=new(StringComparer.Ordinal);
     readonly string root;
@@ -20,7 +20,8 @@ sealed class AgentOptions
     public bool IsNavigation => Command is "open" or "file" or "assembly" or "changes" or "pr" or "commit";
     public bool IsCheckout => Command is "diff" or "comments" or "reply";
 
-    public bool History => Has("--history");
+    public string? ThreadId => Arg("--thread");
+    public bool History => Has("--history")||ThreadId!=null;
     public bool Table => Has("--table");
     public string Reference => Arg("--ref")??"HEAD";
     public string? Base => Arg("--base");
@@ -34,7 +35,7 @@ sealed class AgentOptions
     public int? Port => Number("--port",1,65535);
     public int TimeoutSeconds => Number("--timeout",1,3600)??300;
     public string Body => Arg("--body")??"";
-    public int Limit => Number("--limit",1,100)??20;
+    public int Limit => History ? Number("--limit",1,5)??3 : Number("--limit",1,100)??20;
     public int Offset => Number("--offset",0,IsCheckout?int.MaxValue:1000000)??0;
 
     public static AgentOptions Parse(string[] args,string startDirectory) => new(args,startDirectory);
@@ -85,7 +86,10 @@ sealed class AgentOptions
     void Validate(bool batch)
     {
         var command=Command;
-        if(History&&command!="comments")throw new ArgumentException("Use --history with comments.");
+        if(History&&(command!="comments"||string.IsNullOrWhiteSpace(Arg("--file"))))
+            throw new ArgumentException("Choose one file: comments FILE --history or comments FILE --thread ID.");
+        if(ThreadId is {} id&&(id.Length!=12||!id.All(Uri.IsHexDigit)||Has("--limit")||Has("--offset")))
+            throw new ArgumentException("Use comments FILE --thread ID with a 12-character thread ID and no paging.");
         if(Table&&!AgentTable.Supports(command))
             throw new ArgumentException("Use --table with check, changed-symbols, impact, search, outline, usages, implementations, calls, callers, trace or diagnostics.");
         if(Has("--normalized")&&command is not ("impact-changes" or "check"))throw new ArgumentException("Use --normalized with check or impact --changed.");

@@ -51,7 +51,9 @@ sealed class AgentCli(AgentOptions request,GitSource git)
 
         Read the working tree without indexing
           diff [--view all|staged|unstaged|branch] [--base REF] [--file PATH]
-          comments [FILE] [--history]       pending local notes or full discussion history
+          comments [FILE]                   pending local notes for this branch
+          comments FILE --history           latest 3 summaries, --limit 1..5 and --offset N
+          comments FILE --thread ID         one complete local discussion
           reply ID --body TEXT              append a local agent reply without resolving
         """;
     static readonly HttpClient Http=new(new HttpClientHandler {AllowAutoRedirect=false,UseProxy=false}){Timeout=TimeSpan.FromMinutes(30)};
@@ -255,8 +257,20 @@ sealed class AgentCli(AgentOptions request,GitSource git)
         int offset=request.Offset;
         if(request.Command=="comments")
         {
-            var notes=(await LocalReview.Discussions(git,current,file,request.History,default))
-                .Where(n=>request.History||n.Status=="pending").ToList();
+            var notes=await LocalReview.Discussions(git,current,file,request.History,default);
+            if(request.ThreadId is {} id)
+            {
+                var thread=notes.Find(n=>n.Id.Equals(id,StringComparison.OrdinalIgnoreCase))
+                    ??throw new ArgumentException("Thread not found for this file. Check comments FILE --history.");
+                return new {ok=true,current.Branch,thread};
+            }
+            if(request.History)
+            {
+                var items=notes.Skip(offset).Take(limit).Select(DiscussionSummary).ToArray();
+                int? nextOffset=offset+items.Length<notes.Count?offset+items.Length:null;
+                return new {ok=true,current.Branch,file,total=notes.Count,nextOffset,items};
+            }
+            notes.RemoveAll(n=>n.Status!="pending");
             return new {ok=true,current.Branch,current.Head,total=notes.Count,items=notes.Skip(offset).Take(limit)};
         }
         var view=request.View();
@@ -270,6 +284,22 @@ sealed class AgentCli(AgentOptions request,GitSource git)
             return new {ok=true,current.Branch,current.Head,basis,view,entry,total=lines.Length,lines=lines.Skip(offset).Take(limit)};
         }
         return new {ok=true,current.Branch,current.Head,basis,view,total=files.Length,items=files.Skip(offset).Take(limit)};
+    }
+
+    static object DiscussionSummary(LocalReview.Note note)
+    {
+        static string Preview(string text)
+        {
+            var line=text.ReplaceLineEndings(" ").Trim();
+            if(line.Length<=120)return line;
+            return line[..(char.IsHighSurrogate(line[118])?118:119)]+"…";
+        }
+        var last=note.Replies?.LastOrDefault();
+        return new {
+            note.Id,note.Line,note.Side,note.Branch,note.OtherBranch,note.Status,
+            updated=last?.Date??note.Date,question=Preview(note.Body),
+            lastReply=last==null?null:Preview(last.Body),from=last==null?null:last.FromUser?"user":"agent"
+        };
     }
 
     async Task<object> Show()

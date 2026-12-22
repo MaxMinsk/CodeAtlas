@@ -81,7 +81,7 @@ try{
   await click('[data-read]')
   await p.locator('.lc-badge:visible').waitFor({state:'hidden'})
   assert.equal(cli('comments').total,0)
-  assert.equal(cli('comments','--history').items[0].replies[0].read,true)
+  assert.equal(cli('comments',file,'--thread',note.id).thread.replies[0].read,true)
   await click('[data-respond]')
   await p.locator('.lc-thread textarea').fill('Please cover negative rewards too.')
   await p.locator('.lc-thread [type=submit]').click()

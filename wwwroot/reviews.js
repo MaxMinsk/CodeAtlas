@@ -21,7 +21,7 @@ import {reviewPositions} from './review-position.js'
 import {pickPullCommit} from './pull-commits.js'
 import {commitGraph,captureLog,restoreLog} from './commit-graph.js'
 import {attachCommitPane} from './commit-pane.js'
-import {reviewFileLayout,reviewFileTree,renderFileTree,reviewFlowControls,reviewLayoutControls} from './review-files.js'
+import {reviewFileLayout,reviewFileOrder,reviewFileTree,renderFileTree,reviewFlowControls,reviewLayoutControls} from './review-files.js'
 import {assemblyFile,assemblyPaths,assemblyOwners,mapRequests} from './review-assemblies.js'
 
 const draftPrefix='atlas.reviewDraft.'
@@ -909,8 +909,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       const showChanged=mapAvailable&&files.some(f=>f.status!=='removed'&&assemblyFile(f.path))
       const showParent=mapAvailable&&!row.number&&data.parent&&files.some(f=>
         (f.status==='removed'||f.previousPath)&&assemblyFile(f.previousPath||f.path))
-      hierarchy=row.number?reviewFileTree(files):null
-      flatOrder=files.map((_,i)=>i)
+      hierarchy=row.number?reviewFileTree(files,true):null
+      flatOrder=row.number?reviewFileOrder(files):files.map((_,i)=>i)
       collapsedFolders.clear()
       filteredFolders.clear()
       const sum=k=>files.reduce((n,f)=>n+f[k],0)

@@ -563,7 +563,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       form.append(toggle)
     }
     const label = element('label', 'rd-composer-label', reply
-      ? 'Reply to ' + (reply.author || 'thread')
+      ? (local || privateMode ? 'Reply to agent' : 'Reply to ' + (reply.author || 'thread'))
       : 'Comment on ' + (side === 'LEFT' ? 'old' : 'new') + ' line ' + line)
     const input = element('textarea', 'rd-input')
     input.placeholder = reply ? 'Write a reply…' : 'Write a comment…'
@@ -589,7 +589,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       keep.hidden=true
       cancel.textContent='Discard'
     }
-    const submitLabel = privateMode ? (reply?'Reply privately':'Save question') : local ? 'Save locally' : demo ? 'Save demo comment' : 'Publish to GitHub'
+    const submitLabel = privateMode ? (reply?'Reply privately':'Save question') : local ? (reply?'Reply to agent':'Save locally') : demo ? 'Save demo comment' : 'Publish to GitHub'
     const publish = element('button', privateMode?'rd-ask-save':'rd-publish', submitLabel)
     publish.type = 'submit'
     publish.disabled = true
@@ -714,7 +714,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
         if (root.firstChild !== panel) return
         if (result && !commentCards.has(commentKey(result))) updateComments([...comments, result])
         closeComposer(true)
-        onDraftChange?.(cleared ? '' : 'Comment sent. Could not remove the saved draft. Discard it before continuing.')
+        onDraftChange?.(cleared ? (reply&&local?'Reply saved locally. Ask your agent in chat to check comments.':'') : 'Comment sent. Could not remove the saved draft. Discard it before continuing.')
       } catch (failure) {
         if (root.firstChild !== panel) return
         error.textContent = failure?.message || 'Could not save the comment.'
@@ -1066,8 +1066,8 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
         if (typeof onReply !== 'function') continue
         if (local ? !/^[a-f0-9]{12}$/.test(thread.id) : !Number.isSafeInteger(thread.id) || thread.id <= 0) continue
       }
-      thread.trigger = button(thread.private?'Reply privately':'Reply', 'rd-reply')
-      thread.trigger.setAttribute('aria-label', 'Reply to ' + (thread.author || 'thread'))
+      thread.trigger = button(local?'Reply to agent':thread.private?'Reply privately':'Reply', 'rd-reply')
+      thread.trigger.setAttribute('aria-label', local||thread.private?'Reply to agent':'Reply to ' + (thread.author || 'thread'))
       thread.trigger.addEventListener('click', () => startComposer(thread.row, thread.trigger, thread))
       thread.node.append(thread.trigger)
       replyThreads.set(thread.id, thread)

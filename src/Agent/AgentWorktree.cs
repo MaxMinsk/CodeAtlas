@@ -14,7 +14,8 @@ sealed class AgentWorktree(GitSource git,Options options)
             incremental=index==head?null:index.Incremental,
             result=query.Run(index,head,paths,options)};
     }
-    public async Task<Revision> Prepare(CodeIndex head,CancellationToken token,bool staged=false,string? pinned=null)
+    public async Task<Revision> Prepare(CodeIndex head,CancellationToken token,bool staged=false,string? pinned=null,
+        Action<string,IndexSession?>? progress=null)
     {
         using(AgentMetrics.Measure(AgentMetrics.Stage.Wait))await gate.WaitAsync(token);
         Revision Report(Revision revision){
@@ -26,6 +27,7 @@ sealed class AgentWorktree(GitSource git,Options options)
                 if(current?.Index.Sha!=pinned)throw new IOException("Snapshot unavailable. Run index --local again.");
                 return Report(current with {Cache="pinned"});
             }
+            progress?.Invoke("Reading local edits",null);
             var snapshot=await WorktreeSnapshot.Capture(git,options,head.Sha,token,staged);
             string cache;
             CodeIndex index;
@@ -34,9 +36,11 @@ sealed class AgentWorktree(GitSource git,Options options)
             else{
                 var reader=new GitSource(git.Root){Worktree=snapshot,DesktopStop=token};
                 var job=new IndexSession(reader,options,snapshot.Id,"worktree","local",true);
+                progress?.Invoke("Local edits",job);
                 job.Publish(snapshot.Id,head,token);
                 index=job.Current??throw new IOException("Local index not available.");
                 cache=job.DiskStatus.State;
+                progress?.Invoke("Verifying local edits",null);
                 var check=await WorktreeSnapshot.Capture(git,options,head.Sha,token,staged);
                 if(check.Id!=snapshot.Id)throw new IOException("Local files changed during indexing. Retry the query.");
             }

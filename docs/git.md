@@ -6,6 +6,10 @@
 
 ## Local review
 
+In **Changes**, use the arrows above and below a change to reveal up to 20 unchanged lines at a time. Click the line count to expand a larger section. You can read the diff while the progress bar shows the current indexing stage and elapsed time.
+
+If an unfinished comment blocks **Comments**, CodeAtlas scrolls to the draft and focuses it. **Reply to agent** returns a discussion to the agent's local queue. Ask your agent in chat to read the comments when ready. Saving a reply does not start the agent or post to GitHub.
+
 Right-click a line or selection in **Code** and choose **Ask agent**. Hover a gutter marker to preview the latest message or click it to read and reply. A blue dot indicates an unread agent reply. Gray markers show earlier discussions, including other branches in this worktree. Replying to an older branch continues a copy on the current checkout branch. The original stays on its branch.
 
 **Changes → Comments** shows the current branch. You can reply there or directly in a diff. Discussions and code excerpts stay in CodeAtlas application data outside the repository. The checkout branch owns the discussion even when **Code** shows another revision. The note records the viewed SHA.

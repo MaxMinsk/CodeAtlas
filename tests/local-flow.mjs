@@ -22,7 +22,7 @@ try{
   git('init','-b','develop')
   fs.mkdirSync(path.join(dir,'Assets/Scripts'),{recursive:true})
   const file='Assets/Scripts/SaveGame.cs'
-  const code='using System;\n\nnamespace Starfall;\n\npublic sealed class SaveGame\n{\n    public int CurrentScore { get; private set; }\n\n    public void CompleteMission(int reward)\n    {\n        CurrentScore += reward;\n    }\n}\n'
+  const code='using System;\n\nnamespace Starfall;\n\npublic sealed class SaveGame\n{\n    public int CurrentScore { get; private set; }\n\n    public void CompleteMission(int reward)\n    {\n        CurrentScore += reward;\n    }\n}\n'+Array.from({length:36},(_,i)=>'// Tail '+i+'\n').join('')
   write(file,code)
   write('MissionTests.cs','namespace Starfall;\nclass MissionTests { [NUnit.Framework.Test] public void AwardsPoints(){ new SaveGame().CompleteMission(10); } }\n')
   git('add','.')
@@ -42,11 +42,31 @@ try{
   p.setDefaultTimeout(5000)
   for(let i=0;i<160&&!address;i++)await wait(100)
   assert(address)
+  let release
+  const hold=new Promise(done=>{release=done})
+  await p.route('**/api/local/graph',async route=>{
+    const req=route.request().postDataJSON()
+    if(req.action==='prepare')await hold
+    if(req.action==='progress'){
+      assert.match(req.progressId,/^[0-9a-f]{32}$/)
+      return route.fulfill({json:{phase:'Local edits',stage:'References',done:15,total:40,percent:78}})
+    }
+    await route.continue()
+  })
   await p.goto(address+'/#file=Assets%2FScripts%2FSaveGame.cs&line=11')
   await p.locator('#checkoutPull:enabled').waitFor({timeout:15000})
   await p.locator('.workspaceNav [data-rv=local]').hover()
   await p.locator('.workspaceNav [data-rv=local]').click()
   await p.locator('.rv-slot .rd-file-path').first().waitFor()
+  await p.locator('.lc-index:visible').waitFor()
+  assert.match(await p.locator('.lc-index').innerText(),/References.*15 .*40 files.*78%/)
+  const firstDiff=p.locator('#localReview [data-slot="0"]')
+  await firstDiff.locator('[title^="Show previous"]').first().click()
+  await firstDiff.locator('.sd-extra').filter({hasText:'namespace Starfall'}).waitFor()
+  await firstDiff.locator('[title^="Show next"]').last().click()
+  await firstDiff.locator('.sd-extra').filter({hasText:'Tail 10'}).waitFor()
+  release()
+  await p.locator('.lc-index').waitFor({state:'hidden',timeout:30000})
   const impact=p.locator('#localReview [data-impact]')
   await impact.click()
   const report=p.locator('.lc-analysis[open]')
@@ -67,6 +87,10 @@ try{
   await p.locator('.rv-active-file .rd-comment-action').click()
   await p.locator('.lc-range').selectOption('12')
   await p.locator('.rd-input').fill('Can we move this multiplier to the mission settings?')
+  await p.locator('.lc-diff').evaluate(el=>el.scrollTop=el.scrollHeight)
+  await p.locator('[data-notes]').click()
+  assert(await p.locator('.rd-input').evaluate(n=>n===document.activeElement&&n.getBoundingClientRect().bottom<innerHeight))
+  assert.match(await p.locator('.rd-input').inputValue(),/multiplier/)
   await p.locator('.rd-publish').click()
   await p.locator('.rd-comment').first().waitFor()
 
@@ -92,6 +116,8 @@ try{
   await p.locator('.rd-comment-reply').first().waitFor()
 
   await click('.rd-reply')
+  assert.match(await p.locator('.rd-composer-label').innerText(),/Reply to agent/)
+  assert.equal(await p.locator('.rd-publish').innerText(),'Reply to agent')
   await p.locator('.rd-composer textarea').fill('Please also check overflow.')
   await click('.rd-publish')
   await p.locator('.rd-comment-reply').filter({hasText:'Please also check overflow.'}).waitFor()

@@ -5,7 +5,9 @@ import {renderDiff} from './diff.js'
 export function localGraph({root,post,esc,icon,jump}){
   let scope,prepared,abort=new AbortController(),view
   const button=root.querySelector('[data-impact]')
+  const progress=root.querySelector('.lc-index')
   function reset(){
+    progress.hidden=true
     abort.abort()
     abort=new AbortController()
     scope=prepared=null
@@ -21,11 +23,41 @@ export function localGraph({root,post,esc,icon,jump}){
     }
   }
   function prepare(){
-    const signal=abort.signal
-    return prepared??=post('prepare',{},signal).catch(error=>{
+    return prepared??=prepareWithProgress(abort.signal)
+  }
+  async function prepareWithProgress(signal){
+    const progressId=crypto.randomUUID().replaceAll('-','')
+    const started=performance.now()
+    const bar=progress.querySelector('progress'),label=progress.querySelector('span'),time=progress.querySelector('time')
+    let finished=false,timer
+    function show({phase='Indexing local edits',stage,done,total,percent}){
+      const duration=Math.floor((performance.now()-started)/1000)
+      time.textContent=Math.floor(duration/60)+'m '+duration%60+'s'
+      const counts=total>0?done.toLocaleString()+' / '+total.toLocaleString()+' files':''
+      if(Number.isFinite(percent))bar.value=percent
+      else bar.removeAttribute('value')
+      label.textContent=[phase,stage,counts,Number.isFinite(percent)?percent+'%':''].filter(Boolean).join(' · ')
+      const impact=root.querySelector('.lc-analysis .lc-results[data-preparing]')
+      if(impact)impact.textContent=label.textContent+' · '+time.textContent
+      progress.hidden=false
+    }
+    async function tick(){
+      if(finished||signal.aborted)return
+      const data=await post('progress',{progressId},signal).catch(()=>({}))
+      if(finished||signal.aborted)return
+      show(data)
+      timer=setTimeout(tick,1000)
+    }
+    timer=setTimeout(tick,450)
+    try{return await post('prepare',{progressId},signal)}
+    catch(error){
       if(!signal.aborted)prepared=null
       throw error
-    })
+    }finally{
+      finished=true
+      clearTimeout(timer)
+      if(!signal.aborted)progress.hidden=true
+    }
   }
   function navigation(path,host,previous=false,source=null){
     const signal=abort.signal
@@ -79,7 +111,9 @@ export function localGraph({root,post,esc,icon,jump}){
     const host=panel.querySelector('.lc-results')
     const labels={symbols:'Changed symbols',tests:'Affected tests',callers:'Callers',possibleConsumers:'Possible via interface',assemblies:'Assemblies',files:'Files',warnings:'Warnings'}
     try{
+      host.dataset.preparing='true'
       const {snapshot}=await prepare()
+      delete host.dataset.preparing
       if(signal.aborted||!panel.open)return
       host.textContent='Finding callers and tests…'
       const first=await post('impact',{snapshot},signal)

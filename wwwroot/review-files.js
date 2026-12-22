@@ -13,7 +13,20 @@ export function reviewLayoutControls(icon){
 
 // Keep the provider's file indices intact. Comments, lazy patches and drafts
 // use those indices even when the tree groups files in a different order.
-export function reviewFileTree(files){
+const testName=name=>/(?:Tests?|(?:^|[._-])tests?)$/.test(name)
+const testFile=name=>testName(name.replace(/\.[^.]+$/,''))
+export function reviewFileOrder(files){
+  const regular=[],tests=[]
+  files.forEach(({path},i)=>{
+    const parts=path.split('/')
+    const test=testFile(parts.pop())||parts.some(testName)
+    if(test)tests.push(i)
+    else regular.push(i)
+  })
+  return regular.concat(tests)
+}
+
+export function reviewFileTree(files,testsLast=false){
   const folder=name=>({name,folders:new Map(),files:[]})
   const root=folder('')
   files.forEach(({path},index)=>{
@@ -30,7 +43,7 @@ export function reviewFileTree(files){
   const order=[]
   let nextId=0
   function group(node,prefix){
-    const folders=[]
+    const folders=[],entries=[]
     for(let child of node.folders.values()){
       // Compress single-child chains, but keep every branching point visible.
       let label=child.name
@@ -39,19 +52,34 @@ export function reviewFileTree(files){
         label+='/'+child.name
       }
       const path=prefix+label
-      folders.push({id:nextId++,label,path,...group(child,path+'/')})
+      const folder={id:nextId++,label,path,...group(child,path+'/')}
+      folders.push(folder)
+      entries.push({folder,test:testsLast&&label.split('/').some(testName)})
     }
-    for(const index of node.files)order.push(index)
-    return {folders,files:node.files}
+    for(const index of node.files)entries.push({index,test:testsLast&&testFile(files[index].path.split('/').pop())})
+    if(testsLast)entries.sort((a,b)=>Number(a.test)-Number(b.test))
+    return {folders,files:node.files,entries}
   }
   const tree=group(root,'')
+  function collect(group){
+    for(const entry of group.entries){
+      if(entry.folder)collect(entry.folder)
+      else order.push(entry.index)
+    }
+  }
+  collect(tree)
   return {tree,order}
 }
 
 export function renderFileTree(tree,renderFile,collapsed,icon,esc){
   function visit(group,depth){
     let count=0,html=''
-    for(const child of group.folders){
+    for(const {folder:child,index} of group.entries){
+      if(!child){
+        const row=renderFile(index,depth)
+        if(row){count++;html+=row}
+        continue
+      }
       const contents=visit(child,depth+1)
       if(!contents.count)continue
       count+=contents.count
@@ -61,10 +89,6 @@ export function renderFileTree(tree,renderFile,collapsed,icon,esc){
         '" title="'+esc(child.path)+'" style="--depth:'+depth+'">'+icon('chevron-right','small')+icon('folder')+
         '<span class="clip">'+esc(child.label)+'</span><span class="rv-folder-count">'+contents.count+'</span></button>'+
         '<div id="'+id+'" class="rv-folder"'+(open?'':' hidden')+'>'+contents.html+'</div>'
-    }
-    for(const index of group.files){
-      const row=renderFile(index,depth)
-      if(row){count++;html+=row}
     }
     return {html,count}
   }

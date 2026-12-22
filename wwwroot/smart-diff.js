@@ -94,14 +94,14 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   toggle.disabled=true
   toggle.title='Reading full file…'
   toggle.setAttribute('aria-controls',panel.querySelector('.rd-scroll').id)
-  panel.querySelector('.rd-view-controls .rd-view:not(.rd-nav-retry)').before(toggle)
+  if(!comparison.local)panel.querySelector('.rd-view-controls .rd-view:not(.rd-nav-retry)').before(toggle)
   const methods = el('select','sd-methods')
   methods.setAttribute('aria-label','Changed members')
   methods.hidden = true
   methods.onchange = () => { if (methods.value) visitMember(members[Number(methods.value)]) }
   state.setAttribute('role','status')
   tools.append(previous,count,next,methods,state)
-  panel.querySelector('.rd-scroll').before(tools)
+  if(!comparison.local)panel.querySelector('.rd-scroll').before(tools)
   let data, gaps=[], members=[], visible=groups, current=-1
   let full=false, chunks
   comparison.signal?.addEventListener('abort',()=>chunks?.disconnect(),{once:true})
@@ -299,9 +299,9 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
     }
     for (let i=0;i<gap.top;i++) fragment.append(line(gap.start+i))
     if (rest) {
-      if (gap.start>1 && rest>20) bar.append(action('↓ 20','Show next 20 lines',()=>expand('top',20)))
+      if (gap.start>1 && (rest>20||comparison.local)) bar.append(action('↓ '+Math.min(20,rest),'Show next '+Math.min(20,rest)+' lines',()=>expand('top',20)))
       bar.append(action(rest+' unchanged '+(rest===1?'line':'lines'),'Expand unchanged context',()=>expand('top',Math.min(1000,rest))))
-      if (gap.anchor && rest>20) bar.append(action('↑ 20','Show previous 20 lines',()=>expand('bottom',20)))
+      if (gap.anchor && (rest>20||comparison.local)) bar.append(action('↑ '+Math.min(20,rest),'Show previous '+Math.min(20,rest)+' lines',()=>expand('bottom',20)))
     }
     const collapse=()=>{
       gap.top=gap.bottom=0
@@ -576,8 +576,9 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
     try {
       const result=await comparison.load()
       if (!comparison.current()) return
-      if (result.path!==comparison.path || result.afterSha!==comparison.sha || !matches(result,groups,rows))
+      if (result.path!==comparison.path || (!comparison.local && result.afterSha!==comparison.sha) || !matches(result,groups,rows))
         throw Error('The patch changed. Refresh the review.')
+      if(comparison.local)tools.remove()
       data=result
       gaps=contextGaps(hunks,data)
       if (data.analysis?.parsed) {
@@ -596,6 +597,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       sourceReady()
     } catch (error) {
       if (!comparison.current()) return
+      if(comparison.local)panel.querySelector('.rd-scroll').before(tools)
       state.textContent='Text diff · context unavailable'
       state.title=error.message || 'Unable to read this revision'
       toggle.title=state.title

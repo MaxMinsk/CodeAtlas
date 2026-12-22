@@ -13,9 +13,9 @@ export function discussionDialog({notes,path,line,end=line,branch,esc,save,host=
   dialog.innerHTML='<form><h2>Local discussion</h2><small>'+esc(path)+' · L'+line+(end>line?'–'+end:'')+'</small>'+
     '<section>'+history+'</section>'+
     (notes.length>1?'<select aria-label="Reply to">'+notes.map((n,i)=>'<option value="'+i+'">'+esc(n.body.slice(0,80))+'</option>').join('')+'</select>':'')+
-    '<textarea rows="4" maxlength="16000" required aria-label="Local comment" placeholder="'+(reply?'Reply':'Ask a question, then ask your agent in chat to answer it.')+'"></textarea>'+
+    '<textarea rows="4" maxlength="16000" required aria-label="Local comment" placeholder="'+(reply?'Reply to agent':'Ask a question, then ask your agent in chat to answer it.')+'"></textarea>'+
     '<small>Only on this computer · '+esc(branch)+'</small><small role="alert"></small>'+
-    '<footer><button type="button">Cancel</button><button type="submit">'+(reply?'Reply locally':'Save question')+'</button></footer></form>'
+    '<footer><button type="button">Cancel</button><button type="submit">'+(reply?'Reply to agent':'Save question')+'</button></footer></form>'
   const form=dialog.querySelector('form'),area=form.querySelector('textarea')
   const submit=form.querySelector('[type=submit]')
   form.querySelector('[type=button]').onclick=()=>{if(!submit.disabled)dialog.close()}

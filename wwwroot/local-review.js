@@ -1,6 +1,7 @@
 import {discussionDialog,quiet,threadLabel} from './local-discussions.js'
 import {renderDiff} from './diff.js'
 import {patchModel} from './diff-model.js'
+import {changeGroups} from './smart-diff.js'
 import {anchorAt,localDrafts,placeNote} from './local-anchors.js'
 import {reviewFileLayout,reviewFileTree,renderFileTree,reviewFlowControls,reviewLayoutControls} from './review-files.js'
 import {reviewStream} from './review-stream.js'
@@ -22,6 +23,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     '<span class="lc-meta clip"></span><button data-next-reply hidden></button>'+
     '<button data-impact disabled title="Changed symbols, affected tests and callers">'+icon('network')+'Impact</button>'+
     '<button data-notes aria-pressed="false">Comments</button><button data-agent disabled>'+icon('copy')+'Copy for agent</button></div>'+
+    '<div class="lc-index" hidden><progress max="100" aria-label="Local indexing progress"></progress><span role="status"></span><time></time></div>'+
     '<div class="lc-notice" role="status" hidden></div>'+
     '<div class="rv-filesbar"><button data-rv="toggle-files" aria-expanded="true" aria-controls="lc-tree">'+icon('list-tree')+'<span class="rv-counter">Files</span></button>'+
     '<button data-step="-1" title="Previous file (K)">'+icon('arrow-up')+'</button><button data-step="1" title="Next file (J)">'+icon('arrow-down')+'</button>'+
@@ -123,7 +125,12 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
   }
   function canLeave(){
     if(!diff.dataset.dirty&&!diff.querySelector('.rd-composer'))return true
+    const form=diff.querySelector('[data-dirty=true] .rd-composer')||diff.querySelector('.rd-composer')
     notice('Save your local comment, keep the draft or discard it first.')
+    if(form){
+      form.scrollIntoView({block:'center',inline:'nearest'})
+      form.querySelector('textarea')?.focus({preventScroll:true})
+    }
     return false
   }
   function close(){
@@ -282,12 +289,35 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       (visibleNotes().map((note,i)=>'<article data-note-id="'+esc(note.id)+'"><button data-go="'+i+'">'+esc(note.path)+' · '+note.line+(note.endLine>note.line?'–'+note.endLine:'')+' · '+note.view+'</button><small>'+note.head.slice(0,8)+'</small>'+
         ' <span class="rd-outdated" hidden>Outdated</span> <small>'+threadLabel(note)+'</small> '+
         (quiet(note)?'':'<button data-resolve="'+i+'">'+icon('check')+'Resolve</button>')+
-        '<button data-respond="'+i+'">Reply</button><p>'+esc(note.body)+'</p><code>'+esc(note.text)+'</code>'+
+        '<button data-respond="'+i+'">Reply to agent</button><p>'+esc(note.body)+'</p><code>'+esc(note.text)+'</code>'+
         (note.replies||[]).map(reply=>'<p class="lc-reply'+(reply.read?'':' is-new')+'" data-reply="'+esc(reply.id)+'"><strong>'+(reply.fromUser?'You':'Agent')+' · local</strong> '+
           (reply.read?'':'<button data-read="'+i+'">Mark read</button>')+esc(reply.body)+'</p>').join('')+'</article>').join('')||(historyMode?'<p>No earlier discussions on this branch.</p>':'<p>Use + beside a diff line to leave a private comment.</p>'))+'</div>'
     void checkNotes(diff.firstElementChild,controller.signal)
   }
-  function renderFile(file,focus,host=diff,slot){
+  function localContext(file,host,slot,signal){
+    const current=()=>!signal.aborted&&host.isConnected&&root.open
+    return {local:true,path:file.path,signal,current,async load(){
+      // Virtualized neighbours wait until visible. Context uses the same Git
+      // view as the patch, independently of the local Roslyn index.
+      if(slot)await slot.ready
+      if(!current())return
+      const source=await filePatch(file,true,signal)
+      if(source.basis!==file.basis||source.previousPath!==file.previousPath||source.binary)
+        throw Error('The local file changed. Refresh Changes.')
+      const {rows}=patchModel(source)
+      const after=[],removed=[]
+      let oldLength=0
+      for(const row of rows){
+        if(row.left)oldLength++
+        if((row.left&&row.left!==oldLength)||(row.right&&row.right!==after.length+1))
+          throw Error('Incomplete local file. Refresh Changes.')
+        if(row.right)after.push(row.text)
+        if(row.kind==='remove')removed.push(row.text)
+      }
+      return {path:source.path,after,oldLength,removed,blocks:changeGroups(rows)}
+    }}
+  }
+  function renderFile(file,focus,host=diff,slot,signal=controller.signal){
     const model=patchModel(file)
     const place=n=>placeNote(n,file,model,activeView)
     const comments=openNotes().filter(n=>n.path===file.path&&n.view===activeView).flatMap(note=>{
@@ -298,6 +328,8 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     const full=isFull(file.path),draftStore=localDrafts(state.reviewId,activeView,file.path)
     const view=renderDiff(host,{
       viewport:slot?diff:null,folds:slot?.folds,focusDraft:slot&&draftStore.load()?.target,
+      comparison:!full&&['modified','renamed'].includes(file.status)&&model.hunks.length
+        ?localContext(file,host,slot,signal):null,
       file,comments,canComment:!file.binary,reviewer:{local:true},sides:{left:views[activeView][0],right:views[activeView][1]},
       focusLine:mark&&!mark.outdated?mark.line:undefined,focusSide:mark?.side,
       navigation:!file.binary&&file.status!=='removed'&&/\.cs$/i.test(file.path)&&model.firstNewLine
@@ -337,7 +369,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
           if(!signal.aborted){
             const mark=i===index?focus:null
             if(mark)focus=null
-            return renderFile(file,mark,host,slot)
+            return renderFile(file,mark,host,slot,signal)
           }
         }catch(error){
           if(!signal.aborted)host.textContent=files[i].path+' · '+error.message
@@ -622,6 +654,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
         historyMode=false
         renderList()
         renderNotes()
+        notice('Reply saved locally. Ask your agent in chat to check comments.')
       }})
       return
     }

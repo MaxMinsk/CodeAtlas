@@ -5,8 +5,10 @@ using System.Text.Json;
 sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<CodeIndex,AgentWorktree> worktree,LocalReview review)
 {
     sealed record Request(string Action,string Head,string View,string? Target=null,string? Snapshot=null,
-        string? Path=null,int? Id=null,int Offset=0,bool Previous=false);
+        string? Path=null,int? Id=null,int Offset=0,bool Previous=false,string? ProgressId=null);
     sealed record Selection(string Token,string View,string Base,CodeIndex Head,AgentWorktree.Revision Revision);
+    sealed record Work(string Phase,IndexSession? Job);
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string,Work> progress=new();
     readonly SemaphoreSlim gate=new(1);
     readonly LocalCheckout checkout=new(git);
     Selection? active;
@@ -21,16 +23,38 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
             try{
                 var r=await request.ReadFromJsonAsync<Request>(token);
                 if(r==null||r.View is not ("all" or "branch" or "staged" or "unstaged" or "reviewed"))return Results.BadRequest();
+                // Progress cannot wait for the preparation lock it reports on.
+                if(r.Action=="progress"){
+                    if(r.ProgressId==null||!progress.TryGetValue(r.ProgressId,out var work))
+                        return Results.Ok(new {phase="Waiting for local index"});
+                    var stage=work.Job?.ProgressStage;
+                    return Results.Ok(new {work.Phase,stage=stage?.Label,done=stage?.Done,total=stage?.Total,
+                        percent=stage is {Total:>0}?work.Job?.Percent:null});
+                }
                 using var metrics=r.Action is "prepare" or "impact"?new AgentMetrics(journal):null;
                 metrics?.Review(r.Action=="prepare");
-                using(AgentMetrics.Measure(AgentMetrics.Stage.Wait))await gate.WaitAsync(token);
+                string? id=null;
+                if(r.Action=="prepare"&&r.ProgressId is {} key){
+                    if(!Guid.TryParseExact(key,"N",out _)||!progress.TryAdd(key,new("Waiting for local index",null)))
+                        return Results.BadRequest();
+                    id=key;
+                }
+                void Report(string phase,IndexSession? job=null){
+                    if(id!=null)progress[id]=new(phase,job);
+                }
+                bool entered=false;
                 try{
-                    var response=await Handle(r,token);
+                    using(AgentMetrics.Measure(AgentMetrics.Stage.Wait))await gate.WaitAsync(token);
+                    entered=true;
+                    var response=await Handle(r,token,Report);
                     metrics?.Complete(response is not IStatusCodeHttpResult {StatusCode:>=400});
                     return response;
                 }
                 catch(Exception e){metrics?.Failure(e);throw;}
-                finally{gate.Release();}
+                finally{
+                    if(id!=null)progress.TryRemove(id,out _);
+                    if(entered)gate.Release();
+                }
             }
             catch(JsonException){return Results.BadRequest();}
             catch(Exception e) when(e is InvalidDataException or IOException or ArgumentException or InvalidOperationException or UnauthorizedAccessException){
@@ -39,25 +63,29 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
         });
     }
 
-    CodeIndex Load(string sha,CancellationToken token){
+    CodeIndex Load(string sha,CancellationToken token,Action<string,IndexSession?>? report=null){
         if(main.Current is {} index&&index.Sha==sha)return index;
         if(active?.Head.Sha==sha)return active.Head;
         var job=new IndexSession(git,options,sha,"local","local",true);
+        report?.Invoke("HEAD",job);
         job.Publish(sha,null,token);
         return job.Current??throw new IOException("Could not index the comparison revision.");
     }
 
-    async Task<IResult> Handle(Request r,CancellationToken token)
+    async Task<IResult> Handle(Request r,CancellationToken token,Action<string,IndexSession?> report)
     {
         static IResult Stale()=>Results.Conflict(new {error="Local snapshot changed. Refresh Changes."});
         if(r.Action=="prepare"){
+            report("Checking checkout",null);
             var state=await checkout.Current(token);
             if(state.Head!=r.Head)return Stale();
             string basis=r.View=="reviewed"?r.Target??"":await checkout.Basis(state,r.View,r.Target,token);
+            report("Project index",main);
             while(main.Current?.Sha!=r.Head&&main.Target==r.Head&&main.Busy)
                 await Task.Delay(250,token);
-            var head=Load(state.Head,token);
-            var revision=await worktree(head).Prepare(head,token,r.View=="staged");
+            var head=Load(state.Head,token,report);
+            report("Waiting for worktree",null);
+            var revision=await worktree(head).Prepare(head,token,r.View=="staged",progress:report);
             if(active?.Revision.Index!=revision.Index||active.View!=r.View||active.Base!=basis||r.View=="unstaged"){
                 active=new(Guid.NewGuid().ToString("N"),r.View,basis,head,revision);
                 baseline=null;

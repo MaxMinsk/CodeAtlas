@@ -119,3 +119,7 @@
 .lc-thread pre,.lc-thread p{white-space:pre-wrap}
 .lc-thread pre{background:var(--bg);padding:8px;font:12px/1.55 var(--mono)}
 .lc-thread b{color:var(--blue)}
+
+.lc-index:not([hidden]){display:flex;flex:none;align-items:center;gap:10px;padding:6px 14px;background:var(--bar);color:var(--text);font-size:12px;font-variant-numeric:tabular-nums;border-bottom:1px solid var(--border)}
+.lc-index progress{width:clamp(80px,16vw,260px);height:7px;accent-color:var(--accent)}
+.lc-index time{margin-left:auto;color:var(--muted);white-space:nowrap}

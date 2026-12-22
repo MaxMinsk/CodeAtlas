@@ -3,13 +3,18 @@ import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {launchBrowser} from './browser.mjs'
 import {resolve} from 'node:path'
-import {reviewFileLayout} from '../wwwroot/review-files.js'
+import {reviewFileLayout,reviewFileOrder,reviewFileTree} from '../wwwroot/review-files.js'
 
 const unavailable=reviewFileLayout(()=>{throw Error('blocked')})
 assert.equal(unavailable.mode,'tree')
 assert.equal(unavailable.set('list'),false)
 assert.equal(unavailable.mode,'list')
 
+const changes=['Test/One.cs','Runtime/RewardTests.cs','Runtime/Reward.cs','Runtime/PlayTests/Data.txt',
+  'MenuTest.cs','Contest.cs','More/Tests/Check.cs','App.cs'].map(path=>({path}))
+assert.deepEqual(reviewFileOrder(changes),[2,5,7,0,1,3,4,6])
+assert.deepEqual(reviewFileTree(changes,true).order,[2,3,1,5,7,0,6,4])
+assert.deepEqual(reviewFileTree(changes).order,[0,3,1,2,6,4,5,7])
 const browser=await launchBrowser()
 try{
   const page=await browser.newPage({viewport:{width:1366,height:768}})
@@ -146,6 +151,7 @@ try{
   await active(2)
   assert.equal(await loc('.rd-input').inputValue(),'Unsaved draft')
   assert.equal(await file(2).locator('small').textContent(),'Assets/Features/Events/Tests/')
+  assert.equal(await loc('[data-rvfile]').last().getAttribute('data-rvfile'),'2')
   assert.equal(await loc('[data-rvdir]').count(),0)
   await loc('.rd-cancel').click()
   await open()

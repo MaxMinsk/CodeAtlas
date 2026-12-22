@@ -5,7 +5,7 @@ export function privateReview({row,data,request,changed}){
   const head=data.pullHead||data.headSha
   const commit=data.pullHead?data.sha:null
   const target=commit?data.parent:data.baseSha
-  let stopped=false,version,serial=0,comments=[],timer
+  let stopped=false,available=false,version,serial=0,comments=[],timer
   const post=(action,args={})=>request('local',{}, {action,reader,pull,...args})
   function display(questions){
     comments=questions.flatMap(q=>{
@@ -13,7 +13,7 @@ export function privateReview({row,data,request,changed}){
       return q.messages.map((m,i)=>({
         id:m.id,path:q.path,line:q.line,endLine:q.endLine,originalLine:q.line,side:q.side,date:m.date,
         body:m.body,author:m.fromUser?'You · Private':'Agent · Private',
-        inReplyToId:i?q.id:null,private:true,questionId:q.id,unread:!m.fromUser&&!m.read,
+        inReplyToId:i?q.id:null,private:true,pending:q.pending&&i===q.messages.length-1,questionId:q.id,unread:!m.fromUser&&!m.read,
         answer:!m.fromUser,outdated,originalText:q.text,reviewedSha:q.commit||q.head
       }))
     })
@@ -24,21 +24,25 @@ export function privateReview({row,data,request,changed}){
     try{
       const result=await post('pr-list',{preview:version})
       if(stopped||stamp!==serial)return
+      available=true
       version=result.version
       if(result.questions&&(comments.length||result.questions.length))display(result.questions)
-    }catch{/* Private storage may be unavailable. Explicit saves surface errors. */}
+    }catch{if(stamp===serial)available=false}
     finally{if(!stopped)timer=setTimeout(poll,5000)}
   }
   async function update(action,args){
     const stamp=++serial
     const result=await post(action,args)
     if(!stopped&&stamp===serial){
+      available=true
       version=null
       display(result.questions)
     }
   }
-  void poll()
+  const ready=poll()
   return {
+    ready,
+    get available(){return available},
     get comments(){return comments},
     ask(input){
       if(stopped)throw Error('Reopen this pull request before saving.')

@@ -9,6 +9,13 @@ The desktop app is the current priority. CodeAtlas is public under the MIT licen
 - [x] Publish **Approve** and **Request changes** for a specific GitHub PR revision after checking the review account and head.
 - [x] Focus the [Codex skill](skills/codeatlas/SKILL.md) on showing changes, checking local comments, finding an entry point and opening a project.
 
+### Reviewing large pull requests
+
+- [x] Filter files by discussion source and navigate unanswered questions and unread replies.
+- [x] Start a private question from selected diff lines. Copy original file or hunk patches without discussions.
+- [x] Show unviewed files, unpublished drafts and pending questions before submitting a review.
+- [x] Configure auto-collapse masks by project and resume a review across Desktop restarts.
+
 ### Private PR questions
 
 - [x] Keep **GitHub** as the default when available. Offer **Ask agent** in PRs and Code. Save questions and excerpts locally with their worktree, PR, revision, side and line range.

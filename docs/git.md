@@ -108,14 +108,18 @@ In **Blame**, older lines are darker and newer lines brighter. Click the author 
 
 ## Reviewing changes
 
-On the full diff of an open GitHub PR, select **Review**. Check the repository, PR number, head SHA and account. Choose **Approve** (optional summary) or **Request changes** (explanation required) and confirm on the GitHub submission button. This publishes a review immediately. Inline comments are sent separately. You cannot review your own PR. If the account or head changes, refresh before submitting. If delivery is uncertain, check GitHub before retrying.
+On the full diff of an open GitHub PR, select **Review**. Check the repository, PR number, head SHA and account. Review the counts of unviewed files, current GitHub drafts and pending private questions. These reminders do not block submission. Choose **Approve** (optional summary) or **Request changes** (explanation required) and confirm on the GitHub submission button. This publishes a review immediately. Inline comments are sent separately. You cannot review your own PR. If the account or head changes, refresh before submitting. If delivery is uncertain, check GitHub before retrying.
 
 Filter **Pull requests** by repository, state or author. Pick a suggested login or press Enter after entering the full login. **Closed** excludes merged PRs. Combine **Review requested from me** with the other filters. The compact queue can expand again after you pick a PR. **Reading changes** shows the current stage and elapsed time.
 
 - Use **Commits** next to the PR number to review one commit against its first parent. Switch back to the whole PR for the cumulative diff.
 - **All files** follows the active file as you scroll. **One file** keeps only the selected file open. **Files** switches between the default **Tree** and a flat list. With more than four files you can filter by path.
-- **Mark viewed** is local to the account and PR revision. The tab remembers scroll positions and collapsed sections for up to 96 recent file views. Return from Code using **Review** to reuse the current review when available.
+- **Mark viewed** is local to the account and PR revision. Desktop also remembers the last file and scroll position across restarts for up to 96 review revisions per worktree. Following a link to a specific line takes priority. Return from Code using **Review** to reuse the current review when available.
 - On the primary repository, opening a C# diff marked **On demand** checks for a cached index and queues the selected revision if needed. You can read the diff while symbols load. Search and navigation use the selected revision. A link to an evicted revision may ask you to reopen the review.
+
+- In the file pane, switch **All files** to **With comments**, **GitHub** or **Agent**. Combine the discussion filter with text search and **Hide viewed**.
+- **Project settings → Pull requests** controls which paths start collapsed. Enter one mask per line. A mask with a slash matches the repository-relative path. Otherwise it matches the filename. Matching ignores case and `*` matches any text. Clear the list to disable automatic folding.
+- Right-click a diff header or line for **Copy file diff**. With multiple hunks, right-click a change or its header for **Copy hunk diff**. The clipboard includes paths and original Git lines. Labels flag partial patches.
 
 ### Reading a diff
 
@@ -127,9 +131,9 @@ Ctrl+click or F12 jumps to a declaration inside the review when possible. Use Al
 
 ### Private PR questions
 
-1. Click **+** in a PR. New comments default to **GitHub** where publishing is available. Choose **Ask agent**, optionally select up to 20 consecutive lines on either side and click **Save question**. Repeat anywhere in the diff.
+1. Select up to 20 consecutive lines on one side of the patch and right-click **Ask agent**. Alternatively, click **+** in a PR. New comments default to **GitHub** where publishing is available. Choose **Ask agent**, optionally select up to 20 consecutive lines on either side and click **Save question**. Repeat anywhere in the diff.
 2. In your agent chat for this worktree, say “I'm reviewing a PR. Please answer my questions in CodeAtlas.” Saving a question does not start an agent. The [skill](agent.md#private-pr-questions) uses the open PR or asks you to disambiguate.
-3. Click **Agent** in the PR header for unread answers. **Reply privately** continues the thread. **Draft GitHub comment** copies only that answer into an editable draft at the first line. Review the text and account before publishing.
+3. Click **pending** or **unread** beside **Agent** to cycle through unanswered questions or new answers. **Reply privately** continues the thread. **Draft GitHub comment** copies only that answer into an editable draft at the first line. Review the text and account before publishing.
 
 Questions and replies stay in local application data for this worktree, outside Git. They survive closing Desktop. Switching the GitHub account does not isolate these discussions. A different head, comparison base or individual commit can mark the thread **Outdated**. It keeps the original excerpt and cannot create a GitHub draft there. If the file disappears, expand the PR's inline comments.
 

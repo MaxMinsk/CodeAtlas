@@ -79,11 +79,12 @@ export function addLineActions(menu, path, line, githubLink, selection) {
   }
 }
 
-function addCopy(menu, className, label, icon, value) {
+export function addCopy(menu, className, label, icon, value) {
+  const multiline = className === 'copy-selection' || className === 'copy-diff'
   const button = document.createElement('button')
   button.type = 'button'
   button.className = className
-  if (className !== 'copy-selection') button.title = value
+  if (!multiline) button.title = value
   button.innerHTML = '<svg aria-hidden="true"><use href="/icons.svg#' + icon + '"/></svg>'
   button.append(label)
   button.onclick = async event => {
@@ -92,7 +93,7 @@ function addCopy(menu, className, label, icon, value) {
       await navigator.clipboard.writeText(value)
     } catch {
       // Keep the exact location selectable in webviews without clipboard access.
-      const input = document.createElement(className === 'copy-selection' ? 'textarea' : 'input')
+      const input = document.createElement(multiline ? 'textarea' : 'input')
       input.readOnly = true
       input.value = value
       input.setAttribute('aria-label', 'Copy manually with Ctrl+C or ⌘C')
@@ -108,7 +109,7 @@ function addCopy(menu, className, label, icon, value) {
     message.className = 'location-copied'
     message.setAttribute('role', 'status')
     message.textContent = className === 'copy-github' ? 'GitHub link copied' :
-      className === 'copy-selection' ? 'Text copied' : 'Copied ' + value
+      className === 'copy-diff' ? 'Diff copied' : className === 'copy-selection' ? 'Text copied' : 'Copied ' + value
     host.append(message)
     setTimeout(() => message.remove(), 1800)
   }

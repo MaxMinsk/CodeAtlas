@@ -15,6 +15,8 @@ import {createDiffPreferences} from './diff-preferences.js'
 import {avatar} from './avatars.js'
 import {reviewNavigation,reviewQueue,indexLabel,readyRevision} from './review-navigation.js'
 import {reviewCache,mergeReview} from './review-cache.js'
+import {collapseFile,defaultMasks} from './review-tools.js'
+import {reviewWorkspace} from './review-workspace.js'
 import {reviewPositions} from './review-position.js'
 import {pickPullCommit} from './pull-commits.js'
 import {commitGraph,captureLog,restoreLog} from './commit-graph.js'
@@ -149,26 +151,48 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     return true
   }
   let viewed=new Set(),anchor,diffView,commentFiles=new Map(),refreshing,blockedAccount
-  let draftScope,resume
+  let draftScope,resume,commentFilter='',commentKinds=new Map()
   let requestedByMe=false,hideViewed=false,chosenCommit,returnToRow
   const layout=reviewFileLayout()
   const keyboard=reviewFocus(root,toggleViewed)
   const backSteps=[],forwardSteps=[]
   let outside=-1,matches=[],unreadEnd=false,splitRestore
   const collapsedFolders=new Set(),filteredFolders=new Set()
-  const closedFolders=()=>fileQuery?filteredFolders:collapsedFolders
+  const closedFolders=()=>fileQuery||commentFilter?filteredFolders:collapsedFolders
   let hierarchy,flatOrder=[],fileOrder=[]
   const treeMode=()=>!!hierarchy&&layout.mode==='tree'
   const positions=reviewPositions()
+  const workspace=reviewWorkspace(request,getStatus)
+  let resumeScope,masks=defaultMasks,saveTimer
+  function remember(index,scroll,folds){
+    const path=details?.files[index]?.path
+    if(!path||!scroll||!folds)return
+    positions.save(positionKey(),path,scroll,folds)
+    if(!resumeScope)return
+    workspace.save(resumeScope,{path,continuous,top:Math.max(0,scroll.scrollTop),left:Math.max(0,scroll.scrollLeft),
+      folded:folds.file,full:!!folds.full,hunks:folds.hunks.slice(0,256),...diffView?.visibleLine?.()})
+  }
+  function scheduleSave(){
+    if(!resumeScope)return
+    clearTimeout(saveTimer)
+    saveTimer=setTimeout(savePosition,350)
+  }
+  root.addEventListener('scroll',e=>{
+    if(e.target.matches?.('.rv-stream,.rd-scroll'))scheduleSave()
+  },true)
+  root.addEventListener('click',e=>{
+    if(e.target.closest('.rd-file-toggle,.rd-reveal-file,.rd-hunk'))scheduleSave()
+  })
   let stream,continuous=true
   try{continuous=localStorage.getItem('atlas.reviewFlow')!=='single'}catch{}
   const multi=()=>selected?.number&&details?.files.length>1
   const positionKey=()=>JSON.stringify([getStatus().stats.repositoryKey,selected.source,rowKey(selected),
-    details.reviewer||selected.accountId,details.headSha||details.sha,details.pullHead,multi()&&continuous?'all':'single'])
+    details.reviewer||selected.accountId,details.headSha||details.sha,details.pullHead,details.baseSha,multi()&&continuous?'all':'single'])
   function savePosition(){
+    clearTimeout(saveTimer)
     if(stream)return stream.save()
     if(!details||!diffView)return
-    positions.save(positionKey(),details.files[focused]?.path,find('.rd-scroll'),diffView.folds?.())
+    remember(focused,find('.rd-scroll'),diffView.folds?.())
   }
   const cache=reviewCache(()=>getStatus().stats.serverId)
   const revisions=reviewQueue(request)
@@ -200,6 +224,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const live=find('.rv-live')
     if(live&&checking){live.classList.remove('rv-checking');live.textContent=''}
     leaveFile()
+    resumeScope=null
     revisions.release()
     detailRead?.abort()
     detailRead=new AbortController()
@@ -301,7 +326,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   async function request(route,params={},body,signal,stream){
     const s=getStatus()
     const url='/api/'+route+'?'+new URLSearchParams({sha:s.sha,...params})
-    const response=await fetch(url,{cache:'no-store',signal,keepalive:route==='revision/release',...(body?{
+    const response=await fetch(url,{cache:'no-store',signal,keepalive:route==='revision/release'||body?.action==='review-save',...(body?{
       method:'POST',headers:{'Content-Type':'application/json','X-CodeAtlas-Session':s.stats.serverId},
       body:JSON.stringify(body)
     }:{})})
@@ -807,6 +832,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     markOutside()
     chosenCommit=commit
     hideViewed=false
+    commentFilter=''
     root.classList.add('rv-chosen')
     const work=find('.rv-work')
     if(!obsolete)find('.rv-notice').hidden=true
@@ -827,6 +853,16 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         }else data=loaded||cached?.data||(row.number?await pull():await request('commit',{id:rowKey(row)},null,detailRead.signal))
       }finally{reading?.stop()}
       if(id!==detailId)return
+      let point
+      if(row.number){
+        const scope=JSON.stringify([row.source,rowKey(row),data.reviewer||data.accountId||row.accountId,
+          data.headSha||data.sha,data.pullHead,data.baseSha])
+        const state=await workspace.load(scope)
+        if(id!==detailId)return
+        masks=state.masks
+        resumeScope=row.source==='demo'||config.demo?null:scope
+        point=state.point
+      }
       details=data
       if(row.number&&row.source!=='demo'&&!config.demo&&(data.headSha||data.pullHead)){
         questions=privateReview({row,data,request,changed(){
@@ -845,7 +881,16 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(!row.number)selected={...row,sha:data.sha}
       else if(!commit)selected={...row,...data.pull,accountId:data.accountId}
       if(!cached&&!commit)cache.save(selected,data)
-      if(row.number&&!preferred&&!requested)preferred=positions.last(positionKey())||''
+      if(row.number&&!preferred&&!requested){
+        if(point)try{if(!localStorage.getItem('atlas.reviewFlow'))continuous=point.continuous}catch{}
+        const key=positionKey()
+        preferred=positions.last(key)||''
+        if(!preferred&&point&&data.files.some(f=>f.path===point.path)){
+          preferred=point.path
+          if(continuous===point.continuous)positions.save(key,point.path,{scrollTop:point.top,scrollLeft:point.left},
+            {file:point.folded,hunks:point.hunks,full:point.full,anchor:point})
+        }
+      }
       // The user may have scrolled the log while Git read the commit.
       listHighlight(!!row.number)
       updateBadges()
@@ -874,7 +919,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         '<span class="rv-by clip">'+by+'</span><div class="spacer"></div>'+
         (localRevision()&&localRevision()!==getStatus().sha?control('browse','Browse '+short(localRevision())):'')+
         (p&&row.source==='github'&&!commit&&p.state==='open'?'<button class="rv-submit-review" type="button" aria-haspopup="dialog">Review</button>':'')+
-        (questions?'<button type="button" class="rv-private-unread" hidden></button>':'')+
+        (questions?'<div class="rv-agent-progress" hidden><span>Agent</span><button type="button" class="rv-private-pending" hidden></button><button type="button" class="rv-private-unread" hidden></button></div>':'')+
         control('copy','Copy link','link')+(p?link(p.url)+reviewAccount(row,data):'')+
         '<button type="button" data-rv="summary" aria-expanded="true" aria-controls="rv-description" title="Collapse description" aria-label="Collapse description"><span>Description</span>'+icon('chevron-down')+'</button></div>'+
         '<div id="rv-description"><h2>'+esc(title)+'</h2><div class="rv-branch">'+(p?esc(row.repo)+' · ':'')+branches+'</div>'+
@@ -896,14 +941,28 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         (p&&files.length?control('viewed','Mark viewed'):'')+'</div>'+
         '<div class="rv-main'+(files.length<=1?' rv-collapsed':'')+'"><div class="rv-files" id="rv-tree">'+
         (hierarchy?reviewLayoutControls(icon):'')+
-        (p&&files.length>1?'<button data-rv="hide-viewed" aria-pressed="false">Hide viewed</button>':'')+
+        (p&&files.length>1?'<div class="rv-file-options"><button data-rv="hide-viewed" aria-pressed="false">Hide viewed</button>'+
+          '<select aria-label="Filter files by discussion" class="rv-discussions"><option value="">All files</option><option value="any">With comments</option>'+
+          '<option value="github">GitHub</option>'+(questions?'<option value="agent">Agent</option>':'')+'</select></div>':'')+
         (files.length>4?'<input id="rv-findfile" type="search" placeholder="Filter files" aria-label="Filter changed files">':'')+
         '<div class="rv-filelist" role="group" aria-label="Files · arrows to navigate, Enter to open, V to mark viewed"></div></div><div class="rv-diff"></div></div>'
       reviewDecision(work.querySelector('.rv-submit-review'),row,data,input=>{
         if(checking===data||details!==data||obsolete||blockedAccount===data||stale===data||!active())
           throw Error('Refresh this pull request before submitting your review.')
         return request('pull/review',{repo:row.repo,number:row.number},input)
+      },async()=>{
+        await questions?.ready
+        if(data!==details)throw Error('Review changed')
+        return {remaining:files.length-viewed.size,drafts:reviewDrafts(draftScope).filter(d=>d.head===data.headSha).length,
+          pending:questions?.available?questions.comments.filter(c=>c.pending).length:null}
       })
+      const discussions=find('.rv-discussions')
+      if(discussions)discussions.onchange=()=>{
+        if(!stream&&!proceed()){discussions.value=commentFilter;return}
+        setFilters(find('#rv-findfile')?.value||'',hideViewed,discussions.value)
+        renderFiles()
+        if(!stream&&matches.length&&focused>=0&&!matchesFilter(focused))void showFile(matches[0])
+      }
       const search=find('#rv-findfile')
       if(search){
         search.oninput=()=>{
@@ -989,6 +1048,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       row.lastElementChild.append(commentPreview(body))
     }else{
       row.className='rv-comment-unmatched'
+      row.tabIndex=-1
+      row.dataset.commentIndex=i
       row.lastElementChild.append('File outside this diff')
       row.append(body)
       if(c.private&&c.unread){
@@ -1026,30 +1087,39 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const counts=new Map()
     const comments=questions?.comments.length?[...(details.comments||[]),...questions.comments]:details.comments||[]
     commentFiles=new Map()
+    commentKinds=new Map()
     for(const comment of comments){
       const index=pathIndices.get(comment.path)
       if(index==null)continue
       commentFiles.set(comment,index)
+      commentKinds.set(index,(commentKinds.get(index)||0)|(comment.private?2:1))
       counts.set(index,(counts.get(index)||0)+1)
     }
     renderCommentList(comments)
-    const badge=find('.rv-private-unread')
-    if(badge){
-      const unread=questions?.comments.filter(c=>c.unread)||[]
-      badge.hidden=!unread.length
-      badge.textContent='Agent · '+unread.length
-      badge.title='Go to unread private answers'
-      badge.onclick=async()=>{
-        const first=unread[0]
-        if(!first)return
-        if(commentFiles.has(first))await findComment(first)
-        else{
-          const list=find('.rv-comments')
-          if(!list)return
-          compactSummary(false)
-          list.open=true
-          list.ontoggle?.()
-          list.querySelector('.rd-agent-unread')?.focus()
+    const progress=find('.rv-agent-progress')
+    if(progress){
+      progress.hidden=true
+      for(const kind of ['pending','unread']){
+        const button=progress.querySelector('.rv-private-'+kind)
+        const queue=questions.comments.filter(c=>c[kind])
+        button.hidden=!queue.length
+        if(!queue.length)continue
+        progress.hidden=false
+        button.textContent=queue.length+' '+kind
+        button.title=kind==='pending'?'Next unanswered question':'Next unread answer'
+        button.onclick=async()=>{
+          const index=queue.findIndex(c=>c.id===button.dataset.last)
+          const next=queue[(index+1)%queue.length]
+          button.dataset.last=next.id
+          if(commentFiles.has(next))await findComment(next)
+          else{
+            const list=find('.rv-comments')
+            if(!list)return
+            compactSummary(false)
+            list.open=true
+            list.ontoggle?.()
+            list.querySelector('[data-comment-index="'+comments.indexOf(next)+'"]')?.focus()
+          }
         }
       }
     }
@@ -1237,17 +1307,18 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     find('[data-rv="prev"]').disabled=stepFile(-1)<0
     find('[data-rv="next"]').disabled=stepFile(1)<0
     const number=matches.indexOf(focused)+1
-    find('.rv-counter').textContent=fileQuery||hideViewed?
+    find('.rv-counter').textContent=fileQuery||hideViewed||commentFilter?
       (number?number+' / '+matches.length+' matching':matches.length+' of '+details.files.length+' files'):
       focused<0?details.files.length+' files':'File '+number+' of '+details.files.length
   }
   function matchesFilter(i){
     const path=details.files[i].path
-    return (!hideViewed||!viewed.has(path))&&(!fileQuery||path.toLowerCase().includes(fileQuery))
+    const mask=commentFilter==='agent'?2:commentFilter==='github'?1:3
+    return (!commentFilter||(commentKinds.get(i)&mask))&&(!hideViewed||!viewed.has(path))&&(!fileQuery||path.toLowerCase().includes(fileQuery))
   }
   function renderFilter(){
     const bar=find('.rv-filterbar')
-    bar.hidden=!fileQuery&&!hideViewed
+    bar.hidden=!fileQuery&&!hideViewed&&!commentFilter
     const diff=find('.rv-diff')
     const empty=!matches.length&&details.files.length>0&&!dirty()&&outside<0
     diff.classList.toggle('rv-no-match',empty&&!stream)
@@ -1255,15 +1326,19 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const input=find('#rv-findfile')
     const extra=focused>=0&&!matchesFilter(focused)
     bar.innerHTML=(fileQuery?control('clear-query','<span class="clip">'+esc(input.value.trim())+'</span> ×'):'')+
+      (commentFilter?control('clear-discussions',esc(find('.rv-discussions').selectedOptions[0].textContent)+' ×'):'')+
       (hideViewed?control('show-viewed','Unviewed only ×'):'')+
       (unreadEnd?'No more unread matches '+control('unread-all','Continue in all files'):
         empty?(hideViewed&&viewed.size===details.files.length?'All files viewed. ':'No matching files. ')+
-          control('clear-filters',hideViewed&&!fileQuery?'Show viewed':'Clear filters'):
+          control('clear-filters',hideViewed&&!fileQuery&&!commentFilter?'Show viewed':'Clear filters'):
         extra?'<span>Current file outside filter</span>'+control('clear-filters','Show all files'):'')
     const clear=find('[data-rv="clear-query"]')
     if(clear)clear.title='Remove file filter · '+input.value.trim()
   }
-  function setFilters(query,hide){
+  function setFilters(query,hide,discussion=commentFilter){
+    commentFilter=discussion
+    const select=find('.rv-discussions')
+    if(select)select.value=discussion
     const input=find('#rv-findfile')
     if(input)input.value=query
     fileQuery=query.trim().toLowerCase()
@@ -1343,7 +1418,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     const file=details.files[focused]
     if(!file)return
     savePosition()
-    stack.push({index:focused,...anchor,query:find('#rv-findfile')?.value||'',hideViewed,
+    stack.push({index:focused,...anchor,query:find('#rv-findfile')?.value||'',hideViewed,commentFilter,
       saved:positions.get(positionKey(),file.path),flow:!!stream})
     if(stack.length>48)stack.shift()
   }
@@ -1378,7 +1453,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     checkpoint(forward?backSteps:forwardSteps)
     const point=from.pop()
     if(point.flow!==!!stream)point.saved=null
-    setFilters(point.query,point.hideViewed)
+    setFilters(point.query,point.hideViewed,point.commentFilter)
     if(!matchesFilter(point.index))outside=point.index
     renderFiles()
     await showFile(point.index,point)
@@ -1423,7 +1498,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         leaveFile()
         fileId++
         stream=reviewStream(dest,details.files,{render:renderFileDiff,activate:useFile,
-          remember:(index,scroll,folds)=>positions.save(positionKey(),details.files[index].path,scroll,folds),
+          remember,
           compact:()=>compactSummary(true)})
         syncStream()
       }
@@ -1432,7 +1507,14 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           (!position||position.line===d.target.line&&position.side===d.target.side))
         if(pending)focusDraft=pending.target
       }
-      return stream.jump(i,position,focusDraft,saved?.top||0,reload)
+      await stream.jump(i,position,focusDraft,saved?.top||0,reload)
+      if(focused===i&&stream&&!position&&!focusDraft&&saved){
+        diffView?.restoreLine?.(saved.folds?.anchor)
+        const scroll=dest.querySelector('[data-slot="'+i+'"] .rd-scroll')
+        if(scroll)scroll.scrollLeft=saved.left
+      }
+      scheduleSave()
+      return
     }
     leaveFile()
     fileId++
@@ -1442,7 +1524,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     revealFile()
     const signal=fileRead.signal
     const view=await renderFileDiff(i,position,focusDraft,dest,signal)
-    if(!signal.aborted)diffView=view
+    if(!signal.aborted){diffView=view;scheduleSave()}
   }
   async function readPatch(row,data,i,signal){
     const file=data.files[i], path=file.path
@@ -1571,7 +1653,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         layout.save()
         stream?.each((other,index)=>{if(index!==i)other.syncLayout(layout.state)})
       }}:layout
-      const folds=slot?.folds??saved?.folds
+      const autoFold=!!row.number&&!position&&!focusDraft&&!commentKinds.has(i)&&collapseFile(path,masks)
+      const folds=slot?.folds??saved?.folds??{file:autoFold}
       const onHistory=row.number&&revision?()=>{
         if(current())showFileHistory(path,{...pullParams(row,data.pullHead||data.headSha),...(accountId?{accountId}:{})},
           file.previousPath,data.sha)
@@ -1583,7 +1666,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         locations:commentLocations(),githubLink,viewMode,viewport:slot?dest.parentElement:null,
         folds:row.number&&!slot&&!position?.saved ? {...folds,full:true} : folds,
         onSplit:adaptSplit,onMissingLine,
-        autoReveal:!!(row.number&&!slot&&!position&&!focusDraft&&!saved),
+        autoReveal:!!(row.number&&!folds.file&&!slot&&!position&&!focusDraft&&!saved),
         onComment:submitComment,onReply:github?input=>submitComment(input,true):null,draftStore,
         questions:!file.binary?questions:null,
         focusDraft,onDraftChange:message=>{
@@ -1613,6 +1696,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
           if(!current()||dest.querySelector('.rd-input'))return
           scroll.scrollTop=saved.top
           scroll.scrollLeft=saved.left
+          view.restoreLine(saved.folds?.anchor)
         }
         // Register the view immediately so folding and switching files while
         // context loads still save the user's latest choices.
@@ -1879,8 +1963,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(splitRestore==='queue')splitRestore=null
       return compactQueue(b.getAttribute('aria-expanded')==='true')
     }
-    if(['clear-query','clear-filters','show-viewed','unread-all'].includes(action)){
-      setFilters(action==='show-viewed'?find('#rv-findfile')?.value||'':'',action==='clear-query'&&hideViewed)
+    if(['clear-query','clear-filters','clear-discussions','show-viewed','unread-all'].includes(action)){
+      const all=action==='clear-filters'||action==='unread-all'
+      setFilters(all||action==='clear-query'?'':find('#rv-findfile')?.value||'',!all&&action!=='show-viewed'&&hideViewed,
+        all||action==='clear-discussions'?'':commentFilter)
       renderFiles()
       if(action==='unread-all')return nextUnread()
       return
@@ -2047,6 +2133,6 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     else if(stats.ready&&stats.target===details?.headSha)live.textContent=short(stats.target)+' indexed'
     else live.textContent=''
   }
-  return {open,close,active,outdated,fromLink,monitor,reloadLog,
+  return {open,close,active,outdated,fromLink,monitor,reloadLog,settings:panel=>workspace.settings(panel),
     activeRevision:()=>active()&&!obsolete&&!document.hidden?localRevision():null,history:showFileHistory,update:nav.update,setEditorHash(hash){lastHash=hash}}
 }

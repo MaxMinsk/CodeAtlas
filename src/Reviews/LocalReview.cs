@@ -13,7 +13,7 @@ sealed partial class LocalReview(GitSource git,Options options)
     public record Request(string Action,string View="all",string? Target=null,string? Branch=null,string? Head=null,
         string? Path=null,string? PreviousPath=null,bool Full=false,string? Patch=null,string? Id=null,string? Body=null,string? Side=null,
         int Line=0,string? Text=null,string? Before=null,string? After=null,string? Preview=null,int? EndLine=null,string? SourceSha=null,
-        string? Pull=null,string? Reader=null);
+        string? Pull=null,string? Reader=null,string? Scope=null,ReviewPoint? Point=null,string[]? Masks=null);
 
     public void Map(WebApplication app,string session)
     {
@@ -93,6 +93,7 @@ sealed partial class LocalReview(GitSource git,Options options)
 
     async Task<IResult> Handle(Request r,CancellationToken token)
     {
+        if(r.Action is "review-load" or "review-save" or "review-masks")return await ReviewWorkspace(r,token);
         if(r.Action is "pr-list" or "pr-ask" or "pr-read" or "pr-leave")return await PrivateReview(r,token);
         if(r.Action=="pulse")return Pulse(r.Branch);
         if(r.Action=="threads"&&!Directory.Exists(Path.GetDirectoryName(StorePath(git,""))))

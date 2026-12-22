@@ -456,3 +456,28 @@ header #indexed{max-width:14vw;overflow:hidden}
 @media(max-width:365px){
   .workspaceNav:has([data-rv=assemblies]:not([hidden])) #branchesButton svg{display:none}
 }
+
+.rv-file-options,.rv-agent-progress{display:flex;align-items:center;gap:4px}
+.rv-file-options{margin-bottom:5px;flex:none}
+.rv-files .rv-file-options [data-rv=hide-viewed]{margin:0;white-space:nowrap;padding-inline:6px}
+.rv-file-options .rv-discussions{min-width:0;flex:1;height:26px;font-size:12px;padding:0 3px;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:5px}
+.rv-agent-progress{padding:0 5px 0 8px;border-radius:6px;border:1px solid var(--border);background:#8372da12;color:#bbafff;white-space:nowrap}
+.rv-agent-progress[hidden],.rv-agent-progress button[hidden]{display:none}
+.rv-summary-top .rv-agent-progress button{padding:4px;color:var(--text);font-size:12px}
+.rv-agent-progress button:hover{text-decoration:underline}
+.rv-checklist{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+.rv-checklist span{padding:8px;background:var(--bg);border-radius:6px;font-size:12px;color:var(--muted)}
+.rv-checklist strong{display:block;font:600 16px var(--mono);color:var(--text)}
+.rv-checklist .unfinished strong{color:#ebbd83}
+.rv-symbols .rd-quick-ask{color:#bdb5ff}
+.rv-symbols .rd-quick-ask span{margin-left:auto;font-size:11px}
+.rv-symbols .rd-quick-ask:disabled{opacity:.65}
+.rv-symbols textarea{min-width:260px;min-height:90px}
+
+.rv-mask-form{display:grid;gap:10px}
+.rv-mask-form label{font-weight:600}
+.rv-mask-form p{margin:0;line-height:1.5;font-size:13px;color:var(--muted)}
+.rv-mask-form textarea{padding:10px;min-width:0;resize:vertical;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);font:13px/1.55 var(--mono)}
+.rv-mask-form div{display:flex;justify-content:space-between;gap:6px}
+.rv-mask-form button{padding:6px 12px;background:var(--bar)}
+.rv-mask-form button[type=submit]{background:var(--accent);color:#10142a;font-weight:600}

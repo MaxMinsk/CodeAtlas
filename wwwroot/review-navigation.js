@@ -138,14 +138,17 @@ export function reviewNavigation({params,path,current,request,getStatus,jump,esc
 
 export function symbolActions({path,current,jump,esc,icon,snippet,githubLink,sha,resolve}){
   let latest=0
-  async function activate({id,action,element,line}){
+  async function activate({id,action,element,line,extraActions}){
     if(!current())return
     const serial=++latest
     const popup=reviewMenu('Symbol actions')
     function show(html,list=false){
       popup.classList.toggle('rv-matches',list)
       popup.innerHTML=html
-      if(!list)addLineActions(popup,path,line,githubLink?.(line,false))
+      if(!list){
+        addLineActions(popup,path,line,githubLink?.(line,false))
+        extraActions?.(popup)
+      }
       if(!popup.open){
         document.body.append(popup)
         popup.showModal()

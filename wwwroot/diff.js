@@ -5,7 +5,8 @@ import {diffFind} from './diff-find.js'
 import {smartDiff} from './smart-diff.js'
 import {preparePairs, splitPairs} from './diff-pairing.js'
 import {renderCommentBody} from './comment-markdown.js'
-import {addLineActions,placeMenu,reviewMenu,selectedCode} from './line-menu.js'
+import {diffText} from './review-tools.js'
+import {addCopy,addLineActions,placeMenu,reviewMenu,selectedCode} from './line-menu.js'
 import {patchModel} from './diff-model.js'
 
 const countLabel = count => count ? ' · ' + count + (count === 1 ? ' comment' : ' comments') : ''
@@ -130,7 +131,7 @@ function navigationAction(event) {
   if (event.key === 'Enter' || event.key === ' ') return 'menu'
 }
 
-function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, select, getSelected, registerContext) {
+function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, select, getSelected, registerContext, extraActions) {
   const entries = []
   const byToken = new WeakMap()
   const byRow = new WeakMap()
@@ -237,7 +238,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
     setCurrent(entry)
     const { row, id, line, column, element } = entry
     select(row)
-    navigation.activate({ id, action, line, column, element })
+    navigation.activate({ id, action, line, column, element, extraActions:menu=>extraActions(menu,row) })
   }
   for (const type of ['click', 'contextmenu']) {
     scroller.addEventListener(type, event => activate(event, entryAt(event.target), navigationAction(event)))
@@ -522,11 +523,11 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     target.focus({ preventScroll: true })
   }
 
-  function startComposer(row, trigger, reply, restored, selectedSide, ask = false, suggestion) {
+  function startComposer(row, trigger, reply, restored, selectedSide, ask = false, suggestion, rangeEnd) {
     const privateMode = !!questions && (reply ? reply.private : ask || !publicComposer)
     const side = reply?.side || restored?.target.side || selectedSide || (row.right == null ? 'LEFT' : 'RIGHT')
     if (composer && (composer.pending || root.dataset.dirty === 'true' ||
-      composer.row === row && composer.target.side === side && composer.target.commentId === reply?.id)) {
+      !ask && !suggestion && composer.row === row && composer.target.side === side && composer.target.commentId === reply?.id)) {
       revealComposer(composer)
       return
     }
@@ -606,7 +607,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       for(let n=line;n<line+20&&byLine.has(side+':'+n);n++){
         const option=element('option','',n===line?'Line '+line:'Lines '+line+'–'+n)
         option.value=String(n)
-        option.selected=n===restored?.target.endLine
+        option.selected=n===(rangeEnd??restored?.target.endLine)
         end.append(option)
       }
       target.endLine=Number(end.value)
@@ -756,7 +757,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   const threadNodes = []
   const isCSharp = /\.csx?$/i.test(file?.path || file?.previousPath || '')
 
-  function selectionLink(selection, left) {
+  function selectionRange(selection, left) {
     const first = rowData.get(selection.first)
     const last = rowData.get(selection.last)
     // In unified mode context lines belong to both revisions. Prefer the
@@ -765,7 +766,49 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       row.right == null || (row.left != null && fallback)
     const startLeft = side(selection.first, first, side(selection.last, last, left))
     const endLeft = side(selection.last, last, startLeft)
-    return githubLink?.(startLeft ? first.left : first.right, startLeft, endLeft ? last.left : last.right, endLeft)
+    return {first,last,startLeft,endLeft,start:startLeft?first.left:first.right,end:endLeft?last.left:last.right}
+  }
+
+  function addDiffActions(menu,row,left=false,range){
+    const start=range?.first||row
+    const old=range?.startLeft??left
+    const side=old?'LEFT':'RIGHT'
+    const line=old?start?.left:start?.right
+    const end=range?.end??line
+    if(questions&&line&&!start.extra){
+      const ask=button('Ask agent','rd-quick-ask')
+      const length=end-line+1
+      const valid=(!range||range.startLeft===range.endLeft)&&length>0&&length<=20&&
+        Array.from({length},(_,i)=>byLine.has(side+':'+(line+i))).every(Boolean)
+      if(!valid){
+        ask.disabled=true
+        ask.textContent='Ask agent · select up to 20 lines on one side'
+      }else{
+        if(length>1)ask.append(element('span','clip','L'+line+'–'+end))
+        ask.onclick=()=>{
+          menu.close()
+          startComposer(start,displayRow(start,side),null,null,side,true,null,end)
+        }
+      }
+      menu.append(ask)
+    }
+    const copy=(label,index)=>{
+      const text=diffText(file,index)
+      if(text)addCopy(menu,'copy-diff',label+(file.truncated?' (partial)':''),'copy',text)
+    }
+    const section=row?.kind==='hunk'?row:row?.hunk
+    if(section&&hunks.length>1)copy('Copy hunk diff',section.index)
+    copy('Copy file diff')
+  }
+
+  function openDiffMenu(event,row){
+    if(!hasLines||!file?.patch)return
+    event.preventDefault()
+    const menu=reviewMenu('Diff actions')
+    addDiffActions(menu,row)
+    document.body.append(menu)
+    menu.showModal()
+    placeMenu(menu,event.clientX,event.clientY)
   }
 
   function buildRow(row, oldCopy = false) {
@@ -804,8 +847,10 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       select(row, left ? 'LEFT' : 'RIGHT')
       const menu = reviewMenu('Line actions')
       const line = left ? row.left : row.right
-      const link = selection ? selectionLink(selection, left) : githubLink?.(line, left)
+      const range = selection && selectionRange(selection,left)
+      const link = range ? githubLink?.(range.start,range.startLeft,range.end,range.endLeft) : githubLink?.(line, left)
       addLineActions(menu, left && file.previousPath ? file.previousPath : file.path, line, link, selection)
+      addDiffActions(menu,row,left,range)
       document.body.append(menu)
       menu.showModal()
       placeMenu(menu, event.clientX, event.clientY)
@@ -874,12 +919,14 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
   }
 
   const foldedHunks = new Set(folds?.hunks)
+  toolbar.addEventListener('contextmenu',event=>openDiffMenu(event))
   let hunk
   for (const row of rows) {
     if (row.kind === 'hunk' && hunks.length > 1) {
       row.index = hunk ? hunk.index + 1 : 0
       hunk = row
       row.node = button(row.text, 'rd-hunk')
+      row.node.oncontextmenu=event=>openDiffMenu(event,row)
       row.body = element('div', 'rd-hunk-body')
       row.body.id = 'rd-hunk-' + ++nextHintId
       row.node.setAttribute('aria-controls', row.body.id)
@@ -894,6 +941,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     row.hunk = hunk
     if (row.kind === 'hunk' || row.kind === 'meta') {
       row.node = element('div', 'rd-' + row.kind, row.text)
+      if(row.kind==='hunk')row.node.oncontextmenu=event=>openDiffMenu(event,row)
       continue
     }
     row.node = buildRow(row)
@@ -1235,7 +1283,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     () => root.firstChild === panel, select, () => selected, enhance=>{
       enhanceContext=enhance
       for (const node of lines.querySelectorAll('.sd-extra,.sd-preview-code')) enhance(rowData.get(node))
-    })
+    },addDiffActions)
   if(composer && smart?.restoring) {
     const pending=composer
     smart.restoring.then(()=>{
@@ -1258,7 +1306,28 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       if (rect.height && rect.bottom>bounds.bottom) scroller.scrollTop=rect.top-bounds.top-scroller.clientHeight/3
     }))
   }
-  return { updateComments, revealComment, step:smart?.step, focusLine:goToLine, restoring:smart?.restoring,
+  function visibleLine(){
+    if(scroller.inert||!vertical.scrollTop)return
+    const box=vertical.getBoundingClientRect()
+    const columns=isSplit?[.75,.25]:[.4]
+    for(const fraction of columns)for(const dy of [100,150,210]){
+      const x=box.left+box.width*fraction
+      if(dy>=box.height)break
+      const node=document.elementFromPoint(x,box.top+dy)?.closest('.rd-row')
+      const row=rowData.get(node)
+      if(!row||row.extra)continue
+      const previous=row.right==null||node.closest('.rd-left')!=null
+      return {line:previous?row.left:row.right,previous,offset:node.getBoundingClientRect().top-box.top}
+    }
+  }
+  function restoreLine(point){
+    if(!point?.line||scroller.inert||composer)return
+    const side=point.previous?'LEFT':'RIGHT'
+    const row=byLine.get(side+':'+point.line)
+    const node=row&&displayRow(row,side)
+    if(node?.offsetHeight)vertical.scrollTop+=node.getBoundingClientRect().top-vertical.getBoundingClientRect().top-point.offset
+  }
+  return { visibleLine,restoreLine,updateComments, revealComment, step:smart?.step, focusLine:goToLine, restoring:smart?.restoring,
     find,closeFind:()=>finder?.close(),
     keepDraft(){
       if (composer && !composer.pending && !composer.keep.hidden) composer.keep.click()

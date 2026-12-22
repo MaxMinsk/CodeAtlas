@@ -1363,6 +1363,7 @@ function settings(){
     <div class="settingsNav" role="group" aria-label="Settings sections">
       <button type="button" data-settings-section="appearance" aria-pressed="true">Appearance</button>
       ${status?.stats?.unityMode?'<button type="button" data-settings-section="assemblies" aria-pressed="false">Assemblies</button>':''}
+      <button type="button" data-settings-section="reviews" aria-pressed="false">Pull requests</button>
       <button type="button" data-settings-section="git" aria-pressed="false">Git &amp; GitHub</button>
     </div>
     <section class="settingsPanel" aria-label="Appearance"></section>
@@ -1389,6 +1390,7 @@ function settings(){
     section.setAttribute('aria-pressed','true')
     panel.setAttribute('aria-label',section.textContent)
     if(section.dataset.settingsSection==='appearance')return appearance()
+    if(section.dataset.settingsSection==='reviews')return reviews.settings(panel)
     if(section.dataset.settingsSection==='assemblies')return assemblySettings(panel,status.stats)
     gitSettings(panel)
   })

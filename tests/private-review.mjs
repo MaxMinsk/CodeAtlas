@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {checkReviewTools} from './review-extras.mjs'
 
 // Exercise the real local API and CLI, with no external GitHub traffic.
 export async function testPrivateReview(browser,address,cli){
@@ -103,6 +104,8 @@ export async function testPrivateReview(browser,address,cli){
   await click('.rd-ask-save')
   await el('.rd-composer').waitFor({state:'hidden'})
   assert(cli('questions','81').items.some(q=>q.question==='Read-only PR question'))
+  assert.equal(posts.length,1)
+  await checkReviewTools(p,address,data,cli)
   assert.equal(posts.length,1)
   assert.deepEqual(errors,[])
   await p.close()

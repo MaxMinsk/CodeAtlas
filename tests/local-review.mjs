@@ -134,8 +134,18 @@ try{
   assert.equal(placeNote(added,moved,patchModel(moved),'all').line,6)
   const ambiguous={...moved,patch:moved.patch.replace('+one','+    int Score = 42;')}
   assert(placeNote(added,ambiguous,patchModel(ambiguous),'all').outdated)
+  const scope='studio/starfall#2:revision'
+  const point={path:'A.cs',continuous:true,top:1240,left:10,folded:false,full:true,hunks:[1],line:51,previous:false,offset:80}
+  await call({action:'review-save',scope,point:{...point,path:'../A.cs'}},400)
+  await call({action:'review-save',scope,point})
+  await call({action:'review-masks',masks:['x'.repeat(129)]},400)
+  await call({action:'review-masks',masks:['*.lock','*.meta']})
   await stop()
   await launch()
+  const restored=await call({action:'review-load',scope})
+  assert.deepEqual(restored.point,point)
+  assert.deepEqual(restored.masks,['*.lock','*.meta'])
+  assert.equal((await call({action:'review-load',scope:scope+'2'})).point,null)
   assert.equal((await since()).files.length,0)
   await call({action:'forget',...context})
   await call({action:'list',view:'reviewed'},409)

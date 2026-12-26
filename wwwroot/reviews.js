@@ -1465,7 +1465,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
   }
   function useFile(i,view){
     if(i===focused&&view===diffView)return
-    if(i!==focused){
+    const changed=i!==focused
+    if(changed){
       diffView?.closeFind?.()
       anchor=null
       unreadEnd=false
@@ -1473,8 +1474,10 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
     focused=i
     diffView=view
     markFile(true)
-    setLink()
-    revealFile()
+    if(changed){
+      setLink()
+      revealFile()
+    }
   }
   async function showFile(i,position,focusDraft,{restore=false,reload=false}={}){
     if(!details?.files[i])return
@@ -1497,7 +1500,7 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
       if(!stream){
         leaveFile()
         fileId++
-        stream=reviewStream(dest,details.files,{render:renderFileDiff,activate:useFile,
+        stream=reviewStream(dest,details.files,{render:renderFileDiff,activate:useFile,preload:!!selected.number,
           remember,
           compact:()=>compactSummary(true)})
         syncStream()
@@ -1553,8 +1556,8 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         (!csharp||revision!==getStatus().sha||getStatus().files.includes(path))
       const onOpen=canOpen?line=>{activate();return browse(line)}:null
       const feed=slot&&stream
-      // Nearby slots can prepare the text diff, but only visible files
-      // request code navigation or Roslyn analysis.
+      // Text loads first. The stream admits analysis for visible files and
+      // a small window ahead of the user's scroll direction.
       async function readVisible(route,params,body){
         if(slot)await slot.ready
         signal.throwIfAborted()
@@ -1581,7 +1584,12 @@ export function createReviews({getStatus,currentPath,openFile,toast,icon,esc,sni
         ?reviewNavigation({params:revisionParams(revision,row),path,current,getStatus,githubLink,
             request:readVisible,queue:revisions,onMonitor:monitor,
             jump,esc,icon,snippet}):null
-      if(navigation)updateBadges(revision)
+      // Every file in this stream uses the same revision. The monitor
+      // refreshes badges when the index actually changes.
+      if(navigation&&(!feed||feed.preparing!==revision)){
+        if(feed)feed.preparing=revision
+        updateBadges(revision)
+      }
       const submitComment=async (input,reply=false)=>{
         let c
         if(row.source==='demo'){

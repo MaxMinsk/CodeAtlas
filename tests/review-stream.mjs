@@ -27,18 +27,24 @@ const files=Array.from({length:120},(_,i)=>{
       '+        _timer.Reset(remaining);','         UpdateView();','     }',' ','     private void UpdateView()'].join('\n')}
 })
 const calls=[],symbols=[],resolved=[]
-try{
-  await page.route('**/*',route=>{
+const bench=process.env.CODEATLAS_SCROLL_BENCH
+const lazy=bench==='git'
+async function run(){
+  await page.route('**/*',async route=>{
     const url=new URL(route.request().url())
     const path=url.pathname
+    if(bench&&['/api/pull/file','/api/review/compare','/api/file'].includes(path))
+      await new Promise(resolve=>setTimeout(resolve,120))
+    if(path==='/api/pull/file')return route.fulfill({json:files.find(f=>f.path===url.searchParams.get('path'))})
     if(path==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8">'+
       ['ui','reviews','diff','smart-diff','file-history'].map(s=>'<link rel="stylesheet" href="/'+s+'.css">').join('')+
       '<dialog id="reviews"></dialog>'})
     if(path==='/api/reviews')return route.fulfill({json:{repositories:[repo],origin:repo,smartDiff:true}})
-    if(path==='/api/pulls')return route.fulfill({json:{repository:repo,source:'github',accountId:'me',list:{items,total:items.length,authors:[]}}})
+    if(path==='/api/pulls')return route.fulfill({json:{repository:repo,source:lazy?'git':'github',accountId:'me',list:{items,total:items.length,authors:[]}}})
     if(path==='/api/pull'){
       const pull=items.find(r=>r.number===Number(url.searchParams.get('number')))
-      return route.fulfill({json:{pull,base:'develop',head:'feature/reward-timer',headSha:'b'.repeat(40),files,
+      return route.fulfill({json:{pull,base:'develop',head:'feature/reward-timer',headSha:'b'.repeat(40),
+        files:lazy?files.map(f=>({...f,patch:undefined})):files,
         canComment:true,reviewer:'Mia',accountId:'me',body:'',comments:[]}})
     }
     if(path==='/api/status')return route.fulfill({json:{ready:true,sha:'b'.repeat(40),stats:{serverId:'fixture'}}})
@@ -104,6 +110,12 @@ try{
   assert.equal(await loc('.rv-slot').count(),files.length)
   await slot(1).locator('.sd-scope').waitFor()
   await slot(1).locator('.rd-symbol').waitFor()
+  if(bench){
+    const {measureScroll}=await import('./review-scroll.mjs')
+    await measureScroll(port,bench)
+    assert.deepEqual(errors,[])
+    return
+  }
   await loc('[data-row="1"]').focus()
   await page.keyboard.press('Tab')
   assert(await control('skip').evaluate(el=>document.activeElement===el))
@@ -148,6 +160,13 @@ try{
   const delta=await slot(1).evaluate(el=>el.offsetTop+16)
   await page.mouse.wheel(0,delta)
   await check(1)
+  // The next off-screen file should have analysis ready before it enters
+  // the viewport, without loading the entire list of 120 changes.
+  const beyond=await port.evaluate(el=>Number([...el.children].find(s=>s.offsetTop>=el.scrollTop+el.clientHeight).dataset.slot))
+  await slot(beyond).locator('.sd-scope').waitFor({state:'attached'})
+  await slot(beyond).locator('.rd-symbol').waitFor({state:'attached'})
+  assert(await loc('.rd-header').count()<18)
+  assert(calls.length<20&&symbols.length<20)
   await page.keyboard.press('j')
   await check(2)
   await slot(2).locator('.rd-symbol').click({modifiers:['Control']})
@@ -283,6 +302,9 @@ try{
   assert(!await loc('.rv-files').isVisible())
   assert.deepEqual(errors,[])
   console.log('PASS continuous PR review, queue rail, bidirectional navigation, bounded loading, filters, drafts, split, persistence and narrow overlay')
+}
+try{
+  await run()
 }catch(e){
   console.log(errors,await page.evaluate(()=>[location.hash,document.querySelector('.rv-stream')?.scrollTop,
     document.querySelector('.rv-active-file')?.dataset.slot,document.querySelector('.rv-notice')?.textContent]))

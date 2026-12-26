@@ -1,19 +1,24 @@
 // One scrollport for a PR. Keep a measured spacer for each distant file so
 // jumping or scrolling back does not require loading the preceding patches.
-export function reviewStream(port,files,{render,activate,remember,compact,label='Pull request changes'}){
+export function reviewStream(port,files,{render,activate,remember,compact,preload=false,label='Pull request changes'}){
   const loaded=new Map()
+  const lazy=preload&&files.some(file=>!file.patch&&!file.binary)
   let status
   const slots=files.map((file,index)=>{
     const node=document.createElement('section')
     node.className='rv-slot'
     node.dataset.slot=index
     node.setAttribute('aria-label',file.path)
-    const estimated=Math.min(1800,150+22*((file.additions||0)+(file.deletions||0)))
+    // Include the usual three lines around each side of a modified hunk.
+    // Underestimating many small changes can outrun the Git request queue.
+    const context=preload&&file.status==='modified'&&!file.binary?6:0
+    const estimated=Math.min(1800,150+22*(context+(file.additions||0)+(file.deletions||0)))
     const slot={node,index,height:estimated}
     placeholder(slot)
     return slot
   })
   let order=[],active,origin=0,frame,closed=false,folded=false,scrolled=false,lastStart=0
+  let previousTop=0,previousTime=0,velocity=0
   const life=new AbortController()
   const opts={signal:life.signal}
   port.classList.remove('rd-host')
@@ -26,9 +31,14 @@ export function reviewStream(port,files,{render,activate,remember,compact,label=
       const next=active.node.offsetTop, last=order.at(-1).node.offsetTop
       // A drag to the end may still be waiting for its scroll event when
       // the previous screen's asynchronous comparisons change height.
-      if(lastStart && port.scrollTop>=lastStart-1 && last!==lastStart)
-        port.scrollTop+=last-lastStart
-      else if(origin!==next)port.scrollTop+=next-origin
+      const shift=lastStart && port.scrollTop>=lastStart-1 && last!==lastStart?last-lastStart:next-origin
+      // If the preceding file shrank, the browser may already have clamped
+      // scrollTop to the new bottom. Do not apply the same movement twice.
+      const clamped=shift<0&&next===last&&port.scrollHeight-port.scrollTop-port.clientHeight<=1
+      if(shift&&!clamped){
+        port.scrollTop+=shift
+        previousTop+=shift
+      }
       lastStart=last
       origin=next
     }
@@ -75,11 +85,11 @@ export function reviewStream(port,files,{render,activate,remember,compact,label=
     }
     activate(slot?.index??-1,slot?.view)
   }
-  function release(slot){
+  function release(slot,height){
     const {node,index}=slot
     if(!loaded.has(index))return
     if(slot.view){
-      slot.height=node.offsetHeight||slot.height
+      slot.height=height||node.offsetHeight||slot.height
       slot.folds=slot.view.folds()
       slot.left=node.querySelector('.rd-scroll')?.scrollLeft
     }
@@ -113,7 +123,7 @@ export function reviewStream(port,files,{render,activate,remember,compact,label=
   function schedule(){
     if(!closed&&!frame)frame=requestAnimationFrame(update)
   }
-  function update(){
+  function update(time){
     frame=0
     if(!order.length||!port.clientHeight||closed)return
     // A scroll event can precede ResizeObserver during async rendering or
@@ -121,6 +131,20 @@ export function reviewStream(port,files,{render,activate,remember,compact,label=
     stabilize()
     const top=port.scrollTop,height=port.clientHeight
     const end=top+height
+    // Only predict continuous motion. A jump to a file or a scrollbar drag
+    // should spend its request budget on the new viewport first.
+    if(preload&&scrolled&&top!==previousTop){
+      const distance=top-previousTop,elapsed=time-previousTime
+      const speed=Math.abs(distance)<height && elapsed>0?distance/Math.min(50,elapsed):0
+      velocity=velocity*speed>0&&elapsed<100?velocity*.4+speed*.6:speed
+      previousTime=time
+    }
+    previousTop=top
+    const ahead=Math.abs(velocity)
+    // Inline patches need only a small lead over analysis. Git-backed
+    // reviews need time for two sequential reads (patch, then symbols).
+    const patchLead=Math.max(height*.6,lazy?Math.min(height*4.5,ahead*400):Math.min(height*2.5,ahead*250))
+    const analysisLead=Math.min(height*2.2,ahead*220)
     // Find the header that passed the top edge, even after a scrollbar drag.
     let lo=0,hi=order.length
     while(lo<hi){
@@ -129,29 +153,53 @@ export function reviewStream(port,files,{render,activate,remember,compact,label=
       else hi=mid
     }
     const first=Math.max(0,lo-1)
-    if(scrolled||!active)select(order[first])
-    scrolled=false
-    for(const slot of loaded.values()){
-      if(slot===active||slot.node.dataset.dirty==='true'||slot.node.querySelector('.rd-input'))continue
-      const y=slot.node.offsetTop
-      if(y>end+height*1.5 || y+slot.node.offsetHeight<top-height*1.5)release(slot)
+    const visible=[],upcoming=[],distant=[]
+    let last=first
+    while(last<order.length&&order[last].node.offsetTop<end)visible.push(order[last++])
+    // Read layout before changing any placeholders. Even a very long run of
+    // collapsed files must not trigger an entire review's worth of requests.
+    function neighbours(direction,lead,limit){
+      let i=direction>0?last:first-1
+      for(let n=0;n<limit&&i>=0&&i<order.length;n++,i+=direction){
+        const distance=direction>0?order[i].node.offsetTop-end:top-order[i+1].node.offsetTop
+        if(distance>=lead)break
+        upcoming.push({slot:order[i],warm:direction*velocity>0&&distance<analysisLead&&n<4})
+      }
     }
-    const near=[]
-    for(let i=first;i<order.length&&order[i].node.offsetTop<end+height*.6;i++)near.push(order[i])
-    if(first>0 && top-order[first].node.offsetTop<height*.6)near.push(order[first-1])
-    // Don't issue a request per file on large Git-backed PRs.
-    let pending=Array.from(loaded.values()).filter(slot=>slot.node.style.height).length
-    for(const slot of near){
+    const direction=velocity<0?-1:1
+    neighbours(direction,patchLead,lazy?8:5)
+    neighbours(-direction,height*.6,1)
+    const keepAhead=Math.max(height*1.5,patchLead+height*.3)
+    const nextActive=scrolled||!active?order[first]:active
+    let pending=0
+    for(const slot of loaded.values()){
+      if(slot!==nextActive&&slot.node.dataset.dirty!=='true'&&!slot.node.querySelector('.rd-input')){
+        const y=slot.node.offsetTop,h=slot.node.offsetHeight
+        if(y>end+(direction>0?keepAhead:height*1.5)||y+h<top-(direction<0?keepAhead:height*1.5)){
+          distant.push({slot,h})
+          continue
+        }
+      }
+      if(slot.node.style.height)pending++
+    }
+    select(nextActive)
+    scrolled=false
+    for(const {slot,h} of distant)release(slot,h)
+    const budget=lazy&&ahead>4?4:3
+    function prepare(slot,warm){
       if(!slot.task){
-        if(pending>=3 && slot!==active)break
+        if(pending>=budget && slot!==active)return
         mount(slot)
         pending++
       }
-      if(slot.node.offsetTop<end)slot.visible()
+      if(warm)slot.visible()
     }
+    for(const slot of visible)prepare(slot,true)
+    for(const {slot,warm} of upcoming)prepare(slot,warm)
   }
   function sync(indices){
     if(order.length===indices.length&&order.every((slot,n)=>slot.index===indices[n]))return
+    velocity=0
     const offset=active?Math.max(0,port.scrollTop-origin):0
     const keep=new Set(indices)
     const from=order.indexOf(active)
@@ -170,6 +218,7 @@ export function reviewStream(port,files,{render,activate,remember,compact,label=
     port.replaceChildren(fragment)
     const next=keep.has(active?.index)?active:neighbour||order[0]
     port.scrollTop=next?next.node.offsetTop+(next===active?offset:0):0
+    previousTop=port.scrollTop
     select(next,true)
     schedule()
   }
@@ -178,6 +227,8 @@ export function reviewStream(port,files,{render,activate,remember,compact,label=
     if(!slot?.node.isConnected)return
     if(reload||draft)release(slot)
     port.scrollTop=slot.node.offsetTop
+    previousTop=port.scrollTop
+    velocity=0
     select(slot,true)
     const view=await mount(slot,position,draft)
     if(slot!==active||closed||!view)return

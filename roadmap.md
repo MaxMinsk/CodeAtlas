@@ -2,6 +2,12 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
+## Review responsiveness · 0.13.1
+
+- [x] Load nearby PR diffs and symbols in the scroll direction, keep the last file in view and place tests last in both layouts.
+- [x] Expand unchanged context in local diffs while indexing progresses. Show the current stage and elapsed time.
+- [x] Focus unfinished drafts and clarify how to reply to an agent locally.
+
 ## Local discussions and GitHub reviews · 0.13.0
 
 - [x] Join **Code** and **Changes** discussions in local storage. Show line markers, unread replies and earlier threads.

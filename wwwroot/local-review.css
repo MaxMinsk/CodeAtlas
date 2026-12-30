@@ -4,6 +4,14 @@
 .lc-controls,.lc-controls strong,.lc-main,.lc-preview>div{display:flex;align-items:center;gap:8px}
 .lc-controls{background:var(--side);padding:8px 13px;border-bottom:1px solid var(--border);flex-wrap:wrap}
 .lc-controls strong{color:var(--violet,#c9b8fa);margin-right:7px}
+.lc-controls strong small,#lc-coverage{color:var(--muted);font:12px 'Segoe UI',system-ui,sans-serif}
+#localReview #branch::before{content:'Code · ';color:var(--muted)}
+#localReview [data-exit]{white-space:nowrap}
+#lc-coverage{display:block;text-align:center;margin:-2px 0 3px}
+.lc-preview p strong{color:var(--text)}
+.lc-preview p{overflow-wrap:anywhere}
+.lc-preview [data-confirm]{color:var(--blue)}
+@media(max-width:960px){.lc-controls strong small{font-size:11px}.lc-controls strong{gap:4px;margin-right:0}}
 .lc-controls strong span{max-width:24vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #localReview :is(select,input),.lc-preview textarea{padding:6px 8px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;font:inherit;min-width:0}
 .lc-controls input{width:150px}
@@ -120,6 +128,22 @@
 .lc-thread pre{background:var(--bg);padding:8px;font:12px/1.55 var(--mono)}
 .lc-thread b{color:var(--blue)}
 
-.lc-index:not([hidden]){display:flex;flex:none;align-items:center;gap:10px;padding:6px 14px;background:var(--bar);color:var(--text);font-size:12px;font-variant-numeric:tabular-nums;border-bottom:1px solid var(--border)}
-.lc-index progress{width:clamp(80px,16vw,260px);height:7px;accent-color:var(--accent)}
-.lc-index time{margin-left:auto;color:var(--muted);white-space:nowrap}
+/* Keep the toolbar's footprint independent of indexing and report state. */
+.lc-impact{container:lc-impact / inline-size;display:flex;flex:1 0 164px;height:32px;justify-content:end;align-items:center;gap:10px}
+.lc-index,.lc-impact-status{font-size:12px;color:var(--muted)}
+.lc-index{display:flex;align-items:center;gap:9px;min-width:0;white-space:nowrap;font-variant-numeric:tabular-nums}
+.lc-index progress{width:clamp(48px,14cqw,128px);height:7px;accent-color:var(--accent)}
+.lc-overall{color:var(--text)}
+.lc-overall:empty,[data-impact] small{display:none}
+.lc-impact [data-impact][aria-disabled=true]{cursor:progress;color:var(--muted)}
+.lc-impact [data-impact][data-ready]{background:var(--select);color:var(--blue)}
+.lc-index:not([hidden])+.lc-impact-status,.lc-impact-status:empty{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
+@container lc-impact (max-width:490px){
+  .lc-index time,.lc-index progress{display:none}
+}
+@container lc-impact (max-width:375px){
+  .lc-index{display:none}
+  .lc-impact-status{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
+  .lc-index:not([hidden])~[data-impact] svg{display:none}
+  .lc-index:not([hidden])~[data-impact] small{display:block;color:var(--blue);font-size:12px;font-variant-numeric:tabular-nums}
+}

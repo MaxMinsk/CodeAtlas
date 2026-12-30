@@ -42,7 +42,7 @@ REPO="$HOME/Work/MyGame"
 
 ### Внешние зависимости
 
-В Desktop включите **Unity project**, оставьте **Unity references folder** пустым и откройте клон. В CLI так же работает `--unity-auto`. CodeAtlas ничего не скачивает и не запускает Unity.
+В Desktop выберите **Analysis mode → Unity**, оставьте **Unity references folder** пустым и откройте клон. В CLI так же работает `--unity-auto`. CodeAtlas ничего не скачивает и не запускает Unity.
 
 | Доступные данные | Как строится индекс |
 | --- | --- |

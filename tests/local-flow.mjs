@@ -1,5 +1,6 @@
 // Optional browser integration. See tests/review-switch.mjs for Playwright setup.
 import {testPrivateReview} from './private-review.mjs'
+import {testLocalImpact} from './local-impact.mjs'
 import {launchBrowser} from './browser.mjs'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
@@ -42,31 +43,9 @@ try{
   p.setDefaultTimeout(5000)
   for(let i=0;i<160&&!address;i++)await wait(100)
   assert(address)
-  let release
-  const hold=new Promise(done=>{release=done})
-  await p.route('**/api/local/graph',async route=>{
-    const req=route.request().postDataJSON()
-    if(req.action==='prepare')await hold
-    if(req.action==='progress'){
-      assert.match(req.progressId,/^[0-9a-f]{32}$/)
-      return route.fulfill({json:{phase:'Local edits',stage:'References',done:15,total:40,percent:78}})
-    }
-    await route.continue()
-  })
   await p.goto(address+'/#file=Assets%2FScripts%2FSaveGame.cs&line=11')
   await p.locator('#checkoutPull:enabled').waitFor({timeout:15000})
-  await p.locator('.workspaceNav [data-rv=local]').hover()
-  await p.locator('.workspaceNav [data-rv=local]').click()
-  await p.locator('.rv-slot .rd-file-path').first().waitFor()
-  await p.locator('.lc-index:visible').waitFor()
-  assert.match(await p.locator('.lc-index').innerText(),/References.*15 .*40 files.*78%/)
-  const firstDiff=p.locator('#localReview [data-slot="0"]')
-  await firstDiff.locator('[title^="Show previous"]').first().click()
-  await firstDiff.locator('.sd-extra').filter({hasText:'namespace Starfall'}).waitFor()
-  await firstDiff.locator('[title^="Show next"]').last().click()
-  await firstDiff.locator('.sd-extra').filter({hasText:'Tail 10'}).waitFor()
-  release()
-  await p.locator('.lc-index').waitFor({state:'hidden',timeout:30000})
+  await testLocalImpact(p)
   const impact=p.locator('#localReview [data-impact]')
   await impact.click()
   const report=p.locator('.lc-analysis[open]')
@@ -174,6 +153,7 @@ try{
   assert.equal(await p.locator('.lc-file').count(),1)
   write('Assets/Scripts/Settings.cs','class Settings { public const int Multiplier = 3; }\n')
   await click('[data-reload]')
+  await p.locator('.lc-diff .rd-symbol').first().waitFor({timeout:15000})
   await impact.click()
   await report.locator('[data-group=symbols]').waitFor({timeout:15000})
   assert.match(await report.locator('[data-group=symbols]').innerText(),/1$/)

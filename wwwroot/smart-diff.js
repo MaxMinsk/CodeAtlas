@@ -71,12 +71,14 @@ function contextGaps(hunks, data) {
     const left = Number(match[2] ?? 1), right = Number(match[4] ?? 1)
     const old = +match[1]+(left ? 0 : 1), next = +match[3]+(right ? 0 : 1)
     until(old, next, hunk.node)
-    hunk.range={old,next,left,right}
-    if (gaps.at(-1)?.anchor===hunk.node) hunk.beforeGap=gaps.at(-1)
+    if (data) {
+      hunk.range={old,next,left,right}
+      if (gaps.at(-1)?.anchor===hunk.node) hunk.beforeGap=gaps.at(-1)
+    }
     a = old+left
     b = next+right
   }
-  until(data.oldLength+1, data.after.length+1, null)
+  if (data) until(data.oldLength+1, data.after.length+1, null)
   return gaps
 }
 
@@ -103,6 +105,14 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   tools.append(previous,count,next,methods,state)
   if(!comparison.local)panel.querySelector('.rd-scroll').before(tools)
   let data, gaps=[], members=[], visible=groups, current=-1
+  // Patch coordinates already tell us which local hunks will have a context
+  // bar above them. Reserve those rows while the full source is in flight.
+  const pendingGaps=comparison.local?contextGaps(hunks):[]
+  for(const gap of pendingGaps){
+    gap.node=el('div','sd-gap-bar')
+    gap.node.append(el('span','sd-action','Reading context…'))
+    gap.anchor.before(gap.node)
+  }
   let full=false, chunks
   comparison.signal?.addEventListener('abort',()=>chunks?.disconnect(),{once:true})
   const filters = new Set(), exceptions = new Set()
@@ -492,7 +502,10 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
   }
 
   function decorate() {
-    if (!data) return
+    if (!data) {
+      for(const gap of pendingGaps)gap.anchor.before(gap.node)
+      return
+    }
     chunks?.disconnect()
     const anchor = !full && scroller.scrollTop > 0 && panel.getBoundingClientRect().top<=scroller.getBoundingClientRect().top &&
       groups.find(g=>container(g.rows[0]).getBoundingClientRect().bottom>scroller.getBoundingClientRect().top)
@@ -579,6 +592,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       if (result.path!==comparison.path || (!comparison.local && result.afterSha!==comparison.sha) || !matches(result,groups,rows))
         throw Error('The patch changed. Refresh the review.')
       if(comparison.local)tools.remove()
+      for(const gap of pendingGaps.splice(0))gap.node.remove()
       data=result
       gaps=contextGaps(hunks,data)
       if (data.analysis?.parsed) {
@@ -597,6 +611,7 @@ export function smartDiff({panel, scroller, lines, rows, hunks, comparison, sele
       sourceReady()
     } catch (error) {
       if (!comparison.current()) return
+      for(const gap of pendingGaps.splice(0))gap.node.remove()
       if(comparison.local)panel.querySelector('.rd-scroll').before(tools)
       state.textContent='Text diff · context unavailable'
       state.title=error.message || 'Unable to read this revision'

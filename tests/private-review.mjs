@@ -13,8 +13,17 @@ export async function testPrivateReview(browser,address,cli){
     patch:'@@ -1,3 +1,3 @@\n Rules\n-Reward 1\n+Reward 2\n End'}
   const data={headSha:'b'.repeat(40),baseSha:'a'.repeat(40),accountId,body:'Test',head:'feature',base:'develop',
     pull,canComment:true,reviewer:'Reviewer',comments:[],files:[file]}
-  await p.route('**/api/**',route=>{
+  let failSave=true
+  const retry=Promise.withResolvers()
+  await p.route('**/api/**',async route=>{
     const path=new URL(route.request().url()).pathname
+    if(path==='/api/local'&&route.request().postDataJSON()?.action==='pr-ask'){
+      if(failSave){
+        failSave=false
+        return route.fulfill({status:503,json:{error:'Question storage unavailable.'}})
+      }
+      await retry.promise
+    }
     if(path==='/api/reviews')return route.fulfill({json:{repositories:[repo],origin:repo}})
     if(path==='/api/pulls')return route.fulfill({json:{source:'github',repository:repo,accountId,list:{items:[pull],total:1,authors:[]}}})
     if(path==='/api/pull')return route.fulfill({json:data})
@@ -34,10 +43,48 @@ export async function testPrivateReview(browser,address,cli){
   await click('.rd-channel:last-child')
   assert.equal(await el('.rd-input').inputValue(),'')
   assert.equal(await el('.rd-destination [aria-pressed=true]').textContent(),'Ask agent')
+  const hint=el('.rd-private-form .rd-submit-hint')
+  assert.equal(await hint.textContent(),'Private · Local only')
+  assert.equal(await el('.rd-ask-save').textContent(),'Save privately')
+  assert(await el('.rd-ask-save').isDisabled())
+  assert.match(await el('.rd-private-guide').innerText(),/ask your agent in chat/)
+  await el('.rd-input').fill('Discard this question')
+  await click('.rd-channel:first-child')
+  assert.equal(await hint.textContent(),'Private · Not saved yet')
+  assert.match(await el('.rd-error').textContent(),/Save or discard this question/)
+  await el('.rd-input').fill('')
+  assert.equal(await el('.rd-error').textContent(),'')
+  assert.equal(await hint.textContent(),'Private · Local only')
+  await click('.rd-channel:first-child')
+  assert.equal(await el('.rd-input').inputValue(),'Unsent public draft')
+  await click('.rd-channel:last-child')
   await el('.rd-input').fill('Why double rewards?')
-  assert.equal(await p.evaluate(()=>JSON.stringify(sessionStorage).includes('Why double rewards?')),false)
+  const storedInBrowser=()=>p.evaluate(()=>JSON.stringify([sessionStorage,localStorage]).includes('Why double rewards?'))
+  assert.equal(await storedInBrowser(),false)
   await click('.rd-ask-save')
-  await el('.rd-private').waitFor()
+  await el('.rd-error').waitFor()
+  assert.equal(await el('.rd-error').textContent(),'Question storage unavailable.')
+  assert.equal(await hint.textContent(),'Private · Not saved yet')
+  assert.equal(await el('.rd-input').inputValue(),'Why double rewards?')
+  assert(await el('.rd-input').evaluate(n=>n===document.activeElement))
+  assert(await el('.lc-range').isEnabled())
+  assert.equal(cli('questions','81').total,0)
+  await click('.rd-ask-save')
+  assert.equal(await hint.textContent(),'Private · Saving locally…')
+  assert(await el('.rd-ask-save').isDisabled())
+  assert(await el('.lc-range').isDisabled())
+  await click('.rd-channel:first-child')
+  assert.equal(await el('.rd-destination [aria-pressed=true]').textContent(),'Ask agent')
+  assert.equal(await p.locator('.rd-private').count(),0)
+  assert.doesNotMatch(await el('.rd-private-form').innerText(),/Saved/)
+  assert.equal(await storedInBrowser(),false)
+  await click('#reviews [data-rv=close]')
+  assert.match(await el('#reviews .rv-notice:visible').textContent(),/finish saving/)
+  retry.resolve()
+  await el('.rd-private-status').waitFor()
+  assert(await el('#reviews .rv-notice').isHidden())
+  assert.equal(await storedInBrowser(),false)
+  assert.match(await el('.rd-private-status').textContent(),/Saved privately on this device\. Ask your agent in chat/)
   assert.equal(posts.length,0)
   const pending=cli('questions')
   assert.equal(pending.pull,'studio/starfall#81')
@@ -48,6 +95,7 @@ export async function testPrivateReview(browser,address,cli){
   assert.equal(item.baseSha,data.baseSha)
   cli('reply',item.id,'--body','The multiplier applies twice.')
   await el('.rd-agent-unread').waitFor()
+  assert.equal(await p.locator('.rd-private-status').count(),0)
   await click('.rd-agent-unread')
   await el('.rd-agent-unread').waitFor({state:'hidden'})
   await click('.rd-to-github')
@@ -64,8 +112,10 @@ export async function testPrivateReview(browser,address,cli){
   assert.equal(posts[0].head,data.headSha)
   await click('.rd-private + .rd-reply')
   await el('.rd-input').fill('Where?')
+  assert.equal(await hint.textContent(),'Private · Not saved yet')
   await click('.rd-ask-save')
   await el('.rd-composer').waitFor({state:'hidden'})
+  await el('.rd-comment-reply .rd-private-status').waitFor()
   assert.equal(cli('questions','81').items[0].question,'Where?')
   assert.equal(posts.length,1)
   await click('[aria-label="Add comment on old line 2"]')

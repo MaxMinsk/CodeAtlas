@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url'
 const units=['file-find','drafts','review-navigation','review-assemblies','editor-desktop',
   'diff-preferences','diff-pairing','repository-settings','assembly-groups','assembly-map','commit-graph']
 const common=['branches','local-review','agent','deltas','unity-fallback']
-const staticUi=['review-loading','review-files','diff-folding','review-stream']
+const staticUi=['review-loading','review-files','diff-folding','review-stream','launcher']
 const smoke=[...staticUi,'review-return']
 const profiles={
   quick:['unit-js','markdown'],
@@ -14,7 +14,7 @@ const profiles={
     'reviews','diagnostics','commits','preview','revision-pool','review-queue'],
   desktop:[...common,'commits','review-queue','unity','unity-compilations','unity-defines','unity-plugins'],
   smoke,
-  browser:[...smoke,'local-flow','hover','assembly-browser','review-context','file-history','diff-workflow']
+  browser:[...smoke,'local-flow','local-search','hover','assembly-browser','review-context','file-history','diff-workflow']
 }
 
 export function plan(profile,args){

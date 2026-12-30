@@ -473,7 +473,8 @@ fn watch_server(app: AppHandle, label: String, mut server: Server) {
 
 #[tauri::command]
 async fn open_project(app: AppHandle, project: Project, local: Option<bool>) -> Reply<()> {
-    blocking(move || open_editor(app, project, local.unwrap_or(false).then_some("local"))).await
+    let route = local.map(|changes| if changes { "local" } else { "code" });
+    blocking(move || open_editor(app, project, route)).await
 }
 
 fn main() {

@@ -23,7 +23,7 @@ CodeAtlas reads `.asmdef`, `.asmdef.meta` and `.asmref` at the selected SHA. Ref
 
 ### External dependencies
 
-In Desktop enable **Unity project** and leave **Unity references folder** empty for automatic detection. The CLI equivalent is `--unity-auto`.
+In Desktop select **Analysis mode → Unity** and leave **Unity references folder** empty for automatic detection. The CLI equivalent is `--unity-auto`.
 
 | Available inputs | How CodeAtlas resolves symbols |
 | --- | --- |

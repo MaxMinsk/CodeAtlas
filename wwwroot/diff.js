@@ -225,6 +225,7 @@ function attachNavigation(navigation, rows, scroller, status, retry, isCurrent, 
       if (!isCurrent()) return
       setStatus('Navigation unavailable', error?.message || 'Could not load code navigation.')
       retry.hidden = false
+      navigation.onUnavailable?.(load)
     } finally {
       loading = false
     }
@@ -564,12 +565,12 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     }
     const label = element('label', 'rd-composer-label', reply
       ? (local || privateMode ? 'Reply to agent' : 'Reply to ' + (reply.author || 'thread'))
-      : 'Comment on ' + (side === 'LEFT' ? 'old' : 'new') + ' line ' + line)
+      : (privateMode ? 'Private question on ' : 'Comment on ') + (side === 'LEFT' ? 'old' : 'new') + ' line ' + line)
     const input = element('textarea', 'rd-input')
     input.placeholder = reply ? 'Write a reply…' : 'Write a comment…'
     input.rows = 3
     if(privateMode){
-      input.placeholder='Ask a question, then ask your agent in chat to answer it.'
+      if(!reply)input.placeholder='Ask a question…'
       input.maxLength=16000
     }
     input.value = restored?.body || ''
@@ -577,7 +578,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const error = element('div', 'rd-error')
     error.setAttribute('role', 'alert')
     const actions = element('div', 'rd-composer-actions')
-    const idleHint = privateMode ? 'Private · Saved locally for your agent' : local ? shortcut('Local only · Ctrl+Enter to save') : demo ? 'Demo · This tab only' : shortcut('Ctrl+Enter to publish')
+    const idleHint = privateMode ? 'Private · Local only' : local ? shortcut('Local only · Ctrl+Enter to save') : demo ? 'Demo · This tab only' : shortcut('Ctrl+Enter to publish')
     const hint = element('span', 'rd-submit-hint', idleHint)
     hint.setAttribute('role', 'status')
     const cancel = button('Discard draft', 'rd-cancel')
@@ -589,20 +590,27 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       keep.hidden=true
       cancel.textContent='Discard'
     }
-    const submitLabel = privateMode ? (reply?'Reply privately':'Save question') : local ? (reply?'Reply to agent':'Save locally') : demo ? 'Save demo comment' : 'Publish to GitHub'
+    const submitLabel = privateMode ? 'Save privately' : local ? (reply?'Reply to agent':'Save locally') : demo ? 'Save demo comment' : 'Publish to GitHub'
     const publish = element('button', privateMode?'rd-ask-save':'rd-publish', submitLabel)
     publish.type = 'submit'
     publish.disabled = true
     const login = typeof reviewer === 'string' ? reviewer : reviewer?.login
-    actions.append(hint)
+    if(privateMode){
+      const guide=element('div','rd-private-guide')
+      guide.id='rd-private-guide-' + ++nextHintId
+      guide.append(hint,error,element('span','','After saving, ask your agent in chat to answer.'))
+      input.setAttribute('aria-describedby',guide.id)
+      actions.append(guide)
+    }else actions.append(hint)
     if (typeof login === 'string' && login && !demo && !privateMode) {
       const posting = element('span', 'rd-posting-as', 'Posting as @' + login.replace(/^@/, ''))
       posting.insertAdjacentHTML('afterbegin', avatar(login, reviewer?.avatarId))
       actions.append(posting)
     }
     actions.append(copy, cancel, keep, publish)
+    let end
     if((local||privateMode)&&!reply){
-      const end=element('select','lc-range')
+      end=element('select','lc-range')
       end.setAttribute('aria-label','Comment range')
       for(let n=line;n<line+20&&byLine.has(side+':'+n);n++){
         const option=element('option','',n===line?'Line '+line:'Lines '+line+'–'+n)
@@ -614,7 +622,9 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       end.onchange=()=>{target.endLine=Number(end.value);if(input.value)save()}
       if(end.length>1)form.append(end)
     }
-    form.append(label, error, actions)
+    form.append(label)
+    if(!privateMode)form.append(error)
+    form.append(actions)
     const draft = { row, side, node: form, input, trigger, hint, error, publish, keep, target, pending: false, saved: Boolean(restored) }
     composer = draft
     if (reply) placeReply()
@@ -622,6 +632,10 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
     const syncInput = () => {
       keep.disabled = !input.value
       publish.disabled = !input.value.trim() || Boolean(reply && !replyThreads.has(reply.id))
+      if(privateMode){
+        const state=input.value.trim()?'Private · Not saved yet':idleHint
+        if(hint.textContent!==state)hint.textContent=state
+      }
     }
     const save = () => {
       if(privateMode)return true
@@ -644,6 +658,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       hint.textContent = 'Draft restored from this tab.'
     }
     input.addEventListener('input', () => {
+      if(privateMode&&(!reply||replyThreads.has(reply.id)))error.textContent=''
       syncInput()
       root.dataset.dirty = 'true'
       if (save() && !input.value) delete root.dataset.dirty
@@ -699,13 +714,18 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       error.textContent = ''
       try {
         if(privateMode){
+          hint.textContent='Private · Saving locally…'
+          if(end)end.disabled=true
           const context=n=>byLine.get(side+':'+n)?.text?.slice(0,8192)||''
           await questions.ask(reply?{id:reply.id,body}:{
             path:file.path,previousPath:file.previousPath,side,line,endLine:target.endLine,body,
             text:Array.from({length:target.endLine-line+1},(_,i)=>context(line+i)).join('\n'),
             before:context(line-1),after:context(target.endLine+1)
           })
-          if(root.firstChild===panel)closeComposer(true)
+          if(root.firstChild===panel){
+            closeComposer(true)
+            onDraftChange?.()
+          }
           return
         }
         const result = reply ? await onReply({ commentId: reply.id, body })
@@ -720,6 +740,7 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
         error.textContent = failure?.message || 'Could not save the comment.'
         draft.pending = false
         input.disabled = cancel.disabled = false
+        if(privateMode&&end)end.disabled=false
         syncInput()
         publish.textContent = submitLabel
         input.focus()
@@ -1019,6 +1040,11 @@ export function renderDiff(root, { file, comments = [], canComment = false, onCo
       if(comment.private&&questions){
         card.classList.add('rd-private')
         const header=card.querySelector('.rd-comment-heading')
+        if(comment.pending){
+          const status=element('div','rd-private-status','Saved privately on this device. Ask your agent in chat to answer.')
+          status.setAttribute('role','status')
+          card.append(status)
+        }
         if(comment.endLine>comment.line)header.append(element('span','','Lines '+comment.line+'–'+comment.endLine))
         if(comment.outdated&&!comment.inReplyToId){
           card.insertBefore(element('pre','rd-private-source',comment.reviewedSha.slice(0,8)+' · L'+comment.line+'  '+comment.originalText),header.nextSibling)

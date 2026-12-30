@@ -13,7 +13,8 @@ sealed partial class LocalReview(GitSource git,Options options)
     public record Request(string Action,string View="all",string? Target=null,string? Branch=null,string? Head=null,
         string? Path=null,string? PreviousPath=null,bool Full=false,string? Patch=null,string? Id=null,string? Body=null,string? Side=null,
         int Line=0,string? Text=null,string? Before=null,string? After=null,string? Preview=null,int? EndLine=null,string? SourceSha=null,
-        string? Pull=null,string? Reader=null,string? Scope=null,ReviewPoint? Point=null,string[]? Masks=null);
+        string? Pull=null,string? Reader=null,string? Scope=null,ReviewPoint? Point=null,string[]? Masks=null,
+        string? WorktreeStamp=null);
 
     public void Map(WebApplication app,string session)
     {
@@ -103,6 +104,7 @@ sealed partial class LocalReview(GitSource git,Options options)
         if(r.Action=="context")return Results.Ok(new {state.Branch,state.Head,suggested=await checkout.SuggestedBase(state,token)});
         if(r.Branch!=null&&(r.Branch!=state.Branch||r.Head!=state.Head))
             return Error("Checkout changed. Refresh before continuing.");
+        if(r.Action=="search")return await SearchWorkingFiles(r,state,token);
         if(r.Action is "threads" or "code-add" or "respond")return await Discuss(r,state,token);
         string basis=await checkout.Basis(state.Head,r.View,r.Target,token);
         string path=StorePath(git,state.Branch);
@@ -119,7 +121,7 @@ sealed partial class LocalReview(GitSource git,Options options)
         bool sinceReview=r.View=="reviewed"&&r.Action is ("list" or "file" or "add");
         var checkpoint=sinceReview?ReadCheckpoint(path):null;
         if(sinceReview&&checkpoint==null)
-            return Error("No saved review on this branch. Choose All edits and Mark reviewed first.");
+            return Error("No saved snapshot on this branch. Choose All edits and Save review snapshot first.");
         if(checkpoint!=null)basis=checkpoint.Head;
 
         if(r.Action=="list")

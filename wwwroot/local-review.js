@@ -9,6 +9,7 @@ import {localGraph} from './local-graph.js'
 
 const views={all:['HEAD','Working tree'],staged:['HEAD','Index'],unstaged:['Index','Working tree'],branch:['Merge base','Working tree'],reviewed:['Last review','Working tree']}
 const statusLabel={added:'A',removed:'D',modified:'M',renamed:'R',untracked:'?',conflict:'!'}
+const fileCount=n=>n+(n===1?' file':' files')
 
 export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
   const tab=document.querySelector('.workspaceNav [data-rv=local]')
@@ -17,21 +18,25 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
   root.id='localReview'
   root.setAttribute('aria-label','Local changes')
   root.innerHTML='<div class="rv-top"><button data-exit title="Close local review (Esc)">'+icon('x')+'</button></div>'+
-    '<div class="lc-controls"><strong>'+icon('git-branch')+'<span></span></strong>'+
+    '<div class="lc-controls"><strong><small>Working tree</small>'+icon('git-branch')+'<span></span></strong>'+
     '<select aria-label="Compare changes"><option value="all">All edits</option><option value="reviewed" disabled>Since last review</option><option value="staged">Staged</option><option value="unstaged">Unstaged</option><option value="branch">Branch changes</option></select>'+
     '<input aria-label="Base ref" placeholder="Base branch" hidden><button data-reload title="Refresh local changes">'+icon('refresh-cw')+'</button>'+
     '<span class="lc-meta clip"></span><button data-next-reply hidden></button>'+
-    '<button data-impact disabled title="Changed symbols, affected tests and callers">'+icon('network')+'Impact</button>'+
+    '<div class="lc-impact"><div class="lc-index" hidden><progress max="100" aria-label="Overall indexing progress"></progress>'+
+    '<span class="lc-overall"></span><span class="lc-stage clip"></span><time></time></div>'+
+    '<span class="lc-impact-status clip" role="status"></span>'+
+    '<button data-impact disabled title="Changed symbols, affected tests and callers">'+icon('network')+
+    '<span>Impact</span><small></small></button></div>'+
     '<button data-notes aria-pressed="false">Comments</button><button data-agent disabled>'+icon('copy')+'Copy for agent</button></div>'+
-    '<div class="lc-index" hidden><progress max="100" aria-label="Local indexing progress"></progress><span role="status"></span><time></time></div>'+
     '<div class="lc-notice" role="status" hidden></div>'+
     '<div class="rv-filesbar"><button data-rv="toggle-files" aria-expanded="true" aria-controls="lc-tree">'+icon('list-tree')+'<span class="rv-counter">Files</span></button>'+
     '<button data-step="-1" title="Previous file (K)">'+icon('arrow-up')+'</button><button data-step="1" title="Next file (J)">'+icon('arrow-down')+'</button>'+
     reviewFlowControls(icon)+'<button data-full aria-pressed="false">Full file</button>'+
     '<div class="spacer"></div><span class="rv-progress"></span><button data-rv="unread">Next unread</button>'+
-    '<button data-rv="viewed" aria-pressed="false">Mark viewed</button></div>'+
+    '<button data-rv="viewed" aria-pressed="false">Mark file viewed</button></div>'+
     '<div class="lc-main"><div class="rv-files rv-tree-mode" id="lc-tree">'+reviewLayoutControls(icon)+
-    '<div class="lc-checkpoint"><button data-mark disabled title="Save a private snapshot of all working tree edits on this branch">Mark reviewed</button><button data-forget hidden title="Delete saved review" aria-label="Delete saved review">'+icon('x')+'</button></div>'+
+    '<div class="lc-checkpoint"><button data-mark disabled aria-describedby="lc-coverage">Save review snapshot…</button><button data-forget hidden title="Delete saved snapshot" aria-label="Delete saved snapshot">'+icon('x')+'</button></div>'+
+    '<small id="lc-coverage">All working tree edits</small>'+
     '<button data-rv="hide-viewed" aria-pressed="false">Hide viewed</button>'+
     '<input type="search" aria-label="Filter local files" placeholder="Filter files"><div class="lc-list"></div><div class="lc-private">Local only · No GitHub posts</div></div>'+
     '<div class="lc-diff rv-diff"></div></div>'
@@ -42,6 +47,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
   const collapsed=new Set(),layout=reviewFileLayout(),expanded=new Set()
   let state,path,showNotes=false,prior,request=0,controller,busy=false,activeView='all',target='',rendered,checkout
   let lastChecked=0,polling=false,enabled=false
+  let backToSearch
   const badge=document.createElement('b')
   badge.className='lc-badge'
   badge.hidden=true
@@ -118,7 +124,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     const response=await fetch(graphRequest?'/api/local/graph':'/api/local',{method:'POST',signal,
       headers:{'Content-Type':'application/json','X-CodeAtlas-Session':getStatus().stats.serverId},
       body:JSON.stringify({action,view:activeView,target:graphRequest&&activeView==='reviewed'?state.checkpointVersion:target,
-        ...(action==='list'||action==='context'||action==='pulse'?{}:{head:state.head,branch:state.branch}),...data})})
+        ...(['list','context','pulse','search'].includes(action)?{}:{head:state.head,branch:state.branch}),...data})})
     const result=await response.json().catch(()=>null)
     if(!response.ok)throw Object.assign(Error(result?.error||'Local review unavailable. Refresh to retry.'),{missing:result?.missing})
     return result
@@ -144,10 +150,16 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     if(new URLSearchParams(location.hash.slice(1)).has('local'))history.replaceState(null,'',location.pathname+location.search)
     diff.replaceChildren()
     state=null
+    backToSearch=null
     return true
   }
-  function open(hash){
+  function open(hash,match=null,back=null){
     if(tab.hidden||root.open&&!canLeave())return
+    backToSearch=back
+    const exit=find('[data-exit]')
+    exit.title=back?'Back to Code search (Esc)':'Close local review (Esc)'
+    exit.setAttribute('aria-label',exit.title)
+    exit.innerHTML=back?icon('arrow-left')+'<span>Back to search</span>':icon('x')
     let focus=null
     if(hash){
       mode.value=Object.hasOwn(views,hash.get('local'))?hash.get('local'):'all'
@@ -155,7 +167,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       path=hash.get('diff')
       filters.value=''
       showNotes=historyMode=false
-      if(path)focus={path,agent:true,line:Number(hash.get('diffLine'))||null,side:'RIGHT'}
+      if(path)focus={path,agent:true,line:Number(hash.get('diffLine'))||null,side:'RIGHT',match}
     }
     if(root.open){void refresh(false,focus);return}
     prior={host:tabs.parentNode,view:tabs.querySelector('[aria-current=page]')?.dataset.rv||'close'}
@@ -182,8 +194,12 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       event.preventDefault();rendered?.find()
     }
   })
-  root.addEventListener('cancel',e=>{e.preventDefault();close()})
-  find('[data-exit]').onclick=close
+  function exitReview(){
+    const back=backToSearch
+    if(close())back?.()
+  }
+  root.addEventListener('cancel',e=>{e.preventDefault();exitReview()})
+  find('[data-exit]').onclick=exitReview
   function openNotes(){return state.notes.filter(note=>!quiet(note)||!note.resolved&&note.replies?.some(r=>!r.read))}
   function visibleNotes(){return historyMode?state.notes.filter(quiet):openNotes()}
   function updateSelection(reveal=false){
@@ -211,7 +227,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     const viewedButton=find('[data-rv=viewed]')
     viewedButton.disabled=!path||showNotes||pos<0
     viewedButton.setAttribute('aria-pressed',String(viewed.has(path)))
-    viewedButton.textContent=viewed.has(path)?'Viewed':'Mark viewed'
+    viewedButton.textContent=viewed.has(path)?'Viewed':'Mark file viewed'
     find('[data-rv=unread]').disabled=!order.some(i=>!viewed.has(state.files[i].path))
     find('[data-rv=hide-viewed]').setAttribute('aria-pressed',String(hideViewed))
   }
@@ -221,7 +237,10 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     const reviewed=state.reviewedAt&&new Date(state.reviewedAt).toLocaleString()
     find('option[value="reviewed"]').disabled=!reviewed
     updateCheckpointControls()
-    find('[data-mark]').title=reviewed?'Last review · '+reviewed:'Save a local snapshot of all edits, including untracked files'
+    const coverage=find('#lc-coverage')
+    coverage.textContent=activeView==='all'?(state.files.length?'All '+fileCount(state.files.length):'Current HEAD')+' · local only':
+      activeView==='reviewed'?'All working tree edits · local only':'Switch to All edits to save'
+    find('[data-mark]').title='Includes all working tree edits and untracked files.'+(reviewed?' Last snapshot · '+reviewed:'')
     find('[data-forget]').hidden=!reviewed
     notesButton.textContent='Comments · '+notes.length
     notesButton.setAttribute('aria-pressed',String(showNotes))
@@ -252,7 +271,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     const count=files.length
     find('.lc-meta').textContent=(activeView==='branch'?state.basis.slice(0,8)+' → ':activeView==='reviewed'?reviewed+' → ':'')+state.head.slice(0,8)+' · '+count+(count===1?' file':' files')
     find('.lc-controls strong span').textContent=state.branch
-    find('.lc-controls strong').title=state.root
+    find('.lc-controls strong').title='Working tree · '+state.branch+' · '+state.root
     updateSelection()
     stream?.sync(order)
   }
@@ -400,6 +419,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     const view=mode.value
     base.hidden=view!=='branch'
     if(!background&&!onlyFile){
+      graph.reset()
       activeView=view
       target=base.value.trim()
       collapsed.clear()
@@ -421,11 +441,11 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       if(unchanged&&stream&&!(await streamChanged(signal)))return
       if(id!==request||diff.querySelector('.rd-composer'))return
       const restore=background&&stream?Math.max(0,diff.scrollTop-(diff.querySelector('.rv-active-file')?.offsetTop||0)):0
+      if(unchanged&&stream)graph.reset()
       if(!unchanged||stream)release()
       checkout=next
       onCheckout?.(next)
       state=next
-      if(!onlyFile&&(!background||unchanged&&stream))graph.reset()
       graph.sync(next,activeView,activeView==='reviewed'?next.checkpointVersion:target)
       const scope='atlas.localViewed.'+next.reviewId+'.'+activeView
       if(scope!==reviewScope){
@@ -442,12 +462,19 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
         for(const [name,version] of viewed)if(!versions.has(name)||versions.get(name)!==version)viewed.delete(name)
         if(previous!==viewed.size)saveViewed()
       }
-      if(focus?.agent&&path!==nextPath){
-        notice('The requested file is not in the current diff.')
+      const hit=focus?.match
+      const stale=hit&&(hit.head!==next.head||hit.branch!==next.branch||hit.version!==next.files.find(f=>f.path===path)?.version)
+      if(stale||focus?.agent&&path!==nextPath){
+        notice(stale?'Local changes have moved since your search. Go back and search again.':'The requested file is not in the current diff.')
         path=null
         renderList()
         diff.textContent='Choose a changed file from the list.'
         return
+      }
+      // A match can be outside the patch context of a modified file.
+      if(hit&&!isFull(path)){
+        if(continuous)expanded.add(path)
+        else expanded.delete(path)
       }
       if(focus&&path!==nextPath){
         showNotes=true
@@ -469,6 +496,10 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       const file=await filePatch(state.files.find(f=>f.path===path),isFull(path),signal)
       if(id!==request||diff.querySelector('.rd-composer'))return
       if(unchanged&&file.stamp===diff.dataset.stamp)return
+      if(unchanged){
+        graph.reset()
+        graph.sync(next,activeView,activeView==='reviewed'?next.checkpointVersion:target)
+      }
       rendered=renderFile(file,focus)
       diff.dataset.stamp=file.stamp
       const el=diff.querySelector('.rd-scroll')
@@ -501,12 +532,30 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
   async function checkpoint(action){
     if(!state||busy||!canLeave())return
     const save=action==='mark'
+    const comparison=state
+    let working=comparison
+    if(save&&activeView==='reviewed'){
+      // This comparison may omit earlier edits or include already committed files.
+      const id=request
+      find('[data-mark]').disabled=true
+      try{
+        working=await post('list',{view:'all',head:comparison.head,branch:comparison.branch},controller.signal)
+      }catch(error){if(id===request)notice(error.message);return}
+      finally{if(id===request)updateCheckpointControls()}
+      if(id!==request||comparison!==state||busy||!root.open||!canLeave())return
+    }
+    const total=working.files.length
+    const untracked=working.files.filter(f=>f.status==='untracked').length
     const confirm=document.createElement('dialog')
     confirm.className='lc-preview'
-    confirm.innerHTML='<h2>'+(save?'Mark working tree reviewed?':'Delete saved review?')+'</h2><p>'+
-      (save?'Save all edits on this branch, including untracked files, in local app storage. This replaces your previous review. Git stays unchanged.':
-        'Only the saved comparison will be deleted. Comments and working files will be kept.')+'</p>'+
-      '<div><button data-cancel>Cancel</button><button data-confirm>'+(save?'Mark reviewed':'Delete review')+'</button></div>'
+    const title=save?(state.reviewedAt?'Replace your review snapshot?':'Save review snapshot?'):'Delete saved snapshot?'
+    confirm.setAttribute('aria-label',title)
+    confirm.innerHTML='<h2>'+title+'</h2>'+(save?
+      '<p><strong>'+(total?'All '+fileCount(total):'Current HEAD')+'</strong> on '+esc(state.branch)+' · '+untracked+' untracked</p>'+
+      '<p>'+fileCount(state.files.length-viewed.size)+' not viewed in this comparison. Filters and viewed marks do not limit what is saved.</p>'+
+      '<p>Stored locally for <b>Since last review</b>. '+(state.reviewedAt?'This replaces your previous snapshot. ':'')+'Git stays unchanged.</p>':
+      '<p>Only the saved comparison will be deleted. Comments and working files will be kept.</p>')+
+      '<div><button data-cancel>Cancel</button><button data-confirm>'+(save?(total?'Save all '+fileCount(total):'Save current HEAD'):'Delete snapshot')+'</button></div>'
     root.append(confirm)
     confirm.onclick=e=>{
       if(e.target.closest('[data-cancel]'))confirm.close()
@@ -516,11 +565,11 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     confirm.showModal()
     await new Promise(resolve=>confirm.addEventListener('close',resolve,{once:true}))
     confirm.remove()
-    if(confirm.returnValue!=='yes'||!state||!root.open)return
+    if(confirm.returnValue!=='yes'||state!==comparison||!root.open)return
     busy=true
     updateCheckpointControls()
     try{
-      await post(action,{preview:state.stamp})
+      await post(action,{preview:state.stamp,worktreeStamp:save?working.stamp:undefined})
       showNotes=false
       mode.value=save?'reviewed':'all'
       await refresh()
@@ -711,6 +760,9 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
   }
   return {
     active:()=>root.open,open,close,
+    canSearch:()=>enabled&&!!checkout,
+    search:(text,signal)=>post('search',{view:'all',text},signal),
+    openMatch:(hit,back)=>open(new URLSearchParams({local:'all',diff:hit.file,diffLine:String(hit.line)}),hit,back),
     label:(branch,sha)=>branch==='HEAD'&&checkout?.head===sha?checkout.branch:branch,
     enable(allowed,start){
       enabled=allowed

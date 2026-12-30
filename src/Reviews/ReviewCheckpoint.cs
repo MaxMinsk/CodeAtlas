@@ -54,10 +54,12 @@ sealed partial class LocalReview
     }
     async Task<IResult> Mark(Request request,LocalCheckout.State state,string path,CancellationToken token)
     {
-        if(request.View is not ("all" or "reviewed"))return Error("Open All edits to mark the working tree reviewed.");
+        if(request.View is not ("all" or "reviewed"))return Error("Open All edits to save a review snapshot.");
         var original=CheckpointPath(path);
         var before=File.GetLastWriteTimeUtc(original);
         var expected=await checkout.Files("all",state.Head,token);
+        if(request.WorktreeStamp!=null&&request.WorktreeStamp!=Stamp(expected))
+            return Error("The working tree changed. Review the file count and try again.");
         var visible=request.View=="all"?expected:await Since(ReadCheckpoint(path)??throw new InvalidDataException("Checkpoint missing."),token);
         if(Stamp(visible)!=request.Preview)return Error("Files changed. Refresh and review the latest changes first.");
         long remaining=32L*1024*1024;

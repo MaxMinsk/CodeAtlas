@@ -3,18 +3,39 @@ import {renderDiff} from './diff.js'
 
 // One preparation request for all mounted diffs. Numeric IDs never cross revisions.
 export function localGraph({root,post,esc,icon,jump}){
-  let scope,prepared,abort=new AbortController(),view
+  let scope,prepared,snapshot,impact,pending,prepareError,abort=new AbortController(),view
+  const waiting=new WeakMap()
   const button=root.querySelector('[data-impact]')
   const progress=root.querySelector('.lc-index')
+  const status=root.querySelector('.lc-impact-status')
+  const hint=button.title
+  function describe(){
+    const label=button.querySelector('span').textContent
+    const details=[status.textContent,progress.hidden?'':progress.title].filter(Boolean).join(' · ')
+    button.setAttribute('aria-label',details?label+' · '+details:label)
+    button.title=details||hint
+  }
+  function action(label,message=''){
+    button.querySelector('span').textContent=label
+    if(progress.hidden)button.querySelector('small').textContent=''
+    if(pending)button.setAttribute('aria-disabled','true')
+    else button.removeAttribute('aria-disabled')
+    button.toggleAttribute('data-ready',!!impact)
+    status.textContent=message
+    describe()
+  }
   function reset(){
-    progress.hidden=true
     abort.abort()
     abort=new AbortController()
-    scope=prepared=null
+    scope=prepared=snapshot=impact=prepareError=null
+    pending=false
+    progress.hidden=true
+    action('Impact')
     button.disabled=true
+    for(const panel of root.querySelectorAll('.lc-analysis[open]'))panel.close()
   }
   function sync(state,mode,target){
-    const id=JSON.stringify([state.head,state.basis,mode,target,state.files.map(f=>[f.path,f.version])])
+    const id=JSON.stringify([state.branch,state.head,state.basis,mode,target,state.stamp])
     if(id!==scope){
       reset()
       scope=id
@@ -22,24 +43,38 @@ export function localGraph({root,post,esc,icon,jump}){
       button.disabled=!state.files.some(f=>/\.cs$/i.test(f.path))
     }
   }
-  function prepare(){
+  function prepare(retry=false){
+    // Virtualized files mount independently. A failed index waits for an
+    // explicit retry instead of starting a new build for every visible file.
+    if(prepareError&&!retry)throw prepareError
+    prepareError=null
     return prepared??=prepareWithProgress(abort.signal)
+  }
+  function failed(error){
+    prepared=snapshot=impact=null
+    pending=false
+    action('Retry Impact','Analysis failed. '+error.message)
   }
   async function prepareWithProgress(signal){
     const progressId=crypto.randomUUID().replaceAll('-','')
     const started=performance.now()
-    const bar=progress.querySelector('progress'),label=progress.querySelector('span'),time=progress.querySelector('time')
+    const bar=progress.querySelector('progress'),time=progress.querySelector('time')
     let finished=false,timer
     function show({phase='Indexing local edits',stage,done,total,percent}){
       const duration=Math.floor((performance.now()-started)/1000)
       time.textContent=Math.floor(duration/60)+'m '+duration%60+'s'
-      const counts=total>0?done.toLocaleString()+' / '+total.toLocaleString()+' files':''
-      if(Number.isFinite(percent))bar.value=percent
+      const counts=total>0&&Number.isFinite(done)?done.toLocaleString()+'/'+total.toLocaleString()+' files':''
+      const overall=Number.isFinite(percent)?percent+'%':''
+      if(overall)bar.value=percent
       else bar.removeAttribute('value')
-      label.textContent=[phase,stage,counts,Number.isFinite(percent)?percent+'%':''].filter(Boolean).join(' · ')
-      const impact=root.querySelector('.lc-analysis .lc-results[data-preparing]')
-      if(impact)impact.textContent=label.textContent+' · '+time.textContent
+      const totalLabel=overall?overall+' overall':''
+      const stageLabel=[stage||phase,counts].filter(Boolean).join(' ')
+      progress.querySelector('.lc-overall').textContent=totalLabel
+      progress.querySelector('.lc-stage').textContent=stageLabel
+      progress.title=[stage&&phase,totalLabel,stageLabel,time.textContent].filter(Boolean).join(' · ')
+      button.querySelector('small').textContent=overall||'…'
       progress.hidden=false
+      describe()
     }
     async function tick(){
       if(finished||signal.aborted)return
@@ -49,35 +84,58 @@ export function localGraph({root,post,esc,icon,jump}){
       timer=setTimeout(tick,1000)
     }
     timer=setTimeout(tick,450)
-    try{return await post('prepare',{progressId},signal)}
-    catch(error){
-      if(!signal.aborted)prepared=null
+    try{
+      const ready=await post('prepare',{progressId},signal)
+      signal.throwIfAborted()
+      snapshot=ready.snapshot
+      progress.hidden=true
+      if(!pending)action('Impact')
+      for(const host of root.querySelectorAll('.rd-host')){
+        const reload=waiting.get(host)
+        waiting.delete(host)
+        if(reload)void reload()
+      }
+      return snapshot
+    }catch(error){
+      if(!signal.aborted){
+        progress.hidden=true
+        prepareError=error
+        failed(error)
+      }
       throw error
     }finally{
       finished=true
       clearTimeout(timer)
-      if(!signal.aborted)progress.hidden=true
     }
   }
   function navigation(path,host,previous=false,source=null){
     const signal=abort.signal
     const current=()=>!signal.aborted&&host.isConnected&&root.open
-    let snapshot
+    let snapshot,retry=false
     const activate=symbolActions({path,current,esc,icon,sha:previous?'Base':view==='staged'?'Index':'Local',
       snippet:hit=>esc(hit.text.trim()),resolve:id=>post('symbol',{id,snapshot,previous},signal),
       jump:hit=>follow({...hit,revision:previous?'base':'current'},snapshot,signal)})
-    return {activate,async load(report){
-      report('Indexing local edits…')
-      snapshot=(await prepare()).snapshot
-      return source??post('file',{path,snapshot,previous},signal)
-    }}
+    return {activate,
+      onUnavailable(reload){
+        if(!signal.aborted&&prepareError){
+          retry=true
+          waiting.set(host,reload)
+        }
+      },
+      async load(report){
+        report('Indexing local edits…')
+        signal.throwIfAborted()
+        waiting.delete(host)
+        snapshot=await prepare(retry)
+        return source??post('file',{path,snapshot,previous},signal)
+      }}
   }
   function modal(label){
     const panel=document.createElement('dialog')
     panel.className='lc-analysis'
     panel.setAttribute('aria-label',label)
     panel.innerHTML='<div class="lc-analysis-bar"><strong>'+esc(label)+'</strong><span class="spacer"></span>'+
-      '<button aria-label="Close" title="Close (Esc)">'+icon('x')+'</button></div><div class="lc-results" role="status">Preparing local index…</div>'
+      '<button aria-label="Close" title="Close (Esc)">'+icon('x')+'</button></div><div class="lc-results" role="status">Loading source…</div>'
     panel.querySelector('button').onclick=()=>panel.close()
     panel.onclose=()=>panel.remove()
     panel.onkeydown=e=>e.stopPropagation()
@@ -105,19 +163,37 @@ export function localGraph({root,post,esc,icon,jump}){
         navigation:navigation(hit.file,host,previous,source)})
     }catch(error){host.textContent=error.message}
   }
+  button.onmousedown=event=>{
+    if((pending||!snapshot)&&event.button===0&&document.activeElement?.matches('.rd-input'))event.preventDefault()
+  }
   button.onclick=async()=>{
+    if(pending)return
     const signal=abort.signal
+    if(impact)return openReport(impact,snapshot,signal)
+    // An early request runs in the background. Even with a warm index, don't
+    // interrupt someone who moved on to a comment while the report was loading.
+    const openNow=!!snapshot
+    pending=true
+    if(!openNow)action('Impact requested','The report will be available here. Keep reviewing.')
+    try{
+      const token=await prepare(true)
+      if(signal.aborted)return
+      action('Impact requested','Finding callers and tests…')
+      const first=await post('impact',{snapshot:token},signal)
+      if(signal.aborted)return
+      pending=false
+      impact=first
+      action('Open Impact','Report ready')
+      if(openNow&&document.activeElement===button)openReport(first,token,signal)
+    }catch(error){
+      if(!signal.aborted&&pending)failed(error)
+    }
+  }
+  function openReport(first,snapshot,signal){
     const panel=modal('Review impact')
     const host=panel.querySelector('.lc-results')
     const labels={symbols:'Changed symbols',tests:'Affected tests',callers:'Callers',possibleConsumers:'Possible via interface',assemblies:'Assemblies',files:'Files',warnings:'Warnings'}
     try{
-      host.dataset.preparing='true'
-      const {snapshot}=await prepare()
-      delete host.dataset.preparing
-      if(signal.aborted||!panel.open)return
-      host.textContent='Finding callers and tests…'
-      const first=await post('impact',{snapshot},signal)
-      if(signal.aborted||!panel.open)return
       const s=first.summary
       const pages=new Map([[0,first]])
       const count=(n,label)=>n+' '+label+(n===1?'':'s')
@@ -161,7 +237,11 @@ export function localGraph({root,post,esc,icon,jump}){
                 if(!more.isConnected)return
                 more.remove()
                 append(pages.get(nextOffset))
-              }catch(error){more.textContent=error.message}
+              }catch(error){
+                if(signal.aborted)return
+                more.textContent='Retry · '+error.message
+                more.disabled=false
+              }
             }
             hits.append(more)
           }
@@ -178,7 +258,8 @@ export function localGraph({root,post,esc,icon,jump}){
       }
       select(s.symbols?'symbols':s.warnings?'warnings':'tests')
     }catch(error){
-      if(!signal.aborted){prepared=null;host.textContent=error.message+' Refresh Changes to retry.'}
+      panel.close()
+      failed(error)
     }
   }
   return {navigation,sync,reset}

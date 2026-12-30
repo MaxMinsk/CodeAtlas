@@ -48,6 +48,33 @@ function defaults(project){
   }
 }
 
+function projectRow(project,index){
+  const {checkout}=project
+  const branch=project.branch||'HEAD'
+  const shared=checkout&&(branch==='HEAD'||branch===checkout.branch)
+  const code=shared?checkout.branch:branch
+  const codeTitle=branch==='HEAD'?'Follow checkout (HEAD)':'Pinned to '+branch
+  const files=checkout&&checkout.count+' '+(checkout.count===1?'file':'files')
+  const disabled=working||!state.git?'disabled':''
+  return `<li class="project" data-project="${index}">
+    <button class="project-open" type="button" ${disabled} aria-label="Open ${escape(project.name)} · Code · ${escape(code)}${shared?' · HEAD':''}">
+      <span class="project-icon">${icon(project.unity?'box':'folder')}</span>
+      <span class="project-data">
+        <span class="project-title"><strong>${escape(project.name)}</strong><span title="Last local change">${lastChange(checkout?.changed)}</span></span>
+        <span class="project-path" title="${escape(project.path)}">${escape(project.path)}</span>
+      </span>
+      <span class="project-branch" title="${escape(codeTitle)}">${icon('git-branch')}<strong>Code</strong><span>${escape(code)}</span>${shared?'<small>HEAD</small>':''}</span>
+    </button>
+    ${checkout?`<button class="project-changes" type="button" data-local ${disabled} title="Review local changes" aria-label="Open ${escape(project.name)} · Changes · ${escape(checkout.branch)} · ${files}">
+      <strong>Changes</strong>${shared?'':'<span>'+escape(checkout.branch)+'</span>'}${files}
+    </button>`:''}
+    <div class="project-actions">
+      <button class="icon-button" type="button" data-edit title="Edit project settings" aria-label="Edit ${escape(project.name)}" ${working?'disabled':''}>${icon('settings')}</button>
+      ${project.linked?'<span class="linked-worktree" title="Linked worktree">'+icon('git-fork')+'</span>':`<button class="icon-button" type="button" data-forget title="Remove from recent projects" aria-label="Remove ${escape(project.name)} from recent projects" ${working?'disabled':''}>${icon('x')}</button>`}
+    </div>
+  </li>`
+}
+
 function renderProjects(){
   const records=orderedProjects(state?.projects??[],checkouts.activity)
   const query=filter.value.trim().toLocaleLowerCase()
@@ -57,24 +84,7 @@ function renderProjects(){
   $('#empty').hidden=!state || !!records.length
   $('#open-folder').disabled=working || !state?.git
   $('#clone').disabled=working || !state?.git
-  projectList.innerHTML=visibleProjects.map((project,index)=>`<li class="project" data-project="${index}">
-    <button class="project-open" type="button" ${working||!state.git?'disabled':''} aria-label="Open ${escape(project.name)}">
-      <span class="project-icon">${icon(project.unity?'box':'folder')}</span>
-      <span class="project-data">
-        <strong>${escape(project.name)}</strong>
-        <span class="project-path" title="${escape(project.path)}">${escape(project.path)}</span>
-      </span>
-      <span class="project-branch" title="${escape((project.checkout?'Checked out · '+project.checkout.branch+'\n':'')+'Code · '+(project.branch==='HEAD'?'Follow checkout':project.branch))}">${icon('git-branch')}<span>${escape(project.checkout?.branch||project.branch||'HEAD')}</span></span>
-    </button>
-    <div class="project-activity">
-      ${project.checkout?.count?`<button data-local title="Review local changes" ${working?'disabled':''}>${project.checkout.count} ${project.checkout.count===1?'file':'files'}</button>`:''}
-      <span title="Last local change">${lastChange(project.checkout?.changed)}</span>
-    </div>
-    <div class="project-actions">
-      <button class="icon-button" type="button" data-edit title="Edit project settings" aria-label="Edit ${escape(project.name)}" ${working?'disabled':''}>${icon('settings')}</button>
-      ${project.linked?'<span class="linked-worktree" title="Linked worktree">'+icon('git-fork')+'</span>':`<button class="icon-button" type="button" data-forget title="Remove from recent projects" aria-label="Remove ${escape(project.name)} from recent projects" ${working?'disabled':''}>${icon('x')}</button>`}
-    </div>
-  </li>`).join('') || (records.length?'<li class="no-matches">No projects match your search.</li>':'')
+  projectList.innerHTML=visibleProjects.map(projectRow).join('') || (records.length?'<li class="no-matches">No projects match your search.</li>':'')
 }
 
 function tools(){
@@ -133,6 +143,11 @@ function editor(meta,saved=null){
   const project={...defaults(meta),...saved,path:meta.path,name:meta.name,github:meta.github??null}
   project.unityRefs??=meta.unityRefs
   const branches=[...new Set([project.branch,...(meta.branches??[]),'HEAD'])]
+  const analysis=project.textOnly?'text':project.unity?'unity':'csharp'
+  const mode=(value,label,help)=>`<label class="toggle">
+    <input type="radio" name="analysis" value="${value}" ${checked(analysis===value)} aria-labelledby="mode-${value}" aria-describedby="help-${value}">
+    <span><strong id="mode-${value}">${label}</strong><small id="help-${value}">${help}</small></span>
+  </label>`
   const seconds=(name,label,value,help)=>`<label class="field"><span>${label}</span><input type="number" name="${name}" value="${escape(value)}" min="0" max="86400" step="1" required><small>${help}</small></label>`
   const toggle=(name,label,help)=>`<label class="toggle"><input type="checkbox" name="${name}" ${checked(project[name])}><span><strong>${label}</strong><small>${help}</small></span></label>`
   const list=(name,label)=>`<label class="field"><span>${label}</span><textarea name="${name}" rows="2" spellcheck="false">${escape((project[name]??[]).join('\n'))}</textarea></label>`
@@ -148,10 +163,11 @@ function editor(meta,saved=null){
         ${seconds('watch','Refresh index (seconds)',project.watch,'0 disables local ref polling.')}
       </div>
       <div class="form-section">
-        <h3>Analysis</h3>
-        <div class="toggle-grid">
-          ${toggle('unity','Unity project','Use assembly definitions for C# analysis.')}
-          ${toggle('textOnly','Text-only indexing','Skip symbol and reference analysis.')}
+        <h3 id="analysis-title">Analysis mode</h3>
+        <div class="analysis-modes" role="radiogroup" aria-labelledby="analysis-title">
+          ${mode('csharp','C#','Resolve C# symbols and references.')}
+          ${mode('unity','Unity','Use Unity assembly definitions for C# analysis.')}
+          ${mode('text','Text only','Search file names and text. Symbol navigation is off.')}
         </div>
         <div class="path-field" data-unity-refs hidden>
           <label class="field"><span>Unity references folder</span><input name="unityRefs" readonly value="${escape(project.unityRefs??'')}" placeholder="Automatic detection"></label>
@@ -187,9 +203,10 @@ function editor(meta,saved=null){
   const fields=form.elements
   const feedback=form.querySelector('.form-message')
   function sync(){
-    form.querySelector('[data-unity-refs]').hidden=!fields.unity.checked
+    const unity=fields.analysis.value==='unity'
+    form.querySelector('[data-unity-refs]').hidden=!unity
     const note=form.querySelector('[data-refs-note]')
-    note.hidden=!fields.unity.checked
+    note.hidden=!unity
     note.textContent=fields.unityRefs.value
       ?'Select the project root containing Assets and Library/Bee, a reference pack or the installed Editor version folder.'
       :'No Library required. CodeAtlas uses Git settings, matching Editor modules and cached package DLLs when Bee is unavailable. See Backend statistics for missing dependencies.'
@@ -197,8 +214,7 @@ function editor(meta,saved=null){
     fields.watchPrs.disabled=fields.offline.checked||fields.noCache.checked||!project.github
     fields.autoFetch.disabled=fields.offline.checked||!project.github
   }
-  fields.unity.addEventListener('change',()=>{if(fields.unity.checked)fields.textOnly.checked=false;sync()})
-  fields.textOnly.addEventListener('change',()=>{if(fields.textOnly.checked)fields.unity.checked=false;sync()})
+  form.querySelector('.analysis-modes').addEventListener('change',sync)
   fields.offline.addEventListener('change',sync)
   fields.noCache.addEventListener('change',sync)
   sync()
@@ -217,10 +233,11 @@ function editor(meta,saved=null){
     const open=event.submitter?.value==='open'
     if(!form.reportValidity() || open&&!state.git)return
     const value=name=>Number(fields[name].value)
+    const unity=fields.analysis.value==='unity'
     const updated={
-      path:project.path,name:project.name,branch:fields.branch.value,github:project.github,unity:fields.unity.checked,
-      unityRefs:fields.unity.checked?fields.unityRefs.value||null:null,
-      textOnly:fields.textOnly.checked,noCache:fields.noCache.checked,offline:fields.offline.checked,
+      path:project.path,name:project.name,branch:fields.branch.value,github:project.github,unity,
+      unityRefs:unity?fields.unityRefs.value||null:null,
+      textOnly:fields.analysis.value==='text',noCache:fields.noCache.checked,offline:fields.offline.checked,
       gitAuth:!fields.gitAuth.disabled&&fields.gitAuth.checked,watch:value('watch'),
       watchPrs:fields.watchPrs.disabled?0:value('watchPrs'),autoFetch:fields.autoFetch.disabled?0:value('autoFetch'),
       maxKiB:value('maxKiB'),includes:lines(fields.includes.value),excludes:lines(fields.excludes.value),defines:lines(fields.defines.value)

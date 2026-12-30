@@ -970,11 +970,21 @@ function branches(){
   }
   void load().then(()=>{if(active())input.focus()})
 }
-let reviewSearch,searchRead
+let reviewSearch,searchRead,workingSearch
 function renderSearchScopes(){
   const target=reviewSearch?.snapshot||status
   const labelText=reviewSearch?.label||(reviewLabel?'PR #'+reviewNumber:revisionBranch||target.stats.branch)
   const summary=$('#searchSnapshot')
+  if(workingSearch){
+    summary.textContent='Changes · Working tree'
+    $('#searchScopes').innerHTML='<button class="scope" data-back-code>'+icon('arrow-left')+'Back to Code</button>'+
+      '<span class="scope active">Local changes</span>'+spacer+btn('dismiss','Close','x')
+    $('#overlay [data-back-code]').onclick=()=>switchSearch(false)
+    const input=$('#overlay .query input')
+    input.placeholder='Search text in changed files'
+    input.setAttribute('aria-label',input.placeholder)
+    return
+  }
   summary.textContent=labelText+' · '+(reviewSearch?.sha||target.sha).slice(0,8)
   const groups=target.preview?['files']:target.stats.documentsOnly?['all','files','text']:['all','symbols','files','text']
   if(target.preview)scope='files'
@@ -986,15 +996,18 @@ function renderSearchScopes(){
   input.placeholder=label
   input.setAttribute('aria-label',label+' · '+scope)
 }
-function search(mode='all',context=null){
+function search(mode='all',context=null,initialQuery){
   if(dialog.open)return
   reviewSearch=context
-  const query=!context&&mode==='text'?fileFind.query():''
+  workingSearch=null
+  const query=initialQuery??(!context&&mode==='text'?fileFind.query():'')
   fileFind.close()
   scope=mode
   dialog.innerHTML='<div id="searchSnapshot"></div><div class="bar" role="group" aria-label="Search scope" id="searchScopes"></div>'+
     '<div class="query">'+icon('search')+'<input type="text" role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false" autocomplete="off"><kbd>Esc</kbd></div>'+
-    '<div id="suggest" role="listbox" aria-label="Search results" hidden></div><div id="searchCount" role="status" aria-atomic="true"></div>'
+    '<div id="suggest" role="listbox" aria-label="Search results" hidden></div><div id="searchCount" role="status" aria-atomic="true"></div>'+
+    '<button id="searchChanges" hidden>Search local changes '+icon('arrow-right')+'</button>'
+  $('#searchChanges').onclick=()=>switchSearch(true)
   if(context)context.snapshot={preview:true,stats:{},pending:true}
   renderSearchScopes()
   dialog.showModal()
@@ -1007,7 +1020,7 @@ function search(mode='all',context=null){
     dialog.removeEventListener('close',releaseSearch)
     clearTimeout(poll)
     lifetime.abort()
-    if(!dialog.open){reviewSearch=null;searchRead?.abort()}
+    if(!dialog.open){reviewSearch=workingSearch=null;searchRead?.abort()}
   }
   dialog.addEventListener('close',releaseSearch)
   input.value=query
@@ -1051,6 +1064,19 @@ function search(mode='all',context=null){
   void check()
 }
 let searchDebounce
+function switchSearch(toLocal){
+  const input=$('#overlay .query input')
+  if(toLocal)workingSearch={query:input.value,scope}
+  else{
+    input.value=workingSearch.query
+    scope=workingSearch.scope
+    workingSearch=null
+  }
+  renderSearchScopes()
+  input.focus()
+  input.select()
+  void updateSearch()
+}
 function resetSearch(){
   searchRead?.abort()
   searchSerial++
@@ -1063,6 +1089,7 @@ function resetSearch(){
   $('#suggest').hidden=true
   $('#suggest').replaceChildren()
   $('#searchCount').textContent=''
+  $('#searchChanges').hidden=true
 }
 function selectSearchResult(i){
   choice=i
@@ -1078,21 +1105,37 @@ async function updateSearch(){
   resetSearch()
   const serial=searchSerial, input=$('#overlay .query input'), q=input.value
   const current=()=>dialog.open&&input.isConnected&&serial===searchSerial
-  let data
+  let data,localResult
   if(reviewSearch?.snapshot.pending){
     $('#searchCount').textContent=reviewSearch.error||'Preparing this revision… File search will be available first.'
     return
   }
   searchRead=new AbortController()
   try{
-    data=reviewSearch?await reviewSearch.results(q,scope,searchRead.signal)
+    if(workingSearch){
+      if(!q.trim()){$('#searchCount').textContent='Search the current contents of changed and untracked files.';return}
+      $('#searchCount').textContent='Searching local changes…'
+      localResult=await local.search(q,searchRead.signal)
+      if(!current())return
+      $('#searchSnapshot').textContent='Changes · Working tree · '+localResult.branch+' · '+localResult.head.slice(0,8)
+      data=localResult.hits.map(hit=>({...hit,kind:'Text',branch:localResult.branch,head:localResult.head}))
+    }else data=reviewSearch?await reviewSearch.results(q,scope,searchRead.signal)
       :await api('search',{q,scope:status.preview?'files':scope})
   }
   catch(error){if(current())$('#searchCount').textContent=error.message;return}
   if(!current())return
   suggestions=data
-  $('#searchCount').textContent=data.length?data.length+' result'+(data.length===1?'':'s')+' · '+scope:
+  const count=$('#searchCount')
+  count.textContent=data.length?data.length+' result'+(data.length===1?'':'s')+' · '+(workingSearch?'local changes':scope):
     q.trim()?'No matches':'Start typing to search the codebase'
+  if(localResult){
+    if(!data.length)count.textContent='No matches in local changes'
+    if(localResult.skipped)count.textContent+=' · '+localResult.skipped+' files skipped'
+    if(localResult.limited)count.textContent+=' · Partial results'
+  }else if(!data.length&&q.trim()&&!reviewSearch&&!reviewLabel&&(!revision||revisionBranch)&&!status.preview&&local.canSearch()){
+    count.textContent='No matches in '+$('#searchSnapshot').textContent+'. Local edits are excluded.'
+    $('#searchChanges').hidden=false
+  }
   if(!data.length)return
   const list=$('#suggest')
   list.innerHTML=data.map((h,i)=>{
@@ -1624,7 +1667,9 @@ Object.assign(handlers,{
     const hit=suggestions[i]
     if(!hit)return
     const context=reviewSearch
+    const original=workingSearch
     dialog.close()
+    if(original)return local.openMatch(hit,()=>search(original.scope,null,original.query))
     if(context)return context.open(hit)
     await openFile(hit.kind==='Text'&&isMarkdown(hit.file)?{...hit,source:true}:hit)
     if(file?.path===hit.file&&!dialog.open&&!reviews.active())(previewing()?mdPreview:code).focus({preventScroll:true})

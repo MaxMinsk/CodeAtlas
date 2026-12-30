@@ -28,19 +28,23 @@ CodeAtlas sends no local comments to GitHub. Check the preview before sharing pr
 
 ### Review another round
 
-Choose **All edits → Mark reviewed** and confirm. CodeAtlas remembers HEAD and the contents of all changed files, including untracked files and files hidden by filters. **Since last review** shows only changes from that point, including subsequent commits on the same branch. Renames appear as a deletion and an addition. **Impact** uses the saved sources as its baseline. The original commit must still be available locally.
+Choose **All edits → Save review snapshot** and confirm. CodeAtlas remembers HEAD and the contents of all changed files, including untracked files and files hidden by filters. **Since last review** shows only changes from that point, including subsequent commits on the same branch. Renames appear as a deletion and an addition. **Impact** uses the saved sources as its baseline. The original commit must still be available locally.
 
-Each worktree and branch keeps one checkpoint in local CodeAtlas app storage. It contains private file contents. Linked files, unresolved conflicts, inputs above the configured file limit and snapshots over 32 MiB are rejected. Use **×** beside **Mark reviewed** to delete the checkpoint. Comments remain available.
+Each worktree and branch keeps one checkpoint in local CodeAtlas app storage. It contains private file contents. Linked files, unresolved conflicts, inputs above the configured file limit and snapshots over 32 MiB are rejected. Use **×** beside **Save review snapshot** to delete the checkpoint. Comments remain available.
 
 The **Local changes** badge counts unread replies in open threads. Choose **Next reply** and **Mark read** to acknowledge an answer. **Resolve** closes the thread separately. While the view is open, CodeAtlas checks for filesystem events every three seconds. It reconciles against Git after 90 seconds and falls back to a 15-second interval without notifications.
 
 Click a C# symbol on the current side of a local diff for actions. Ctrl/Cmd+click jumps to a declaration and Alt/Option+click finds usages. **Staged** uses the Git index. The other comparisons use working files. Changed destinations open in the diff. External locations and removed declarations open in a source preview. Use Refresh after editing to update the snapshot.
 
+If the local index is still building, **Impact** prepares the report in the background. Keep reading or typing, then choose **Open Impact** when ready. **Retry Impact** retries a failed analysis.
+
 Choose **Impact** for a summary of the entire comparison, regardless of the file filter. Inspect changed symbols, callers, assemblies and tests reachable within three static steps. Click a method or test for its source. **Base** identifies results from the previous version. Suggested tests have not been executed by CodeAtlas. Compiler errors, dynamic calls and custom test attributes can limit coverage.
 
 The **Changes** tab between **Code** and **Pull requests** is the compact label for **Local changes**. Scroll **All files** with the current file highlighted, or select **One file** to see one full file at a time. Select **Tree** or **List**, filter paths and navigate with J/K. The layout and scroll mode persist in this browser.
 
-Use **Mark viewed** (V), **Hide viewed** and **Next unread** to track your place. This browser saves marks separately by checkout, branch and comparison mode. Refresh clears stale marks using Git object IDs and working file timestamps and sizes.
+If a search in **Code** finds nothing, **Search local changes** searches the current text of changed and untracked files on the checked-out branch. Select a result to open its line in **Changes**. **Back to search** restores the original Code query and scope. Results are limited to 100 matching lines, 5,000 files and 64 MiB per request. Linked files, binary content, unsupported encodings and files above the smaller of 2 MiB and the configured limit are skipped.
+
+Use **Mark file viewed** (V), **Hide viewed** and **Next unread** to track your place. This browser saves marks separately by checkout, branch and comparison mode. Refresh clears stale marks using Git object IDs and working file timestamps and sizes.
 
 Agents can open a changed file, read pending comments and reply through the [agent CLI](agent.md). Use `comments FILE --history` for three short previews, `comments [FILE] --search TEXT` to find a topic and `comments FILE --thread ID` for one complete discussion. Refresh to see replies immediately. **Outdated** in a local thread means CodeAtlas cannot uniquely match the original snippet in the comparison. Open **Comments** to inspect the old text even after the file leaves the diff. GitHub review threads use GitHub's line information.
 
@@ -135,7 +139,7 @@ Ctrl+click or F12 jumps to a declaration inside the review when possible. Use Al
 
 ### Private PR questions
 
-1. Select up to 20 consecutive lines on one side of the patch and right-click **Ask agent**. Alternatively, click **+** in a PR. New comments default to **GitHub** where publishing is available. Choose **Ask agent**, optionally select up to 20 consecutive lines on either side and click **Save question**. Repeat anywhere in the diff.
+1. Select up to 20 consecutive lines on one side of the patch and right-click **Ask agent**. Alternatively, click **+** in a PR. New comments default to **GitHub** where publishing is available. Choose **Ask agent**, optionally select up to 20 consecutive lines on either side and click **Save privately**. Repeat anywhere in the diff.
 2. In your agent chat for this worktree, say “I'm reviewing a PR. Please answer my questions in CodeAtlas.” Saving a question does not start an agent. The [skill](agent.md#private-pr-questions) uses the open PR or asks you to disambiguate.
 3. Click **pending** or **unread** beside **Agent** to cycle through unanswered questions or new answers. **Reply privately** continues the thread. **Draft GitHub comment** copies only that answer into an editable draft at the first line. Review the text and account before publishing.
 

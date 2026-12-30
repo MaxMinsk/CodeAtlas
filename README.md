@@ -12,14 +12,14 @@ Read C# code, follow calls across Unity assemblies and review GitHub pull reques
 
 1. Install Git and download CodeAtlas above. On macOS drag CodeAtlas into Applications. On Windows run the installer. The desktop app includes .NET. Downloads are public.
 2. In **Projects**, choose **Open folder** or **Clone from GitHub**. Use **Open Code on** to follow the current checkout (`HEAD`) or pin a revision such as `origin/develop`.
-3. For Unity, select **Unity project**. Start with **Unity references folder** empty. Click **Open project** and start browsing while the backend builds the index.
+3. For Unity, select **Analysis mode → Unity**. Start with **Unity references folder** empty. Click **Open project** and start browsing while the backend builds the index.
 
 | Task | Where to start |
 | --- | --- |
 | Find a file or symbol | Ctrl/⌘ K searches the current revision. Ctrl/⌘ F searches the current file or diff. |
 | Follow a method call | Hover for return types. Ctrl/⌘ click jumps to a declaration. Alt/Option click lists usages. |
 | Review a PR | Choose **Pull requests**, filter by author and select a PR or one of its commits. Once **Symbols ready** appears, navigate from the head side of the diff. |
-| Review local edits | Open **Changes**, check **Impact** and use [Copy for agent](docs/git.md#local-review) to share comments. Choose **Mark reviewed** to [compare the next round](docs/git.md#review-another-round). |
+| Review local edits | Open **Changes**, check **Impact** and use [Copy for agent](docs/git.md#local-review) to share comments. Choose **Save review snapshot** to [compare the next round](docs/git.md#review-another-round). |
 | Update the checkout | In **Code**, select the checked-out branch and use [Pull](docs/git.md#pull-the-current-branch) to confirm a fast-forward. |
 | Use a coding agent | Install the [Codex skill](docs/agent.md#install-the-codex-skill) from **Desktop settings → Agent settings** or [run the CLI](docs/agent.md#inspect-work-in-progress). Ask Codex to show your changes, check local comments, find a game entry point or open a project. |
 | Investigate missing references | Open **Backend statistics → Index health** to filter diagnostics. **Agent activity** shows recent graph queries and timings. |

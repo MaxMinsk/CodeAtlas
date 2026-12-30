@@ -2,8 +2,11 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
-## Review usability · unreleased
+## Review usability · 0.14.0
 
+- [x] Keep verified file marks across PR pushes. Filter **Updated** files in PRs and local changes.
+- [x] Resume the last local file and scroll position after restarting. Show the working tree file count on the **Changes** tab.
+- [x] Show indexing work, reuse and elapsed time from the status indicator.
 - [x] Prepare Impact in the background, offer a retry and keep the current line in place while local analysis finishes.
 - [x] Distinguish private PR drafts from confirmed saves and keep them separate from GitHub drafts.
 - [x] Show the pinned Code revision and Changes checkout in Projects. Make C#, Unity and Text only explicit choices.

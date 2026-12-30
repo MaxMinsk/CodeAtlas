@@ -104,7 +104,7 @@ sealed partial class LocalReview(GitSource git,Options options)
         if(r.Branch!=null&&(r.Branch!=state.Branch||r.Head!=state.Head))
             return Error("Checkout changed. Refresh before continuing.");
         if(r.Action is "threads" or "code-add" or "respond")return await Discuss(r,state,token);
-        string basis=await checkout.Basis(state,r.View,r.Target,token);
+        string basis=await checkout.Basis(state.Head,r.View,r.Target,token);
         string path=StorePath(git,state.Branch);
         string key=Path.GetFileNameWithoutExtension(path);
 

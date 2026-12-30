@@ -67,14 +67,22 @@ sealed class WorktreeSnapshot(string head)
             if(git.Resolve("HEAD")!=head)throw new IOException("HEAD moved. Refresh changes.");
             return tree;
         }
-        var tracked=await checkout.Read(token,["diff","--no-renames","--no-ext-diff","--no-textconv","--ignore-submodules=all","--name-only","-z",head,"--"]);
-        var extra=await checkout.Read(token,["ls-files","--others","--exclude-standard","-z"]);
+        // Overlap the two read-only Git scans. A staged deletion recreated on
+        // disk can appear in both lists, so deduplicate before reading files.
+        var lists=await Task.WhenAll(
+            checkout.Read(token,["diff","--no-renames","--no-ext-diff","--no-textconv","--ignore-submodules=all","--name-only","-z",head,"--"]),
+            checkout.Read(token,["ls-files","--others","--exclude-standard","-z"]));
+        var paths=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var list in lists)
+        foreach(var range in list.AsSpan().Split('\0')){
+            token.ThrowIfCancellationRequested();
+            var path=list[range];
+            if(options.Accepts(path)||options.Unity&&CodeIndex.Configuration(path))paths.Add(path);
+        }
         long remaining=256L*1024*1024;
-        foreach(var path in (tracked+"\0"+extra).Split('\0',StringSplitOptions.RemoveEmptyEntries)
-            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        foreach(var path in paths.Order(StringComparer.Ordinal))
         {
             token.ThrowIfCancellationRequested();
-            if(!options.Accepts(path)&&!(options.Unity&&CodeIndex.Configuration(path)))continue;
             if(!GitSource.ValidFilePath(path))throw new InvalidDataException("Unsupported local source path.");
             string? oid=null;
             try
@@ -104,11 +112,26 @@ sealed class WorktreeSnapshot(string head)
     public Dictionary<string,string> Apply(Dictionary<string,string> original,Func<string,bool> select)
     {
         var result=new Dictionary<string,string>(original,StringComparer.Ordinal);
+        bool needsSort=false;
         foreach(var (path,id) in changes)
         {
             if(!select(path))continue;
             if(id==null)result.Remove(path);
-            else result[path]=id;
+            else {
+                needsSort|=!original.ContainsKey(path);
+                result[path]=id;
+            }
+        }
+        // Updating or removing entries preserves the existing iteration
+        // order. Git path order can differ from ordinal (e.g. Unicode), so
+        // verify it before skipping the sort and second dictionary copy.
+        if(!needsSort){
+            string? last=null;
+            foreach(var path in result.Keys){
+                if(StringComparer.Ordinal.Compare(last,path)>0){needsSort=true;break;}
+                last=path;
+            }
+            if(!needsSort)return result;
         }
         return result.OrderBy(p=>p.Key,StringComparer.Ordinal).ToDictionary();
     }

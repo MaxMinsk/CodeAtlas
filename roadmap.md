@@ -2,6 +2,13 @@
 
 The desktop app is the current priority. CodeAtlas is public under the MIT license. The main branch can contain features that are not yet in the [latest release](https://github.com/MaxMinsk/CodeAtlas/releases/latest).
 
+## Local indexing · in progress
+
+- [x] Measure **Changes** with Code on both the checkout and a different branch. Keep a [repeatable benchmark](docs/performance.md#local-changes) for edits, Staged, switching back and restarting.
+- [x] Reuse a compatible committed graph and disk snapshots when the checked-out HEAD differs from Code. Check declarations, calls and usages against a full build.
+- [x] Keep separate working tree and staged revisions. Overlap Git discovery and avoid redundant reads while still checking freshness.
+- [ ] Measure startup, warm edits and peak memory on a large Apple Silicon checkout with Bee. Separate Git discovery, Roslyn work, cache I/O and time blocked by the UI.
+
 ## Review responsiveness · 0.13.1
 
 - [x] Load nearby PR diffs and symbols in the scroll direction, keep the last file in view and place tests last in both layouts.

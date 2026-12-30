@@ -155,9 +155,9 @@ sealed partial class UnityGraph
     }
 
     public UnityGraph(GitSource git, string sha, Options options, Action<UnityHealth>? report=null,
-        UnityGraph? previous=null, string[]? changedPaths=null)
+        UnityGraph? previous=null, string[]? changedPaths=null,bool retainCompilations=false)
     {
-        review=previous!=null;
+        review=previous!=null&&!retainCompilations;
         if (previous is { HasCycles:false } && changedPaths!=null && !changedPaths.Any(Configuration))
         {
             cachedConfig=true;

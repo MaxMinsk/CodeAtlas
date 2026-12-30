@@ -191,6 +191,11 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         Volatile.Write(ref unityHealth,null);
         if(review) PreparePreview(baseline,token);
         IndexPreview? preview = Preview;
+        // When Code is pinned elsewhere, derive the committed checkout tree
+        // from the primary's object IDs once. Keep this snapshot independent
+        // so its own worktree overlay never has to translate two sets of IDs.
+        if(!review && baseline!=null && Current==null)
+            preview=new IndexPreview(git,options,sha,null,baseline);
         string[]? paths=preview?.BaseSha==baseline?.Sha ? preview?.ChangedPaths : null;
         if (paths!=null)
             changes=new(paths.Count(options.Accepts),
@@ -198,12 +203,12 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
                 paths.Count(p=>p.EndsWith(".asmref",StringComparison.OrdinalIgnoreCase)),
                 paths.Count(CodeIndex.Configuration));
         UnityGraph LoadGraph()=>new(git,sha,options,health=>Volatile.Write(ref unityHealth,health),
-            review?baseline?.Unity:null,paths);
+            baseline?.Unity,paths,retainCompilations:!review);
         var unity = options.Unity ? LoadGraph() : null;
         clock=clock with {Graph=elapsed.ElapsedMilliseconds};
         if (!review && !options.Benchmark && !options.Demo && Current==null)
         {
-            preview=new IndexPreview(git,options,sha,unity);
+            preview??=new IndexPreview(git,options,sha,unity);
             if (preview.Blobs.Count>0) Volatile.Write(ref browsing,preview);
         }
         // Review artifacts always refer to the selected branch, never to another

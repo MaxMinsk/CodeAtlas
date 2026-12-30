@@ -64,11 +64,14 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
     }
 
     CodeIndex Load(string sha,CancellationToken token,Action<string,IndexSession?>? report=null){
-        if(main.Current is {} index&&index.Sha==sha)return index;
+        var primary=main.Current;
+        if(primary?.Sha==sha)return primary;
         if(active?.Head.Sha==sha)return active.Head;
-        var job=new IndexSession(git,options,sha,"local","local",true);
+        // A committed HEAD needs a dense graph of its own. A parentless
+        // review bypasses the store and leaves local deltas without a key.
+        var job=new IndexSession(git,options,sha,"local","local");
         report?.Invoke("HEAD",job);
-        job.Publish(sha,null,token);
+        job.Publish(sha,primary,token);
         return job.Current??throw new IOException("Could not index the comparison revision.");
     }
 
@@ -77,13 +80,12 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
         static IResult Stale()=>Results.Conflict(new {error="Local snapshot changed. Refresh Changes."});
         if(r.Action=="prepare"){
             report("Checking checkout",null);
-            var state=await checkout.Current(token);
-            if(state.Head!=r.Head)return Stale();
-            string basis=r.View=="reviewed"?r.Target??"":await checkout.Basis(state,r.View,r.Target,token);
+            if(await checkout.Head(token)!=r.Head)return Stale();
+            string basis=r.View=="reviewed"?r.Target??"":await checkout.Basis(r.Head,r.View,r.Target,token);
             report("Project index",main);
             while(main.Current?.Sha!=r.Head&&main.Target==r.Head&&main.Busy)
                 await Task.Delay(250,token);
-            var head=Load(state.Head,token,report);
+            var head=Load(r.Head,token,report);
             report("Waiting for worktree",null);
             var revision=await worktree(head).Prepare(head,token,r.View=="staged",progress:report);
             if(active?.Revision.Index!=revision.Index||active.View!=r.View||active.Base!=basis||r.View=="unstaged"){
@@ -113,7 +115,7 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
                     changed=changed.Union(saved.Paths);
                     if(saved.Head!=r.Head)changed=changed.Union(git.ChangedPaths(saved.Head,r.Head));
                 }else if(r.View=="unstaged"){
-                    var staged=await new AgentWorktree(git,options).Prepare(view.Head,token,true);
+                    var staged=await worktree(view.Head).Prepare(view.Head,token,true);
                     prior=staged.Index;
                     changed=changed.Union(staged.Paths);
                 }else{

@@ -1,8 +1,9 @@
-// One local revision per server. The primary snapshot and active PRs stay independent.
+// One working copy and one Git index per HEAD. Inspecting staged changes
+// must never replace a pinned working copy.
 sealed class AgentWorktree(GitSource git,Options options)
 {
     readonly SemaphoreSlim gate=new(1);
-    Revision? current;
+    Revision? current,stagedRevision;
     public record Revision(CodeIndex Index,IReadOnlyList<string> Paths,string Cache);
     public async Task<object> Query(AgentQuery query,CodeIndex head,string source,CancellationToken token)
     {
@@ -29,10 +30,11 @@ sealed class AgentWorktree(GitSource git,Options options)
             }
             progress?.Invoke("Reading local edits",null);
             var snapshot=await WorktreeSnapshot.Capture(git,options,head.Sha,token,staged);
+            var previous=staged?stagedRevision:current;
             string cache;
             CodeIndex index;
             if(snapshot.Id==head.Sha){index=head;cache="clean";}
-            else if(current?.Index.Sha==snapshot.Id){index=current.Index;cache="memory";}
+            else if(previous?.Index.Sha==snapshot.Id){index=previous.Index;cache="memory";}
             else{
                 var reader=new GitSource(git.Root){Worktree=snapshot,DesktopStop=token};
                 var job=new IndexSession(reader,options,snapshot.Id,"worktree","local",true);
@@ -45,7 +47,8 @@ sealed class AgentWorktree(GitSource git,Options options)
                 if(check.Id!=snapshot.Id)throw new IOException("Local files changed during indexing. Retry the query.");
             }
             var revision=new Revision(index,snapshot.Paths.ToArray(),cache);
-            if(!staged)current=revision;
+            if(staged)stagedRevision=revision;
+            else current=revision;
             return Report(revision);
         }
         finally{gate.Release();}

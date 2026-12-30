@@ -286,7 +286,7 @@ sealed class AgentCli(AgentOptions request,GitSource git)
             return new {ok=true,current.Branch,current.Head,total=pending.Count,items=page,related};
         }
         var view=request.View();
-        string basis=await local.Basis(current,view,request.Base,default);
+        string basis=await local.Basis(current.Head,view,request.Base,default);
         var files=await local.Files(view,basis,default);
         if(file is {} path)
         {

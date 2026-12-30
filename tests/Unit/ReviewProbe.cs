@@ -186,6 +186,27 @@ internal static class ReviewProbe
             {
                 foreach (int workers in new[] { 1, 2, 4, 8 }) Update(workers, true, false);
                 Update(4, false, false);
+                if (body && batch && !crossAssembly)
+                {
+                    // Changes may need an independent, dense HEAD while Code
+                    // stays on another commit. Exercise both publication paths.
+                    var options = Options.Parse(["--repo", root.FullName, "--unity", "--offline",
+                        "--cache-dir", Path.Combine(root.FullName, ".cache")]);
+                    var primary = new IndexSession(git, options, basis, "develop", "test");
+                    primary.Publish(basis);
+                    var digest = IndexProbe.Digest(primary.Current!);
+                    foreach (var expected in new[] { "partial", "hit" })
+                    {
+                        var checkout = new IndexSession(git, options, head, "local", "test");
+                        checkout.Publish(head, primary.Current);
+                        var index = checkout.Current!;
+                        if (index.IsOverlay || index.CacheIdentity == null || index.Incremental?.Mode != expected)
+                            throw new InvalidOperationException($"Expected {expected} dense checkout graph");
+                        Verify(index, index.Unity!);
+                        if (IndexProbe.Digest(primary.Current!) != digest)
+                            throw new InvalidOperationException("Checkout changed the primary graph");
+                    }
+                }
                 if (body)
                 {
                     // A disk snapshot has no live Roslyn compilations.

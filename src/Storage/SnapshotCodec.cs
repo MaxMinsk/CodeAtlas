@@ -150,7 +150,7 @@ sealed partial class CodeIndex
             Indexed=new DateTimeOffset(r.ReadInt64(),TimeSpan.Zero),
             Seconds=r.ReadDouble(), Skipped=r.ReadInt32(), Errors=r.ReadInt32(),
             References=r.ReadInt64(),
-            History=git.History(sha)
+            History=git.History(sha,parent)
         };
         string diagnostics=r.ReadString(), errors=r.ReadString();
         index.Diagnostics=diagnostics.Length>0 ? JsonSerializer.Deserialize<ErrorGroup[]>(diagnostics)! : parent!.Diagnostics;

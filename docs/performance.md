@@ -2,6 +2,47 @@
 
 The backend indexes committed C# files using Roslyn. It processes bounded batches of files in parallel and merges declarations and edges in file order. The default limit per full index is half the logical CPUs, rounded down and clamped to 1–4. Override it with `--index-workers 1` through `--index-workers 16`. Partial updates that reuse a graph still run sequentially.
 
+## Local changes
+
+The **Changes** view uses the checked-out HEAD even when **Code** shows another branch. Previously that case created a parentless review. It could miss both the primary snapshot cache and incremental binding, then had no committed cache identity for local deltas. The backend now loads or builds a separate committed graph, using the open branch as a seed when compatible. Keeping its symbol IDs independent lets local edits use a single overlay.
+
+Working files and Staged each retain one revision per live HEAD. This can consume more memory when both are open. Reopening a view still reads Git and checks the current contents. A new revision is checked again after indexing. Public API changes, compiler settings, missing baselines and non-Unity projects can still require wider analysis.
+
+### Reproduce the comparison
+
+Build the earlier revision separately, then run from the current checkout. Omit the final argument to test only the current build.
+
+```sh
+dotnet build -c Release -o .atlas/current
+node tests/local-index.mjs .atlas/current/CodeAtlas.dll 2000 4 /path/to/previous/CodeAtlas.dll
+```
+
+The fixture adds two files to the requested number of callers. It starts separate servers for each build, alternates their order, and keeps separate cache directories per build and scenario. It times the local graph preparation request after Code is ready, excluding server startup, diff rendering and Impact queries. Every sample also checks the text, declaration and incoming reference outside the timed interval. The first run per scenario uses an empty cache, later runs reuse the same committed and staged content with distinct working edits.
+
+### Changes preparation
+
+Windows, Release, `DOTNET_PROCESSOR_COUNT=4`, 2,002 C# files across 22 synthetic Unity assemblies. Medians in milliseconds for four paired launches per scenario against revision `0a5d503`. Rows shared by both scenarios combine all eight pairs. Timings include freshness checks. They do not predict the first project index or a specific Mac's performance.
+
+| Request | Before | After | Time saved |
+| --- | ---: | ---: | ---: |
+| First local edit per process, Code on a different branch | 2,788 | 1,127 | 60% |
+| First local edit per process, Code follows HEAD | 1,138 | 801 | 30% |
+| Edit the method body again | 652 | 383 | 41% |
+| Reopen the same working copy | 313 | 191 | 39% |
+| Switch to Staged | 527 | 335 | 36% |
+| Reopen Staged | 550 | 190 | 65% |
+| Return to the working copy | 335 | 200 | 40% |
+
+### Git discovery
+
+The working tree scan overlaps the tracked diff with untracked file discovery and filters paths before sorting. The table shows Windows medians over 24 runs per version for this step alone, including the HEAD check.
+
+| Tracked filler files | Unrelated untracked files | Before | After |
+| ---: | ---: | ---: | ---: |
+| 40 | 8 | 182 ms | 124 ms |
+| 14,000 | 3,000 | 336 ms | 275 ms |
+| 100 | 18,000 | 321 ms | 265 ms |
+
 ## Large assemblies
 
 Starting with 2,000 syntax trees in **one assembly**, CodeAtlas produces semantic tokens and edges first, then requests diagnostics once for the compilation. It groups errors by source tree in file order. Smaller assemblies keep per-file diagnostics. The threshold uses the size of each compilation, independent of the total repository size.

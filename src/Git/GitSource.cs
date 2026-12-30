@@ -239,6 +239,12 @@ sealed class GitSource
     public IEnumerable<(string Path,byte[]? Bytes)> ReadBlobBytes(Dictionary<string,string> entries, int maxKiB, long budget=long.MaxValue)
     {
         if(entries.Count==0)yield break;
+        // Local-only batches need no cat-file process. Apply the same limits.
+        if(Worktree is {} local&&entries.Values.All(local.Contains)){
+            var memory=new GitBlobBatch(Stream.Null,maxKiB,budget);
+            foreach(var (path,id) in entries)yield return (path,memory.Local(local.Read(id)));
+            yield break;
+        }
         var info = StartInfo("cat-file","--batch","--buffer");
         info.StandardInputEncoding = new UTF8Encoding(false);
         using var proc = Process.Start(info)!;
@@ -511,7 +517,8 @@ sealed class GitSource
         Commit("Sofia Rossi", 14, "Account for armor when calculating damage");
     }
 
-    public Revision[] History(string sha) =>
+    public Revision[] History(string sha,CodeIndex? basis=null) =>
+        basis!=null&&Worktree?.Id==sha&&Worktree.Head==basis.Sha ? basis.History :
         Run("log", "-30", "--format=%h%x09%an%x09%as%x09%s", GitRevision(sha), "--").Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(line => line.Split('\t', 4)).Select(p => new Revision(p[0],p[1],p[2],p[3])).ToArray();
 

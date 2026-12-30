@@ -38,21 +38,24 @@ sealed class LocalCheckout(GitSource git)
         }
     }
 
+    public async Task<string> Head(CancellationToken token) =>
+        (await Read(token,["rev-parse","--verify","HEAD"],128)).Trim();
+
     public async Task<State> Current(CancellationToken token)
     {
-        var lines=(await Read(token,["rev-parse","--verify","HEAD"],128)).Trim();
+        var lines=await Head(token);
         var branch=(await Read(token,["rev-parse","--symbolic-full-name","HEAD"],8192)).Trim();
         return new(branch.StartsWith("refs/heads/",StringComparison.Ordinal)?branch[11..]:"detached@"+lines[..8],lines);
     }
 
-    public async Task<string> Basis(State state,string view,string? target,CancellationToken token)
+    public async Task<string> Basis(string head,string view,string? target,CancellationToken token)
     {
-        if(view!="branch")return state.Head;
+        if(view!="branch")return head;
         target=target?.Trim();
         if(string.IsNullOrWhiteSpace(target)||target.StartsWith('-')||target.Length>1024||target.Any(char.IsControl))
             throw new InvalidDataException("Choose a local branch or remote-tracking ref.");
         var sha=(await Read(token,["rev-parse","--verify","--end-of-options",target+"^{commit}"],128)).Trim();
-        return (await Read(token,["merge-base",sha,state.Head],128)).Trim();
+        return (await Read(token,["merge-base",sha,head],128)).Trim();
     }
 
     public async Task<string> SuggestedBase(State state,CancellationToken token)

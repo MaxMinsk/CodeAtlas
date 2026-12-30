@@ -28,7 +28,7 @@ sealed class IndexPreview
             ChangedPaths=paths;
             BaseSha=basis.Sha;
         }
-        History=git.History(sha);
+        History=git.History(sha,basis);
     }
     private readonly ConcurrentDictionary<string,SourceFile> scanned = new();
     public bool Scanned(string path) => scanned.ContainsKey(path);

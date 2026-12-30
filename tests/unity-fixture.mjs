@@ -28,10 +28,10 @@ export function unityFixture(atlas){
     write('Assets/'+name+'/'+name+'.asmdef',{name,references,autoReferenced:false})
   }
 
-  async function withServer(args,run){
+  async function withServer(args,run,{dll=atlas,cache='cache'}={}){
     const port=String(await testPort())
-    const child=spawn('dotnet',[atlas,'--repo',repo,'--unity','--max-kib','2',
-      '--port',port,'--cache-dir',join(workspace,'cache'),...args],{windowsHide:true})
+    const child=spawn('dotnet',[dll,'--repo',repo,'--unity','--max-kib','2',
+      '--port',port,'--cache-dir',join(workspace,cache),...args],{windowsHide:true})
     let log='', spawnError
     const exited=new Promise(resolve=>child.once('close',resolve))
     child.on('error',error=>{spawnError=error})

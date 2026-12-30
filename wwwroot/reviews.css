@@ -45,7 +45,7 @@ header .nav{margin-left:auto}
 .rv-trail,.rv-filterbar{display:flex;flex:none;align-items:center;gap:6px;padding:3px 9px;background:var(--bar);border-top:1px solid var(--line);color:#c7d1df;font-size:12px}
 .rv-filterbar{flex-wrap:wrap}
 .rv-filterbar button,.rv-trail button{max-width:46%;padding:3px 7px;gap:5px;color:#aacbff}
-.rv-filterbar :is([data-rv=clear-query],[data-rv=show-viewed]){background:#34445f;color:#d5e5ff;border-radius:10px}
+.rv-filterbar :is([data-rv=clear-query],[data-rv=show-viewed],[data-rv=clear-updated]){background:#34445f;color:#d5e5ff;border-radius:10px}
 .rv-filterbar button:hover,.rv-trail button:hover{background:#414b60}
 .rv-diff.rv-no-match>*{display:none!important}
 .rv-diff.rv-no-match:before{content:"No matching files";display:block;text-align:center;margin-top:15vh;color:var(--muted)}
@@ -231,6 +231,9 @@ button.rv-current,button.rv-current:hover{background:#2d405d;border-left-color:#
 .rv-files .rv-read strong{color:#a8b8b2}
 .rv-file-row{display:flex;align-items:center}
 .rv-file-row [data-rvfile]{flex:1;min-width:0}
+.rv-updated{flex:none;font-size:11px;color:#f4c484;background:#4a3929;padding:1px 4px;border-radius:4px}
+:is(.rv-filesbar,.lc-file-filters) [data-rv=updated]{color:#f4c484;border:1px solid #715533;font-size:12px;white-space:nowrap}
+:is(.rv-filesbar,.lc-file-filters) [data-rv=updated][aria-pressed=true]{color:#ffe4bd;background:#624729;border-color:#ca9b5c}
 .rv-file-row:has(.rv-current){border-radius:5px;background:#2d405d}
 .rv-file-row .rv-check{width:26px;min-height:30px;justify-content:center;padding:0;border:none}
 .rv-check svg{border-radius:3px;border:1px solid #838b99;stroke:transparent}
@@ -459,8 +462,8 @@ header #indexed{max-width:14vw;overflow:hidden}
 
 .rv-file-options,.rv-agent-progress{display:flex;align-items:center;gap:4px}
 .rv-file-options{margin-bottom:5px;flex:none}
-.rv-files .rv-file-options [data-rv=hide-viewed]{margin:0;white-space:nowrap;padding-inline:6px}
-.rv-file-options .rv-discussions{min-width:0;flex:1;height:26px;font-size:12px;padding:0 3px;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:5px}
+.rv-files .rv-file-options [data-rv=hide-viewed]{width:auto;margin:0;white-space:nowrap;padding-inline:6px}
+#reviews .rv-file-options .rv-discussions{min-width:0;flex:1;height:26px;font-size:12px;padding:0 3px;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:5px}
 .rv-agent-progress{padding:0 5px 0 8px;border-radius:6px;border:1px solid var(--border);background:#8372da12;color:#bbafff;white-space:nowrap}
 .rv-agent-progress[hidden],.rv-agent-progress button[hidden]{display:none}
 .rv-summary-top .rv-agent-progress button{padding:4px;color:var(--text);font-size:12px}

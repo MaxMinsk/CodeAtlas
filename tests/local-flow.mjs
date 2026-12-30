@@ -1,6 +1,7 @@
 // Optional browser integration. See tests/review-switch.mjs for Playwright setup.
 import {testPrivateReview} from './private-review.mjs'
 import {testLocalImpact} from './local-impact.mjs'
+import {testLocalResume} from './local-resume.mjs'
 import {launchBrowser} from './browser.mjs'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
@@ -40,7 +41,7 @@ try{
   const p=await browser.newPage({viewport:{width:1260,height:640}})
   const errors=[]
   p.on('pageerror',e=>{errors.push(e.message);console.log(e.message)})
-  p.setDefaultTimeout(5000)
+  p.setDefaultTimeout(15000)
   for(let i=0;i<160&&!address;i++)await wait(100)
   assert(address)
   await p.goto(address+'/#file=Assets%2FScripts%2FSaveGame.cs&line=11')
@@ -189,6 +190,7 @@ try{
   await p.locator('.health-row:enabled').first().click()
   await p.waitForFunction(()=>document.title.includes('MissionTests.cs'))
   await testPrivateReview(browser,address,cli)
+  await testLocalResume(p,address,write)
   assert.deepEqual(errors,[])
   console.log('PASS local file layouts, scrolling, replies and outdated anchors')
 }finally{

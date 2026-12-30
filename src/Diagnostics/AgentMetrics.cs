@@ -97,6 +97,13 @@ sealed class AgentMetrics:IDisposable
         return new Timer(metrics,stage);
     }
     long Ms(Stage stage)=>ticks[(int)stage]*1000/Stopwatch.Frequency;
+    // Changes needs just the durations for this prepare request, including
+    // any additional work to load a checkout different from the Code tab.
+    public static object? PrepareTimings()=>Current.Value is {} m ? new {
+        elapsedMs=(long)Stopwatch.GetElapsedTime(m.start).TotalMilliseconds,
+        discoveryMs=m.Ms(Stage.Discovery),indexMs=m.Ms(Stage.Index),waitMs=m.Ms(Stage.Wait),
+        analysisMs=m.Ms(Stage.Analysis),cacheReadMs=m.Ms(Stage.Cache)
+    } : null;
     // Inclusive durations. Git can run inside discovery, and cache reads inside indexing.
     object Timing()=>new {elapsedMs=(long)Stopwatch.GetElapsedTime(start).TotalMilliseconds,
         gitMs=Ms(Stage.Git),gitCalls,discoveryMs=Ms(Stage.Discovery),captures,cacheReadMs=Ms(Stage.Cache),

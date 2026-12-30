@@ -1,5 +1,6 @@
 import {symbolActions} from './review-navigation.js'
 import {renderDiff} from './diff.js'
+import {indexSummary,milliseconds} from './backend-panels.js'
 
 // One preparation request for all mounted diffs. Numeric IDs never cross revisions.
 export function localGraph({root,post,esc,icon,jump}){
@@ -8,7 +9,28 @@ export function localGraph({root,post,esc,icon,jump}){
   const button=root.querySelector('[data-impact]')
   const progress=root.querySelector('.lc-index')
   const status=root.querySelector('.lc-impact-status')
+  const summary=root.querySelector('[data-index-summary]')
+  const details=root.querySelector('#lc-index-details')
   const hint=button.title
+  function clearSummary(){
+    details.hidePopover?.()
+    summary.hidden=true
+    details.replaceChildren()
+  }
+  function showSummary({fileWork,headWork,timings}){
+    if(!fileWork||!timings)return
+    function section(label,work){
+      const {files,source}=indexSummary(work)
+      return '<div><b>'+label+'</b><span>'+esc(source)+'</span></div><p>'+esc(files)+
+        (work.skipped?' · '+work.skipped.toLocaleString()+' skipped':'')+'</p>'
+    }
+    const {elapsedMs,discoveryMs,indexMs,analysisMs,cacheReadMs,waitMs}=timings
+    const stages=[['Read local edits',discoveryMs],['Index',indexMs],['Index · Cache read',cacheReadMs],['Index · Analysis',analysisMs],['Waiting',waitMs]]
+    details.innerHTML='<div><b>Indexing summary</b><time>'+milliseconds(elapsedMs)+'</time></div>'+
+      section(view==='staged'?'Staged edits':'Working tree',fileWork)+(headWork?section('HEAD',headWork):'')+
+      '<dl>'+stages.filter(([,ms],i)=>i<2||ms>0).map(([name,ms])=>'<dt>'+name+'</dt><dd>'+milliseconds(ms)+'</dd>').join('')+'</dl>'
+    summary.hidden=false
+  }
   function describe(){
     const label=button.querySelector('span').textContent
     const details=[status.textContent,progress.hidden?'':progress.title].filter(Boolean).join(' · ')
@@ -30,6 +52,7 @@ export function localGraph({root,post,esc,icon,jump}){
     scope=prepared=snapshot=impact=prepareError=null
     pending=false
     progress.hidden=true
+    clearSummary()
     action('Impact')
     button.disabled=true
     for(const panel of root.querySelectorAll('.lc-analysis[open]'))panel.close()
@@ -53,9 +76,11 @@ export function localGraph({root,post,esc,icon,jump}){
   function failed(error){
     prepared=snapshot=impact=null
     pending=false
+    clearSummary()
     action('Retry Impact','Analysis failed. '+error.message)
   }
   async function prepareWithProgress(signal){
+    clearSummary()
     const progressId=crypto.randomUUID().replaceAll('-','')
     const started=performance.now()
     const bar=progress.querySelector('progress'),time=progress.querySelector('time')
@@ -89,6 +114,7 @@ export function localGraph({root,post,esc,icon,jump}){
       signal.throwIfAborted()
       snapshot=ready.snapshot
       progress.hidden=true
+      showSummary(ready)
       if(!pending)action('Impact')
       for(const host of root.querySelectorAll('.rd-host')){
         const reload=waiting.get(host)

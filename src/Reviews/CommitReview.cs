@@ -195,7 +195,7 @@ static class CommitReview
         var positions = new Dictionary<string, int>(StringComparer.Ordinal);
         int size = 1024;
         bool truncated = false;
-        using var records = git.ReadNulFields([..DiffArgs(hash, parent, true), "--raw", "--numstat", "-z", "--"])
+        using var records = git.ReadNulFields([..DiffArgs(hash, parent, true), "--raw", "--no-abbrev", "--numstat", "-z", "--"])
             .GetEnumerator();
         while (records.MoveNext())
         {
@@ -206,7 +206,7 @@ static class CommitReview
                 var oldPath = Next(records);
                 var path = kind == 'R' ? Next(records) : oldPath;
                 if (requestedPath != null && path.Value != requestedPath) continue;
-                int weight = 256 + 2 * (path.Value.Length + (kind == 'R' ? oldPath.Value.Length : 0));
+                int weight = 288 + 2 * (entry.Length + path.Value.Length + (kind == 'R' ? oldPath.Value.Length : 0));
                 if (truncated || size + weight > MapBudget || path.Truncated || oldPath.Truncated)
                 {
                     truncated = true;
@@ -215,7 +215,9 @@ static class CommitReview
                 string status = kind switch { 'A' => "added", 'D' => "removed", 'R' => "renamed", _ => "modified" };
                 size += weight;
                 positions.Add(path.Value, files.Count);
-                files.Add(new(path.Value, kind == 'R' ? oldPath.Value : null, status, 0, 0));
+                // Both full object IDs and modes identify the exact comparison
+                // before the UI requests any of the lazy file patches.
+                files.Add(new(path.Value, kind == 'R' ? oldPath.Value : null, status, 0, 0, ContentId:entry));
             }
             else
             {

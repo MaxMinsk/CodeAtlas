@@ -117,7 +117,7 @@ sealed class LocalCheckout(GitSource git)
          ..(view=="staged"?new[]{"--cached"}:Array.Empty<string>()),
          ..(view=="unstaged"?Array.Empty<string>():new[]{basis})];
 
-    public async Task<Entry[]> Files(string view,string basis,CancellationToken token,string? pathFilter=null,string? previousFilter=null)
+    public async Task<Entry[]> Files(string view,string basis,CancellationToken token,string? pathFilter=null,string? previousFilter=null,bool includeVersions=true)
     {
         string[] paths=pathFilter==null?[]:previousFilter==null?[pathFilter]:[pathFilter,previousFilter];
         // Raw records include index object IDs. Unstaged destinations have a
@@ -125,7 +125,7 @@ sealed class LocalCheckout(GitSource git)
         var fields=(await Read(token,[..Diff(view,basis),"--raw","--no-abbrev","-z","--",..paths])).Split('\0');
         string Version(string path,string record)
         {
-            if(view=="staged"||pathFilter!=null)return record;
+            if(!includeVersions||view=="staged"||pathFilter!=null)return record;
             var file=new FileInfo(Path.Join(git.Root,path));
             try{return file.Exists?$"{record}:{file.LastWriteTimeUtc.Ticks}:{file.Length}":record;}
             catch(Exception e) when(e is IOException or UnauthorizedAccessException){return record;}

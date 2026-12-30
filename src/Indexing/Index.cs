@@ -30,6 +30,14 @@ sealed partial class CodeIndex(string sha)
     public Dictionary<string,string>? Tree { get; set; }
     public IndexPreview? Preview { private get; set; }
     public Dictionary<string,SourceFile> Files { get; private init; } = [];
+    // Per build only. A restored snapshot starts with zero work, and a
+    // second request for the live graph must not replay its original build.
+    private int reindexed;
+    public object FileWork(string cache)
+    {
+        int reindexedFiles=cache is "memory" or "clean" or "pinned" ? 0 : reindexed;
+        return new { cache,reindexedFiles,reusedFiles=Files.Count-reindexedFiles,Skipped };
+    }
     public bool DocumentsOnly => files.Count==0 || !files[0].Path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase);
     public List<SymbolEntry> Symbols { get; private init; } = [];
     public Revision[] History { get; private set; } = [];
@@ -132,6 +140,7 @@ sealed partial class CodeIndex(string sha)
                 index.Analyze(trees,options,unity,progress,diagnostics);
             }
         }
+        index.reindexed = index.Files.Count;
         index.Indexed = DateTimeOffset.UtcNow;
         index.Seconds = Math.Round(time.Elapsed.TotalSeconds,2);
         index.References = index.Symbols.Sum(s => (long)s.Usages.Count);
@@ -163,6 +172,9 @@ sealed partial class CodeIndex(string sha)
 
     private void Bind(CSharpCompilation[] compilations, int total, Action<Stage> progress, ErrorSummary diagnostics, Reuse? reuse, UnityGraph? unity, int workers)
     {
+        // Both passes visit the same files. Their shared total excludes
+        // context-only trees and includes any unchanged callers we rebind.
+        if (reuse!=null) reindexed+=total;
         var bySymbol = new Dictionary<ISymbol,SymbolEntry>(SymbolEqualityComparer.Default);
         var declarations = new Dictionary<(SyntaxTree,int),ISymbol>();
         Hit At(Location location, string label, string kind, int? id)

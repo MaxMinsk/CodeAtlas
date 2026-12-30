@@ -63,16 +63,16 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
         });
     }
 
-    CodeIndex Load(string sha,CancellationToken token,Action<string,IndexSession?>? report=null){
+    (CodeIndex Index,string? Cache) Load(string sha,CancellationToken token,Action<string,IndexSession?>? report=null){
         var primary=main.Current;
-        if(primary?.Sha==sha)return primary;
-        if(active?.Head.Sha==sha)return active.Head;
+        if(primary?.Sha==sha)return (primary,null);
+        if(active?.Head.Sha==sha)return (active.Head,null);
         // A committed HEAD needs a dense graph of its own. A parentless
         // review bypasses the store and leaves local deltas without a key.
         var job=new IndexSession(git,options,sha,"local","local");
         report?.Invoke("HEAD",job);
         job.Publish(sha,primary,token);
-        return job.Current??throw new IOException("Could not index the comparison revision.");
+        return (job.Current??throw new IOException("Could not index the comparison revision."),job.DiskStatus.State);
     }
 
     async Task<IResult> Handle(Request r,CancellationToken token,Action<string,IndexSession?> report)
@@ -83,9 +83,11 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
             if(await checkout.Head(token)!=r.Head)return Stale();
             string basis=r.View=="reviewed"?r.Target??"":await checkout.Basis(r.Head,r.View,r.Target,token);
             report("Project index",main);
-            while(main.Current?.Sha!=r.Head&&main.Target==r.Head&&main.Busy)
-                await Task.Delay(250,token);
-            var head=Load(r.Head,token,report);
+            using(AgentMetrics.Measure(AgentMetrics.Stage.Wait)){
+                while(main.Current?.Sha!=r.Head&&main.Target==r.Head&&main.Busy)
+                    await Task.Delay(250,token);
+            }
+            var (head,headCache)=Load(r.Head,token,report);
             report("Waiting for worktree",null);
             var revision=await worktree(head).Prepare(head,token,r.View=="staged",progress:report);
             if(active?.Revision.Index!=revision.Index||active.View!=r.View||active.Base!=basis||r.View=="unstaged"){
@@ -93,7 +95,9 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
                 baseline=null;
                 paths=null;
             }
-            return Results.Ok(new {snapshot=active.Token,sha=revision.Index.Sha,revision.Cache,basis});
+            return Results.Ok(new {snapshot=active.Token,sha=revision.Index.Sha,revision.Cache,basis,
+                fileWork=revision.Index.FileWork(revision.Cache),headWork=headCache==null?null:head.FileWork(headCache),
+                timings=AgentMetrics.PrepareTimings()});
         }
         if(active is not {} view||view.Token!=r.Snapshot||view.Head.Sha!=r.Head||view.View!=r.View)return Stale();
         if(r.Action=="impact"){
@@ -105,7 +109,7 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
                     var state=await checkout.Current(token);
                     var saved=review.SavedSources(state.Branch,view.Base);
                     if(saved==null||state.Head!=r.Head)return Stale();
-                    prior=Load(saved.Head,token);
+                    prior=Load(saved.Head,token).Index;
                     if(saved.Id!=saved.Head){
                         var reader=new GitSource(git.Root){Worktree=saved,DesktopStop=token};
                         var job=new IndexSession(reader,options,saved.Id,"last review","local",true);
@@ -119,7 +123,7 @@ sealed class LocalGraph(GitSource git,Options options,IndexSession main,Func<Cod
                     prior=staged.Index;
                     changed=changed.Union(staged.Paths);
                 }else{
-                    prior=Load(view.Base,token);
+                    prior=Load(view.Base,token).Index;
                     if(view.Base!=r.Head)changed=changed.Union(git.ChangedPaths(view.Base,r.Head));
                 }
                 paths=changed.Where(p=>!prior.Files.TryGetValue(p,out var a)||!view.Revision.Index.Files.TryGetValue(p,out var b)||

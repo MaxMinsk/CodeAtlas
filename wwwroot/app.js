@@ -1,4 +1,4 @@
-import {indexHealth,agentActivity} from './backend-panels.js'
+import {indexHealth,agentActivity,indexSummary,milliseconds} from './backend-panels.js'
 import {projectMenu} from './projects.js'
 import {desktop} from './desktop.js'
 import {readRepositorySetting} from './repository-settings.js'
@@ -1805,7 +1805,7 @@ function updateView(update){
   const avoided=apiReused?'<div>API unchanged · '+number(apiReused)+' dependent '+(apiReused===1?'assembly':'assemblies')+' skipped</div>':''
   const scope=reusedFilesInAssembly?'<div>Analyzed '+number(changedFiles)+(changedFiles===1?' file':' files')+
     ' · '+number(reusedFilesInAssembly)+' reused in '+(rebuilt===1?'the same assembly':'updated assemblies')+'</div>':info
-  const action=reusedFilesInAssembly?(rebuilt===1?' assembly updated':' assemblies updated'):' rebuilt'
+  const action=(rebuilt===1?' assembly':' assemblies')+(reusedFilesInAssembly?' updated':' rebuilt')
   return '<div>'+label+base+' · '+number(rebuilt)+action+' · '+number(reused)+' reused</div>'+scope+avoided
 }
 function rebuildView(reason,changes,label='Full index'){
@@ -1862,9 +1862,12 @@ function statsPanel(compactView=false){
   const ratio=p.total?Math.floor(p.done*1000/p.total)/10:0
   const detail=p.number===3?number(p.total)+' files':p.number===4?'Saving to disk':p.total?
     phase+' · '+number(p.done)+' / '+number(p.total)+' files ('+number(ratio)+'%)':'Scanning Git tree'
+  const work=s.fileWork&&indexSummary(s.fileWork)
+  const elapsed=work&&s.timings?milliseconds(s.timings.elapsedMs):duration(s.elapsed)
   const summary=`<div class="teleTitle">${icon('layers')}<strong>${esc(s.name)}</strong><span>${esc(s.branch)} · ${s.target.slice(0,7)}</span></div>
-    <div class="flexStats"><h2>${title}</h2><strong>${duration(s.elapsed)}</strong></div>
-    ${waiting||loading||s.error?'':`<div class="stages">${steps}</div>
+    <div class="flexStats"><h2>${title}</h2><strong>${elapsed}</strong></div>
+    ${work?`<div class="flexStats"><strong>${esc(work.files)}</strong><span>${esc(work.source)}</span></div>`:
+      waiting||loading||s.error?'':`<div class="stages">${steps}</div>
     <progress aria-label="Overall file passes" max="100" value="${s.overall}"></progress>
     <div class="flexStats"><span>${detail}</span><strong>Overall · ${number(s.overall)}%</strong></div>`}
     ${s.error?'<div class="warn">'+esc(s.error)+'</div>':''}

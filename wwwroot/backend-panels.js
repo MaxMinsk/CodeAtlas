@@ -1,4 +1,10 @@
 const count=(n,label,plural=label+'s')=>n.toLocaleString()+' '+(n===1?label:plural)
+export const milliseconds=n=>n>=1000?(n/1000).toFixed(2)+' s':n+' ms'
+export function indexSummary({cache,reindexedFiles,reusedFiles}){
+  const source={hit:'Disk cache hit',memory:'Memory cache hit',clean:'Using HEAD',reused:'Index unchanged',
+    saved:'Disk cache miss · saved',disabled:'Cache disabled',unavailable:'Cache unavailable'}[cache]||'Cache miss'
+  return {source,files:count(reindexedFiles,'file')+' reindexed · '+reusedFiles.toLocaleString()+' reused'}
+}
 function panel(modal,dialog,title,content){
   modal(title,'<section class="backend-panel"><div class="backend-head"><button data-action="status">← Backend statistics</button><span role="status">Loading…</span></div>'+content+'</section>')
   dialog.scrollTop=0
@@ -63,7 +69,7 @@ export function indexHealth({api,modal,dialog,esc,openFile,sha}){
 export function agentActivity({api,modal,dialog,esc}){
   const host=panel(modal,dialog,'Agent activity','<p class="backend-note">Live graph queries and local review · last 16 requests · overlapping timings</p><div class="backend-rows"></div>')
   const rows=host.querySelector('.backend-rows'),label=host.querySelector('[role=status]')
-  const ms=n=>n>=1000?(n/1000).toFixed(2)+' s':n+' ms'
+  const ms=milliseconds
   async function update(){
     if(!host.isConnected||!dialog.open)return
     try{

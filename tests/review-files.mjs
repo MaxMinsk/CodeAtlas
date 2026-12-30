@@ -30,6 +30,7 @@ try{
   files[1].patch='@@ -1 +1,3 @@\n-    var reward = 10;\n+    var reward = 12;\n+    Apply(reward);\n+    Save(reward);'
   files[1].additions=3
   const oldCommit='c'.repeat(40)
+  const commit={sha:oldCommit,message:'Earlier rewards',author:'Mia Chen',date:'2026-12-10'}
   let requestedRevision
   const review={pull,body:'',base:'develop',head:'feature/rewards',headSha:'b'.repeat(40),files,
     canComment:true,reviewer:'Noah',accountId:'fixture',comments:[
@@ -45,6 +46,8 @@ try{
     if(path==='/api/pulls')return route.fulfill({json:{repository:repo,accountId:'fixture',source:'github',
       list:{items:[pull],total:1,authors:[pull.author]}}})
     if(path==='/api/pull')return route.fulfill({json:review})
+    if(path==='/api/pull/commits')return route.fulfill({json:{items:[commit]}})
+    if(path==='/api/pull/commit')return route.fulfill({json:{...commit,files}})
     if(path==='/api/revision'){
       requestedRevision=new URL(route.request().url()).searchParams
       return route.fulfill({status:404,json:{error:'This commit is not listed in the pull request.'}})
@@ -167,4 +170,56 @@ try{
   assert.equal(await layout('tree').getAttribute('aria-pressed'),'true')
   assert.deepEqual(errors,[])
   console.log('PASS: tree, search, folds, filtered navigation, duplicate names, drafts, layout persistence and narrow overlay')
+  const updated=loc('[data-rv=updated]')
+  assert.equal(await updated.count(),0)
+  assert.equal(await loc('[data-viewed="3"]').getAttribute('aria-pressed'),'true')
+  for(const i of [1,2])await loc('[data-viewed="'+i+'"]').click()
+  review.headSha='d'.repeat(40)
+  for(const i of [1,2])files[i].patch=files[i].patch.replace('= 10','= 20')
+  await loc('[data-rv=refresh]').click()
+  await updated.waitFor()
+  assert.equal(await updated.textContent(),'Updated · 2')
+  assert.equal(await loc('.rv-progress').textContent(),'1 of 6 viewed')
+  assert.equal(await loc('[data-viewed="3"]').getAttribute('aria-pressed'),'true')
+  assert.equal(await file(1).locator('.rv-updated').getAttribute('title'),'Updated since viewed')
+  assert.equal(await file(2).locator('.rv-updated').textContent(),'Updated')
+  await updated.click()
+  assert.equal(await updated.getAttribute('aria-pressed'),'true')
+  assert.deepEqual(await loc('[data-rvfile]').evaluateAll(rows=>rows.map(r=>r.title)),[paths[1],paths[2]])
+  assert((await loc('.rv-discussions').boundingBox()).width>80)
+  await loc('.rv-discussions').selectOption('github')
+  await active(2)
+  assert.equal(await loc('[data-rvfile]').count(),1)
+  await loc('.rv-discussions').selectOption('')
+  await loc('#rv-findfile').fill('nothing')
+  await loc('[data-rv=clear-filters]').click()
+  assert.equal(await updated.getAttribute('aria-pressed'),'false')
+  await updated.click()
+  await loc('[data-rv=viewed]').click()
+  await active(1)
+  assert.equal(await updated.textContent(),'Updated · 1')
+  review.reviewer='SomeoneElse'
+  await open()
+  assert.equal(await loc('.rv-progress').textContent(),'0 of 6 viewed')
+  assert.equal(await updated.count(),0)
+  review.reviewer='Noah'
+  await open()
+  assert.equal(await loc('.rv-progress').textContent(),'2 of 6 viewed')
+  await loc('[data-rv=pr-commits]').click()
+  await loc('[data-commit-id]').click()
+  await loc('[data-rv=all-changes]').waitFor()
+  assert.equal(await loc('[data-viewed],.rv-read,.rv-updated,[data-rv=updated]').count(),0)
+  await loc('[data-rv=all-changes]').click()
+  await updated.waitFor()
+  assert.equal(await updated.textContent(),'Updated · 1')
+  assert.equal(await loc('.rv-progress').textContent(),'2 of 6 viewed')
+  await loc('[data-flow=all]').click()
+  await updated.click()
+  assert.equal(await loc('.rv-slot').count(),1)
+  await file(1).press('v')
+  assert.equal(await updated.count(),0)
+  assert.equal(await loc('.rv-slot').count(),6)
+  assert.equal(await loc('.rv-progress').textContent(),'3 of 6 viewed')
+  assert.deepEqual(errors,[])
+  console.log('PASS: viewed versions after push, Updated filter, keyboard, stream, account and commit isolation')
 }finally{await browser.close()}

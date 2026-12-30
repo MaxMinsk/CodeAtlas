@@ -5,11 +5,13 @@ import {changeGroups} from './smart-diff.js'
 import {anchorAt,localDrafts,placeNote} from './local-anchors.js'
 import {reviewFileLayout,reviewFileTree,renderFileTree,reviewFlowControls,reviewLayoutControls} from './review-files.js'
 import {reviewStream} from './review-stream.js'
+import {reviewWorkspace} from './review-workspace.js'
 import {localGraph} from './local-graph.js'
 
 const views={all:['HEAD','Working tree'],staged:['HEAD','Index'],unstaged:['Index','Working tree'],branch:['Merge base','Working tree'],reviewed:['Last review','Working tree']}
 const statusLabel={added:'A',removed:'D',modified:'M',renamed:'R',untracked:'?',conflict:'!'}
 const fileCount=n=>n+(n===1?' file':' files')
+const snapshotSize=(n,save=false)=>n===1?'1 file':n?(save?'all ':'All ')+fileCount(n):save?'current HEAD':'Current HEAD'
 
 export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
   const tab=document.querySelector('.workspaceNav [data-rv=local]')
@@ -25,6 +27,8 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     '<div class="lc-impact"><div class="lc-index" hidden><progress max="100" aria-label="Overall indexing progress"></progress>'+
     '<span class="lc-overall"></span><span class="lc-stage clip"></span><time></time></div>'+
     '<span class="lc-impact-status clip" role="status"></span>'+
+    '<button hidden data-index-summary popovertarget="lc-index-details" title="Show indexing summary" aria-label="Indexed · Show indexing summary">'+
+    icon('circle-check')+'<span>Indexed</span></button><section popover id="lc-index-details" aria-label="Indexing summary"></section>'+
     '<button data-impact disabled title="Changed symbols, affected tests and callers">'+icon('network')+
     '<span>Impact</span><small></small></button></div>'+
     '<button data-notes aria-pressed="false">Comments</button><button data-agent disabled>'+icon('copy')+'Copy for agent</button></div>'+
@@ -32,12 +36,13 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     '<div class="rv-filesbar"><button data-rv="toggle-files" aria-expanded="true" aria-controls="lc-tree">'+icon('list-tree')+'<span class="rv-counter">Files</span></button>'+
     '<button data-step="-1" title="Previous file (K)">'+icon('arrow-up')+'</button><button data-step="1" title="Next file (J)">'+icon('arrow-down')+'</button>'+
     reviewFlowControls(icon)+'<button data-full aria-pressed="false">Full file</button>'+
-    '<div class="spacer"></div><span class="rv-progress"></span><button data-rv="unread">Next unread</button>'+
+    '<div class="spacer"></div><span class="rv-progress" role="status"></span><button data-rv="unread">Next unread</button>'+
     '<button data-rv="viewed" aria-pressed="false">Mark file viewed</button></div>'+
     '<div class="lc-main"><div class="rv-files rv-tree-mode" id="lc-tree">'+reviewLayoutControls(icon)+
     '<div class="lc-checkpoint"><button data-mark disabled aria-describedby="lc-coverage">Save review snapshot…</button><button data-forget hidden title="Delete saved snapshot" aria-label="Delete saved snapshot">'+icon('x')+'</button></div>'+
     '<small id="lc-coverage">All working tree edits</small>'+
-    '<button data-rv="hide-viewed" aria-pressed="false">Hide viewed</button>'+
+    '<div class="lc-file-filters"><button data-rv="hide-viewed" aria-pressed="false">Hide viewed</button>'+
+    '<button data-rv="updated" aria-pressed="false" title="Updated since viewed" hidden></button></div>'+
     '<input type="search" aria-label="Filter local files" placeholder="Filter files"><div class="lc-list"></div><div class="lc-private">Local only · No GitHub posts</div></div>'+
     '<div class="lc-diff rv-diff"></div></div>'
   document.body.append(root)
@@ -48,11 +53,30 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
   let state,path,showNotes=false,prior,request=0,controller,busy=false,activeView='all',target='',rendered,checkout
   let lastChecked=0,polling=false,enabled=false
   let backToSearch
-  const badge=document.createElement('b')
+  const badge=document.createElement('b'),total=document.createElement('b')
+  let countedAt=0,countedVersion,changedFiles,replies=0
+  total.className='lc-count'
+  total.hidden=true
   badge.className='lc-badge'
   badge.hidden=true
-  tab.append(badge)
+  tab.append(total,badge)
+  function describeTab(){
+    const files=changedFiles==null?'':(' · '+changedFiles+' changed '+(changedFiles===1?'file':'files'))
+    const notes=replies?' · '+replies+' unread agent '+(replies===1?'reply':'replies'):''
+    tab.title='Local changes in the checked-out worktree'+files+notes
+    tab.setAttribute('aria-label','Local changes'+files+notes)
+  }
+  function showTotal(count,version){
+    countedVersion=version
+    countedAt=Date.now()
+    if(changedFiles===count)return
+    changedFiles=count
+    total.hidden=!count
+    total.textContent=count>999?'999+':String(count)
+    describeTab()
+  }
   function unread(count){
+    if(count!==replies){replies=count;describeTab()}
     badge.hidden=!count
     badge.textContent=String(count)
     badge.title=count+' unread agent replies'
@@ -72,17 +96,33 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
         if(priorNotes!=null)onDiscussions?.()
         priorNotes=info.notesVersion
       }
-      if(!root.open||!state||diff.querySelector('.rd-composer')||root.querySelector('dialog[open]'))return
-      if(info.version!==state.version||info.notesVersion!==state.notesVersion||info.reviewedAt!==state.reviewedAt||
-         Date.now()-lastChecked>(info.watching?90000:15000))await refresh(true)
+      const interval=info.watching?90000:15000
+      if(root.open&&state&&!diff.querySelector('.rd-composer')&&!root.querySelector('dialog[open]')){
+        if(info.version!==state.version||info.notesVersion!==state.notesVersion||info.reviewedAt!==state.reviewedAt||
+           Date.now()-lastChecked>interval)await refresh(true)
+        if(activeView==='all')return
+      }
+      const elapsed=Date.now()-countedAt
+      if(elapsed>interval||(info.version!==countedVersion&&elapsed>=3000)){
+        const previous=checkout
+        countedAt=Date.now()
+        const result=await post('count')
+        if(previous!==checkout||busy||!enabled)return
+        showTotal(result.count,result.version)
+        if(!root.open&&(checkout.head!==result.head||checkout.branch!==result.branch)){
+          checkout=result
+          onCheckout?.(result)
+        }
+      }
     }catch{/* A manual refresh remains available. */}
     finally{polling=false}
   }
   setInterval(pulse,3000)
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)void pulse()})
   let stream,order=[],continuous=true
-  const viewed=new Map()
-  let hideViewed=false,reviewScope
+  const workspace=reviewWorkspace((_,params,body)=>post(body.action,body),getStatus)
+  const viewed=new Set(),updated=new Set()
+  let versions=new Map(),hideViewed=false,onlyUpdated=false,reviewScope,saveTimer,point
   try{continuous=localStorage.getItem('atlas.localFlow')!=='single'}catch{}
   const isFull=name=>continuous===expanded.has(name)
   const graph=localGraph({root,esc,icon,post:(action,data,signal)=>post(action,data,signal,true),
@@ -91,7 +131,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       const index=state.files.findIndex(f=>f.path===hit.file&&f.status!=='removed')
       if(index<0)return false
       filters.value=''
-      hideViewed=false
+      hideViewed=onlyUpdated=false
       path=hit.file
       if(!isFull(path)){
         if(continuous)expanded.add(path)
@@ -103,13 +143,44 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       else void refresh(false,focus,true)
       return true
     }})
-  function saveViewed(){
+  function loadViewed(saved){
+    // Existing browser marks are still usable on the same origin.
     try{
-      if(viewed.size)localStorage.setItem(reviewScope,JSON.stringify([...viewed]))
-      else localStorage.removeItem(reviewScope)
-    }catch{/* A private browser may only allow in-memory review. */}
+      versions=new Map(saved?.length?saved:JSON.parse(localStorage.getItem(reviewScope)||'[]'))
+    }catch{versions=new Map(saved||[])}
   }
+  function syncViewed(){
+    viewed.clear()
+    updated.clear()
+    for(const f of state.files){
+      if(versions.has(f.path))(versions.get(f.path)===f.version?viewed:updated).add(f.path)
+    }
+    if(!updated.size)onlyUpdated=false
+  }
+  function remember(index,scroll,folds){
+    const name=state?.files[index]?.path
+    if(!name||!scroll||!folds)return
+    point={path:name,continuous:!!stream,top:Math.max(0,scroll.scrollTop),left:Math.max(0,scroll.scrollLeft),
+      expanded:rendered.expanded,folded:folds.file,full:!!folds.full,hunks:folds.hunks.slice(0,256),...rendered.visibleLine()}
+    workspace.save(reviewScope,point)
+  }
+  function savePosition(){
+    clearTimeout(saveTimer)
+    if(!rendered||!state||diff.querySelector('.rd-composer'))return
+    if(stream)stream.save()
+    else remember(state.files.findIndex(f=>f.path===rendered.path),diff.querySelector('.rd-scroll'),rendered.folds())
+  }
+  function scheduleSave(){
+    clearTimeout(saveTimer)
+    saveTimer=setTimeout(savePosition,350)
+  }
+  diff.addEventListener('scroll',e=>{
+    if(e.target.matches('.rv-stream,.rd-scroll'))scheduleSave()
+  },true)
+  window.addEventListener('pagehide',savePosition)
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)savePosition()})
   function release(){
+    clearTimeout(saveTimer)
     stream?.dispose()
     stream=null
     rendered=null
@@ -121,10 +192,12 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     find('.lc-notice').hidden=!text
   }
   async function post(action,data={},signal,graphRequest=false){
+    const workspaceRequest=action.startsWith('review-')
     const response=await fetch(graphRequest?'/api/local/graph':'/api/local',{method:'POST',signal,
+      keepalive:workspaceRequest&&action!=='review-load',
       headers:{'Content-Type':'application/json','X-CodeAtlas-Session':getStatus().stats.serverId},
-      body:JSON.stringify({action,view:activeView,target:graphRequest&&activeView==='reviewed'?state.checkpointVersion:target,
-        ...(['list','context','pulse','search'].includes(action)?{}:{head:state.head,branch:state.branch}),...data})})
+      body:JSON.stringify(workspaceRequest?data:{action,view:activeView,target:graphRequest&&activeView==='reviewed'?state.checkpointVersion:target,
+        ...(['list','context','pulse','count','search'].includes(action)?{}:{head:state.head,branch:state.branch}),...data})})
     const result=await response.json().catch(()=>null)
     if(!response.ok)throw Object.assign(Error(result?.error||'Local review unavailable. Refresh to retry.'),{missing:result?.missing})
     return result
@@ -141,6 +214,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
   }
   function close(){
     if(!canLeave())return false
+    savePosition()
     request++
     controller?.abort()
     graph.reset()
@@ -161,6 +235,10 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     exit.setAttribute('aria-label',exit.title)
     exit.innerHTML=back?icon('arrow-left')+'<span>Back to search</span>':icon('x')
     let focus=null
+    if(!root.open){
+      filters.value=''
+      showNotes=historyMode=hideViewed=onlyUpdated=false
+    }
     if(hash){
       mode.value=Object.hasOwn(views,hash.get('local'))?hash.get('local'):'all'
       if(hash.has('base'))base.value=hash.get('base')
@@ -238,7 +316,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     find('option[value="reviewed"]').disabled=!reviewed
     updateCheckpointControls()
     const coverage=find('#lc-coverage')
-    coverage.textContent=activeView==='all'?(state.files.length?'All '+fileCount(state.files.length):'Current HEAD')+' · local only':
+    coverage.textContent=activeView==='all'?snapshotSize(state.files.length)+' · local only':
       activeView==='reviewed'?'All working tree edits · local only':'Switch to All edits to save'
     find('[data-mark]').title='Includes all working tree edits and untracked files.'+(reviewed?' Last snapshot · '+reviewed:'')
     find('[data-forget]').hidden=!reviewed
@@ -247,13 +325,20 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     agent.disabled=!notes.some(n=>n.status==='pending')
     const query=filters.value.toLowerCase(),files=state.files,tree=layout.mode==='tree'
     const hierarchy=reviewFileTree(files)
-    order=(tree?hierarchy.order:files.map((_,i)=>i)).filter(i=>files[i].path.toLowerCase().includes(query)&&(!hideViewed||!viewed.has(files[i].path)))
+    const changed=find('[data-rv=updated]')
+    changed.hidden=!updated.size
+    changed.textContent='Updated · '+updated.size
+    changed.setAttribute('aria-pressed',String(onlyUpdated))
+    order=(tree?hierarchy.order:files.map((_,i)=>i)).filter(i=>{
+      const name=files[i].path
+      return name.toLowerCase().includes(query)&&(!hideViewed||!viewed.has(name))&&(!onlyUpdated||updated.has(name))
+    })
     const included=new Set(order)
     for(const button of root.querySelectorAll('[data-flow]'))button.setAttribute('aria-pressed',String((button.dataset.flow==='all')===continuous))
     for(const button of root.querySelectorAll('[data-layout]'))button.setAttribute('aria-pressed',String(button.dataset.layout===layout.mode))
     find('.rv-files').classList.toggle('rv-tree-mode',tree)
     const folders=find('[data-rv=folders]')
-    folders.hidden=!tree||!hierarchy.tree.folders.length||!!query
+    folders.hidden=!tree||!hierarchy.tree.folders.length||!!query||onlyUpdated
     folders.title=collapsed.size?'Expand all folders':'Collapse all folders'
     folders.setAttribute('aria-label',folders.title)
     folders.innerHTML=icon(collapsed.size?'chevron-right':'chevron-down')
@@ -263,10 +348,12 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       const count=notes.filter(n=>n.path===f.path).length
       return '<div class="rv-file-row"><button class="lc-file" data-file="'+index+'" style="--depth:'+depth+'" aria-current="'+(f.path===path)+'" title="'+esc(f.path)+'">'+
         '<b class="'+f.status+'">'+statusLabel[f.status]+'</b><span class="clip">'+esc(name)+
-        (tree?'':'<span class="lc-dir clip">'+esc(f.path.slice(0,-name.length))+'</span>')+'</span>'+(count?'<small>'+count+'</small>':'')+'</button>'+
+        (tree?'':'<span class="lc-dir clip">'+esc(f.path.slice(0,-name.length))+'</span>')+'</span>'+
+        (updated.has(f.path)?'<span class="rv-updated" title="Updated since viewed">Updated</span>':'')+
+        (count?'<small>'+count+'</small>':'')+'</button>'+
         '<button class="rv-check" data-viewed="'+index+'" aria-label="Viewed '+esc(f.path)+'" aria-pressed="'+viewed.has(f.path)+'">'+icon('check','small')+'</button></div>'
     }
-    const html=tree?renderFileTree(hierarchy.tree,row,query?new Set():collapsed,icon,esc):order.map(i=>row(i)).join('')
+    const html=tree?renderFileTree(hierarchy.tree,row,query||onlyUpdated?new Set():collapsed,icon,esc):order.map(i=>row(i)).join('')
     list.innerHTML=html||'<p>'+(files.length?hideViewed&&viewed.size===files.length?'All files viewed':'No matching files':'No changes')+'</p>'
     const count=files.length
     find('.lc-meta').textContent=(activeView==='branch'?state.basis.slice(0,8)+' → ':activeView==='reviewed'?reviewed+' → ':'')+state.head.slice(0,8)+' · '+count+(count===1?' file':' files')
@@ -336,7 +423,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       return {path:source.path,after,oldLength,removed,blocks:changeGroups(rows)}
     }}
   }
-  function renderFile(file,focus,host=diff,slot,signal=controller.signal){
+  function renderFile(file,focus,host=diff,slot,signal=controller.signal,saved){
     const model=patchModel(file)
     const place=n=>placeNote(n,file,model,activeView)
     const comments=openNotes().filter(n=>n.path===file.path&&n.view===activeView).flatMap(note=>{
@@ -346,7 +433,8 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     const mark=focus?.agent?focus:focus&&place(focus)
     const full=isFull(file.path),draftStore=localDrafts(state.reviewId,activeView,file.path)
     const view=renderDiff(host,{
-      viewport:slot?diff:null,folds:slot?.folds,focusDraft:slot&&draftStore.load()?.target,
+      viewport:slot?diff:null,folds:slot?.folds??(saved&&{file:saved.folded,hunks:saved.hunks,full:saved.full}),
+      focusDraft:slot&&draftStore.load()?.target,
       comparison:!full&&['modified','renamed'].includes(file.status)&&model.hunks.length
         ?localContext(file,host,slot,signal):null,
       file,comments,canComment:!file.binary,reviewer:{local:true},sides:{left:views[activeView][0],right:views[activeView][1]},
@@ -369,18 +457,19 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       }
     })
     if(mark?.outdated)notice('Outdated comment · the line no longer matches uniquely. See Comments for the original text.')
-    return {...view,stamp:file.stamp}
+    return {...view,stamp:file.stamp,path:file.path,expanded:expanded.has(file.path)}
   }
   async function startStream(focus,restore){
     const files=state.files,index=files.findIndex(f=>f.path===path)
     diff.replaceChildren()
     stream=reviewStream(diff,files,{
-      label:'Local changes',compact:()=>{},remember:()=>{},
+      label:'Local changes',compact:()=>{},remember,
       activate(i,view){
-        if(i<0){rendered=null;return}
+        if(i<0){rendered=path=null;updateSelection();return}
         path=files[i].path
         rendered=view
         updateSelection(true)
+        if(view)scheduleSave()
       },
       async render(i,position,draft,host,signal,slot){
         try{
@@ -388,7 +477,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
           if(!signal.aborted){
             const mark=i===index?focus:null
             if(mark)focus=null
-            return renderFile(file,mark,host,slot,signal)
+            return renderFile(file,mark,host,slot,signal,position?.saved)
           }
         }catch(error){
           if(!signal.aborted)host.textContent=files[i].path+' · '+error.message
@@ -396,7 +485,10 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       }
     })
     stream.sync(order)
-    if(order.includes(index))await stream.jump(index,focus?.agent?focus:null,null,restore)
+    if(order.includes(index)){
+      await stream.jump(index,focus?.agent?focus:restore?{saved:restore}:null,null,restore?.top)
+      if(restore&&files===state?.files&&path===restore.path)rendered?.restoreLine(restore)
+    }
   }
   async function streamChanged(signal){
     const mounted=[]
@@ -424,7 +516,6 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       target=base.value.trim()
       collapsed.clear()
     }
-    const scroll=diff.querySelector('.rd-scroll')?.scrollTop
     try{
       const next=onlyFile?state:await post('list',{},signal)
       if(id!==request||diff.querySelector('.rd-composer'))return
@@ -434,34 +525,41 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
         notice('Checkout changed to '+next.branch+' · '+next.head.slice(0,8)+'. Refresh to review this revision.')
         return
       }
-      const nextPath=next.files.find(f=>f.path===path)?.path||next.files[0]?.path
       const unchanged=background&&state&&state.stamp===next.stamp&&state.reviewedAt===next.reviewedAt&&
         state.basis===next.basis&&JSON.stringify(state.notes)===JSON.stringify(next.notes)
       if(unchanged){state.version=next.version;state.notesVersion=next.notesVersion;state.checkpointVersion=next.checkpointVersion}
       if(unchanged&&stream&&!(await streamChanged(signal)))return
       if(id!==request||diff.querySelector('.rd-composer'))return
-      const restore=background&&stream?Math.max(0,diff.scrollTop-(diff.querySelector('.rv-active-file')?.offsetTop||0)):0
+      if(!onlyFile||showNotes)savePosition()
+      // reviewId includes both the project and checkout branch. Separate
+      // explicit comparison bases, even when they have the same merge base.
+      const scope='atlas.localViewed.'+next.reviewId+'.'+activeView+
+        (activeView==='branch'?'.'+target:activeView==='reviewed'?'.'+next.checkpointVersion:'')
+      const entering=!state||scope!==reviewScope
+      if(entering){
+        const saved=await workspace.load(scope,scope)
+        if(id!==request||diff.querySelector('.rd-composer'))return
+        point=saved.point??(reviewScope===scope?point:null)
+        reviewScope=scope
+        loadViewed(saved.viewed)
+        expanded.clear()
+        filters.value=''
+        if(!state&&point&&!focus)try{if(!localStorage.getItem('atlas.localFlow'))continuous=point.continuous}catch{}
+      }
+      if(focus||entering)hideViewed=onlyUpdated=false
+      if(focus)path=focus.path
+      else if(entering)path=point?.path
+      const nextPath=next.files.find(f=>f.path===path)?.path||next.files[0]?.path
+      const restore=!focus&&!onlyFile&&point?.path===nextPath&&point?.continuous===continuous?point:null
+      if(restore?.expanded)expanded.add(restore.path)
       if(unchanged&&stream)graph.reset()
       if(!unchanged||stream)release()
       checkout=next
+      if(!onlyFile&&activeView==='all')showTotal(next.files.length,next.version)
       onCheckout?.(next)
       state=next
       graph.sync(next,activeView,activeView==='reviewed'?next.checkpointVersion:target)
-      const scope='atlas.localViewed.'+next.reviewId+'.'+activeView
-      if(scope!==reviewScope){
-        viewed.clear()
-        reviewScope=scope
-        try{
-          for(const [name,version] of JSON.parse(localStorage.getItem(scope)||'[]'))viewed.set(name,version)
-        }catch{viewed.clear()}
-      }
-      if(focus)hideViewed=false
-      if(viewed.size){
-        const versions=new Map(next.files.map(f=>[f.path,f.version]))
-        const previous=viewed.size
-        for(const [name,version] of viewed)if(!versions.has(name)||versions.get(name)!==version)viewed.delete(name)
-        if(previous!==viewed.size)saveViewed()
-      }
+      if(!onlyFile)syncViewed()
       const hit=focus?.match
       const stale=hit&&(hit.head!==next.head||hit.branch!==next.branch||hit.version!==next.files.find(f=>f.path===path)?.version)
       if(stale||focus?.agent&&path!==nextPath){
@@ -471,8 +569,8 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
         diff.textContent='Choose a changed file from the list.'
         return
       }
-      // A match can be outside the patch context of a modified file.
-      if(hit&&!isFull(path)){
+      // Search and explicit line links can land outside the patch context.
+      if(focus?.agent&&focus.line&&!isFull(path)){
         if(continuous)expanded.add(path)
         else expanded.delete(path)
       }
@@ -482,6 +580,7 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
       }
       path=nextPath
       if(!unchanged||continuous)renderList()
+      if(entering||focus)list.querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'})
       if(showNotes){
         if(!unchanged)renderNotes()
         else if(diff.firstElementChild)void checkNotes(diff.firstElementChild,signal)
@@ -492,6 +591,11 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
         return
       }
       if(continuous){await startStream(focus,restore);return}
+      if(!order.some(i=>state.files[i].path===path)){
+        if(!order.length){emptyFilter();return}
+        path=state.files[order[0]].path
+        updateSelection(true)
+      }
       if(!background){diff.textContent='Reading changes…';rendered=null}
       const file=await filePatch(state.files.find(f=>f.path===path),isFull(path),signal)
       if(id!==request||diff.querySelector('.rd-composer'))return
@@ -500,12 +604,20 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
         graph.reset()
         graph.sync(next,activeView,activeView==='reviewed'?next.checkpointVersion:target)
       }
-      rendered=renderFile(file,focus)
+      const saved=restore?.path===path?restore:null
+      rendered=renderFile(file,focus,diff,null,signal,saved)
       diff.dataset.stamp=file.stamp
-      const el=diff.querySelector('.rd-scroll')
-      if(background&&el&&scroll)el.scrollTop=scroll
+      if(saved&&!diff.querySelector('.rd-composer')){
+        await rendered.restoring
+        if(id!==request)return
+        const el=diff.querySelector('.rd-scroll')
+        el.scrollTop=saved.top
+        el.scrollLeft=saved.left
+        rendered.restoreLine(saved)
+      }
+      scheduleSave()
     }catch(e){
-      if(id!==request)return
+      if(id!==request||signal.aborted)return
       notice(e.message)
       if(!background){
         release()
@@ -551,11 +663,11 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     const title=save?(state.reviewedAt?'Replace your review snapshot?':'Save review snapshot?'):'Delete saved snapshot?'
     confirm.setAttribute('aria-label',title)
     confirm.innerHTML='<h2>'+title+'</h2>'+(save?
-      '<p><strong>'+(total?'All '+fileCount(total):'Current HEAD')+'</strong> on '+esc(state.branch)+' · '+untracked+' untracked</p>'+
+      '<p><strong>'+snapshotSize(total)+'</strong> on '+esc(state.branch)+' · '+untracked+' untracked</p>'+
       '<p>'+fileCount(state.files.length-viewed.size)+' not viewed in this comparison. Filters and viewed marks do not limit what is saved.</p>'+
       '<p>Stored locally for <b>Since last review</b>. '+(state.reviewedAt?'This replaces your previous snapshot. ':'')+'Git stays unchanged.</p>':
       '<p>Only the saved comparison will be deleted. Comments and working files will be kept.</p>')+
-      '<div><button data-cancel>Cancel</button><button data-confirm>'+(save?(total?'Save all '+fileCount(total):'Save current HEAD'):'Delete snapshot')+'</button></div>'
+      '<div><button data-cancel>Cancel</button><button data-confirm>'+(save?'Save '+snapshotSize(total,true):'Delete snapshot')+'</button></div>'
     root.append(confirm)
     confirm.onclick=e=>{
       if(e.target.closest('[data-cancel]'))confirm.close()
@@ -590,7 +702,21 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
     next.scrollIntoView({block:'center'})
     next.querySelector('button')?.focus({preventScroll:true})
   }
-  filters.oninput=()=>{if(state&&canLeave())renderList()}
+  function emptyFilter(){
+    savePosition()
+    controller?.abort()
+    release()
+    path=null
+    updateSelection()
+    diff.textContent='No files match the current filters.'
+  }
+  function applyFilters(){
+    renderList()
+    if(stream||showNotes||order.some(i=>state.files[i].path===path))return
+    if(order.length)selectFile(order[0])
+    else if(state.files.length)emptyFilter()
+  }
+  filters.oninput=()=>{if(state&&canLeave())applyFilters()}
   function selectFile(i){
     if(!state||!canLeave()||!state.files[i])return
     path=state.files[i].path
@@ -606,17 +732,28 @@ export function localReview({nav,icon,esc,getStatus,onCheckout,onDiscussions}){
   function toggleViewed(name){
     const entry=state?.files.find(f=>f.path===name)
     if(!entry||showNotes||!canLeave())return
-    if(viewed.has(name))viewed.delete(name)
-    else viewed.set(name,entry.version)
-    saveViewed()
-    renderList()
-    if(!stream&&hideViewed&&viewed.has(path)&&order.length)selectFile(order[0])
+    if(viewed.has(name))versions.delete(name)
+    else versions.set(name,entry.version)
+    const scope=reviewScope
+    try{
+      if(versions.size)localStorage.setItem(scope,JSON.stringify([...versions]))
+      else localStorage.removeItem(scope)
+    }catch{/* Desktop storage remains available. */}
+    void workspace.viewed(scope,name,versions.get(name)??null).then(ok=>{
+      if(!ok&&reviewScope===scope&&root.open)notice('Could not save viewed marks for the next Desktop session.')
+    })
+    syncViewed()
+    applyFilters()
   }
   find('[data-rv=hide-viewed]').onclick=()=>{
     if(!state||!canLeave())return
     hideViewed=!hideViewed
-    renderList()
-    if(!stream&&hideViewed&&viewed.has(path)&&order.length&&!showNotes)selectFile(order[0])
+    applyFilters()
+  }
+  find('[data-rv=updated]').onclick=()=>{
+    if(!state||!canLeave())return
+    onlyUpdated=!onlyUpdated
+    applyFilters()
   }
   find('.rv-filesbar').onclick=e=>{
     const b=e.target.closest('button')

@@ -143,6 +143,8 @@ sealed partial class CodeIndex
             {
                 if (done++ % 100 == 0) progress(new(0,done-1,files.Count,index.LineCount,0,0,skipped){ Partial=true });
                 var owner=graph.Owner(path);
+                // Bind counts semantic work. Also count edited text-only files.
+                if (owner==null && changed.Contains(path)) index.reindexed++;
                 bool share=index.overlay!=null && !changed.Contains(path) && (editsOnly!=null ||
                     (!affected.Contains(owners.GetValueOrDefault(path)!) && !affected.Contains(owner!)));
                 index.AddFile(share?previous.Files[path]:new SourceFile(path,lines),false);

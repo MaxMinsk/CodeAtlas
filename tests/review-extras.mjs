@@ -101,6 +101,7 @@ export async function checkReviewTools(p,address,data,cli){
   await open()
   await p.waitForFunction(()=>document.querySelector('[data-rvfile].rv-current')?.title==='E.md'&&
     document.querySelector('.rv-stream').scrollTop-document.querySelector('[data-slot="4"]').offsetTop>500)
+  assert.equal(await el('[data-viewed="0"]').getAttribute('aria-pressed'),'true')
   await click('[data-flow="single"]')
   await filter('github')
   await el('.rd-file-path[title="B.md"]').waitFor()
@@ -118,5 +119,21 @@ export async function checkReviewTools(p,address,data,cli){
   await click('#pulls')
   await p.waitForFunction(()=>document.querySelector('[data-rvfile].rv-current')?.title==='E.md'&&
     document.querySelector('.rv-diff:not(.rv-stream) .rd-scroll')?.scrollTop>500)
+  const marked=p.waitForResponse(r=>r.request().postData()?.includes('review-viewed'))
+  await click('[data-viewed="1"]')
+  const response=await marked
+  assert.equal(response.status(),200)
+  assert.doesNotMatch(response.request().postData(),/B\.md|Reward|Footer/)
+  data.files[1].patch=file.patch.replace('Reward 2','Reward 3')
+  data.headSha='e'.repeat(40)
+  await p.evaluate(()=>{sessionStorage.clear();localStorage.clear()})
+  await open()
+  assert.equal(await el('.rv-progress').textContent(),'1 of 5 viewed')
+  assert.equal(await el('[data-viewed="0"]').getAttribute('aria-pressed'),'true')
+  assert.equal(await el('[data-rv=updated]').textContent(),'Updated · 1')
+  await click('[data-rv=updated]')
+  assert.equal(await p.locator('[data-rvfile]').count(),1)
+  assert.equal(await el('[data-rvfile]').getAttribute('title'),'B.md')
+  console.log('PASS viewed versions across cold restart, push and changed patch with equal counts')
   console.log('PASS filters, pending questions, private range, diff clipboard, review counts, collapse settings and cold resume')
 }

@@ -10,20 +10,29 @@ export function reviewWorkspace(request,getStatus){
     }catch{/* The defaults work without storage. */}
     return defaultMasks
   }
-  let last
+  let last,pending=Promise.resolve()
+  // A quick second toggle or reopen must see writes in the order made.
+  function enqueue(body){
+    pending=pending.then(()=>post(body)).then(()=>true,()=>false)
+    return pending
+  }
   return {
-    async load(scope){
+    async load(scope,viewedScope){
       try{
-        const data=await post({action:'review-load',scope})
-        return {masks:data.masks??defaultMasks,point:data.point}
+        await pending
+        const data=await post({action:'review-load',scope,viewedScope})
+        return {masks:data.masks??defaultMasks,point:data.point,viewed:data.viewed}
       }catch{return {masks:fallback()}}
+    },
+    viewed(scope,path,version){
+      return enqueue({action:'review-viewed',scope,path,version})
     },
     save(scope,point){
       const body={action:'review-save',scope,point}
       const value=JSON.stringify(body)
       if(value===last)return
       last=value
-      void post(body).catch(()=>{if(last===value)last=null})
+      void enqueue(body).then(ok=>{if(!ok&&last===value)last=null})
     },
     async settings(panel){
       panel.innerHTML='<form class="rv-mask-form"><label for="reviewMasks">Auto-collapse in pull requests</label>'+

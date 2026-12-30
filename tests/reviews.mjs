@@ -212,7 +212,7 @@ else if (method == "GET" && endpoint == repo + "/pulls?state=open&sort=updated&d
     result = new[] { pull };
 else if (method == "GET" && endpoint == repo + "/pulls/7/files?per_page=100&page=1")
 {
-    result = new[] { new { filename = "Game.cs", status = "modified", additions = 1, deletions = newBase?2:1,
+    result = new[] { new { filename = "Game.cs", sha=new string('a',40), status = "modified", additions = 1, deletions = newBase?2:1,
         patch = newBase ? "@@ -1,2 +1 @@\n-public class Game\n-{}\n+public class Game { int Score; }" :
         "@@ -1 +1 @@\n-public class Game { }\n+public class Game { int Score; }" } };
     more = true;
@@ -379,6 +379,10 @@ async function checkPullCommits({request,address,session},source){
   assert.match(compared.after[0],/int Coins/)
   assert.deepEqual(commit.files.map(f=>f.path),['Game.cs'])
   const file=source==='github'?commit.files[0]:await request('pull/commit/file',{...detail,path:'Game.cs'})
+  if(source==='git'){
+    assert.match(commit.files[0].contentId,/^:100644 100644 [\da-f]{40} [\da-f]{40} M$/)
+    assert.equal(file.contentId,commit.files[0].contentId)
+  }
   assert.match(file.patch,/\+public class Game .*int Coins/)
   assert.doesNotMatch(file.patch,/Bonus/)
   await request('pull/commits',{...stale,page:1},409)
@@ -514,6 +518,7 @@ try{
     assert(!locked.reviewer)
     assert.equal(pull.truncated,false)
     assert.deepEqual(pull.files.map(file=>file.path),['Game.cs','Other.cs'])
+    assert.equal(pull.files[0].contentId,'a'.repeat(40))
     assert.equal(pull.comments[0].body,commentBody)
     assert.equal(pull.comments[1].author,'reviewer')
     assert.equal(pull.comments[1].inReplyToId,11)

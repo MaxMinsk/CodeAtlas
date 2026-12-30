@@ -44,7 +44,9 @@ The **Changes** tab between **Code** and **Pull requests** is the compact label 
 
 If a search in **Code** finds nothing, **Search local changes** searches the current text of changed and untracked files on the checked-out branch. Select a result to open its line in **Changes**. **Back to search** restores the original Code query and scope. Results are limited to 100 matching lines, 5,000 files and 64 MiB per request. Linked files, binary content, unsupported encodings and files above the smaller of 2 MiB and the configured limit are skipped.
 
-Use **Mark file viewed** (V), **Hide viewed** and **Next unread** to track your place. This browser saves marks separately by checkout, branch and comparison mode. Refresh clears stale marks using Git object IDs and working file timestamps and sizes.
+The number on **Changes** counts distinct files in **All edits** on the checked-out branch, including untracked files. It stays visible in **Code** and ignores review filters. A separate arrow counts unread replies. Click the indexing status to see elapsed time, files reindexed and reused, and cache details.
+
+Use **Mark file viewed** (V), **Hide viewed** and **Next unread** to track your place. **Updated** shows previously viewed files that changed again. CodeAtlas checks Git object IDs and working file timestamps and sizes on refresh. Desktop saves marks and the last reading position locally by worktree, branch and comparison. Opening a specific file or line takes priority.
 
 Agents can open a changed file, read pending comments and reply through the [agent CLI](agent.md). Use `comments FILE --history` for three short previews, `comments [FILE] --search TEXT` to find a topic and `comments FILE --thread ID` for one complete discussion. Refresh to see replies immediately. **Outdated** in a local thread means CodeAtlas cannot uniquely match the original snippet in the comparison. Open **Comments** to inspect the old text even after the file leaves the diff. GitHub review threads use GitHub's line information.
 
@@ -122,7 +124,8 @@ Filter **Pull requests** by repository, state or author. Pick a suggested login 
 
 - Use **Commits** next to the PR number to review one commit against its first parent. Switch back to the whole PR for the cumulative diff.
 - **All files** follows the active file as you scroll. **One file** keeps only the selected file open. **Files** switches between the default **Tree** and a flat list. With more than four files you can filter by path.
-- **Mark viewed** is local to the account and PR revision. Desktop also remembers the last file and scroll position across restarts for up to 96 review revisions per worktree. Following a link to a specific line takes priority. Return from Code using **Review** to reuse the current review when available.
+- **Mark viewed** (V) stays local to the account and PR. After a push, files with an unchanged diff keep their marks. **Updated** shows previously viewed files with a changed diff. New files and files that cannot be compared reliably remain unread. Use **Hide viewed** to see all remaining work.
+- Desktop remembers the last file and scroll position across restarts for up to 96 review positions per worktree. Following a link to a specific line takes priority. Return from Code using **Review** to reuse the current review when available.
 - On the primary repository, opening a C# diff marked **On demand** checks for a cached index and queues the selected revision if needed. You can read the diff while symbols load. Search and navigation use the selected revision. A link to an evicted revision may ask you to reopen the review.
 
 - In the file pane, switch **All files** to **With comments**, **GitHub** or **Agent**. Combine the discussion filter with text search and **Hide viewed**.

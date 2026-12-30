@@ -239,6 +239,9 @@ export function reviewStream(port,files,{render,activate,remember,compact,preloa
         await view.restoring
         if(slot!==active||closed||slot.view!==view)return
       }
+      // A neighbour may have finished before its ResizeObserver callback.
+      // Consume that shift before applying an absolute position.
+      stabilize()
       port.scrollTop=slot.node.offsetTop+Math.min(restore,Math.max(0,slot.node.offsetHeight-1))
       if(position?.saved)slot.node.querySelector('.rd-scroll').scrollLeft=position.saved.left
     }

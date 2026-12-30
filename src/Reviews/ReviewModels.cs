@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 
 record ReviewFile(string Path,string? PreviousPath,string Status,int Additions,int Deletions,
-    string? Patch=null,bool Truncated=false,bool Binary=false);
+    string? Patch=null,bool Truncated=false,bool Binary=false,string? ContentId=null);
 record PullPage(PullItem[] Items,int Total,bool More,string[] Authors);
 record PullItem(int Number,string Title,string Author,string State,bool Draft,string Date,string Url,long? AvatarId=null);
 record PullDetails(PullItem Pull,string Body,string Base,string Head,string HeadSha,ReviewFile[] Files,

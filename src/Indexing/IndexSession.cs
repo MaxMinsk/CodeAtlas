@@ -36,14 +36,15 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             long build=Build<0?declarations:Build;
             long cache=Cache<0?build:Cache;
             long graph=Graph<0?cache:Graph;
-            return new { graphMs=graph, readCacheMs=build-cache,prepareMs=cache-graph+declarations-build,
+            return new { elapsedMs=now,graphMs=graph, readCacheMs=build-cache,prepareMs=cache-graph+declarations-build,
                 declarationsMs=references-declarations,referencesMs=finish-references,saveCacheMs,
                 firstSemanticFileMs=FirstSemanticFile<0?(long?)null:FirstSemanticFile,
                 Reads.SourceFiles,Reads.OtherObjects,localBytes=Reads.Bytes,fetchedObjects };
         }
     }
     private volatile Clock? clock;
-    public object? Timings => clock?.Sample(elapsed.ElapsedMilliseconds,FetchedObjects);
+    private object? retainedTimings;
+    public object? Timings => retainedTimings??clock?.Sample(elapsed.ElapsedMilliseconds,FetchedObjects);
     public sealed record ChangeCounts(int ChangedFiles,int ChangedAsmdefs,int ChangedAsmrefs,int ChangedConfigPaths);
     private volatile ChangeCounts? changes;
     public ChangeCounts? Changes => changes;
@@ -83,7 +84,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
     // of the completed version while the watcher builds its replacement.
     internal IndexSession ReadView(CodeIndex data,string name) => new(git,options,data.Sha,name,address)
     {
-        publication=new(name,data),stage=ProgressStage,disk=DiskStatus,unityHealth=UnityStatus,peak=PeakMiB
+        publication=new(name,data),stage=ProgressStage,disk=DiskStatus,unityHealth=UnityStatus,peak=PeakMiB,retainedTimings=Timings
     };
 
     public IResult Status(string? sha,bool? details,string? path,bool? preview,string serverId,int uptime,ReviewIndex.MonitorState? monitor,string? githubRepository,IndexSession main)
@@ -92,6 +93,7 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
         var (name,data) = Published;
         var error = Volatile.Read(ref failed);
         var progress = Volatile.Read(ref stage);
+        var cache = DiskStatus;
         var fetchState=Volatile.Read(ref main.fetch);
         var (mainName,published)=main==this ? (name,data) : main.Published;
         bool documentsOnly=data?.DocumentsOnly??pending?.DocumentsOnly??false;
@@ -109,7 +111,8 @@ sealed class IndexSession(GitSource git, Options options, string initial, string
             autoFetch=review?0:options.AutoFetch, autoFetchAt=fetchState.At, autoFetchError=fetchState.Error,
             fileScanned=path!=null && pending?.Scanned(path)==true, name=git.Name, branch=name, watch=review?0:options.Watch, textOnly, documentsOnly, options.Demo,
             lastIndexed=data?.Indexed, indexedFiles=data?.Files.Count, indexedSeconds=data?.Seconds,
-            references=data?.References, error, cache=Volatile.Read(ref disk),
+            references=data?.References, error, cache,
+            fileWork=progress.Number==3 && data?.Sha==Target && error==null ? data.FileWork(cache.State) : null,
             unityHealth=UnityStatus,diagnostics=details==true ? ErrorGroups : null
         };
         if (data == null && pending != null)

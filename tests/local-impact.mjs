@@ -4,18 +4,43 @@ export async function testLocalImpact(p){
   const viewport=p.viewportSize()
   const root=p.locator('#localReview')
   const button=root.locator('[data-impact]')
+  const indexed=root.getByRole('button',{name:'Indexed · Show indexing summary'})
+  const summary=root.locator('#lc-index-details')
   const report=root.locator('.lc-analysis[open]')
   const ready=root.getByRole('button',{name:/^Open Impact/})
   const retry=root.getByRole('button',{name:/^Retry Impact/})
   const indexing=root.getByRole('button',{name:/^Impact .*78% overall .*References 15\/40 files/})
   const row=root.locator('.lc-diff .rd-row.rd-add').first()
+  await p.locator('#indexed').click()
+  const stats=p.locator('#liveStats')
+  await stats.getByText('2 files reindexed · 0 reused').waitFor({timeout:30000})
+  assert.match(await stats.innerText(),/Cache disabled/)
+  await p.keyboard.press('Escape')
   const positions=async pending=>{
     const samples=[]
     for(const width of [1024,1280,1440]){
       await p.setViewportSize({width,height:760})
       if(pending)assert.equal(await root.locator('.lc-index').isVisible(),width!==1024)
+      assert.equal(await indexed.isVisible(),!pending)
+      if(!pending){
+        await indexed.click()
+        await summary.waitFor()
+        const text=await summary.innerText()
+        assert.match(text,/Indexing summary/)
+        assert.match(text,/Read local edits/)
+        assert.match(text,/\d+ (ms|s)\b/)
+        assert.match(text,/Cache disabled|Memory cache hit/)
+        assert.match(text,/Memory cache hit/.test(text)?/0 files reindexed · 3 reused/:/3 files reindexed · 0 reused/)
+        const box=await summary.boundingBox()
+        assert(box.x>=0&&box.x+box.width<=width)
+      }
       samples.push(...await root.evaluate(el=>['.lc-diff .rd-row.rd-add .rd-code','[data-rv=viewed]']
         .map(selector=>el.querySelector(selector).getBoundingClientRect().top)))
+      if(!pending){
+        await p.keyboard.press('Escape')
+        await summary.waitFor({state:'hidden'})
+        assert(await row.isVisible())
+      }
     }
     return samples
   }
@@ -53,7 +78,7 @@ export async function testLocalImpact(p){
       hold=Promise.withResolvers()
       await root.locator('[data-reload]').click()
     }
-    await indexing.waitFor()
+    await indexing.waitFor({timeout:15000})
     await row.waitFor()
     const before=await positions(true)
     if(flow==='all'){
@@ -72,7 +97,7 @@ export async function testLocalImpact(p){
   await root.locator('.rv-active-file .rd-file-path').waitFor()
   hold=Promise.withResolvers()
   await root.locator('[data-reload]').click()
-  await indexing.waitFor()
+  await indexing.waitFor({timeout:15000})
   const firstDiff=root.locator('[data-slot="0"]')
   await firstDiff.locator('[title^="Show previous"]').first().click()
   await firstDiff.locator('.sd-extra').filter({hasText:'namespace Starfall'}).waitFor()
@@ -101,11 +126,13 @@ export async function testLocalImpact(p){
   await mode.selectOption('staged')
   await root.getByText('No changes in this view').waitFor()
   assert.equal(await ready.count(),0)
+  assert.equal(await indexed.count(),0)
   assert(await button.isDisabled())
   fail='prepare'
   await mode.selectOption('all')
   await retry.waitFor()
   assert.equal(await ready.count(),0)
+  assert.equal(await indexed.count(),0)
   fail='impact'
   await retry.click()
   await retry.waitFor()

@@ -332,8 +332,9 @@ internal sealed partial class GithubReviews
         bool binary = Flag(value, "binary") || patch?.StartsWith("Binary files ", StringComparison.Ordinal) == true
             || patch?.StartsWith("GIT binary patch", StringComparison.Ordinal) == true;
         bool truncated = !binary && !PatchComplete(patch, additions, deletions);
+        string? blob=OptionalText(value,"sha");
         return new ReviewFile(Text(value, "filename"), OptionalText(value, "previous_filename"),
-            Text(value, "status"), additions, deletions, patch, truncated, binary);
+            Text(value, "status"), additions, deletions, patch, truncated, binary, IsSha(blob)?blob:null);
     }
 
     private static bool PatchComplete(string? patch, int additions, int deletions)

@@ -9,6 +9,9 @@ assert(Number.isInteger(runs)&&runs>=1&&runs<=20)
 const {git,write,commit,asmdef,withServer,close}=unityFixture(atlas)
 const path='Assets/Feature/Edit.cs'
 const edit=n=>write(path,'public class Edit { public int Read() => Rules.Value() + '+n+'; }\n')
+function checkFiles(work,cache,reindexedFiles){
+  assert.deepEqual(work,{cache,reindexedFiles,reusedFiles:count+2-reindexedFiles,skipped:0})
+}
 const results={after:{}}
 if(baseline)results.before={}
 try{
@@ -35,6 +38,10 @@ try{
     await withServer(['--ref',ref,'--watch','0'],async server=>{
       const ready=await server.ready(ref)
       assert.equal(ready.stats.progress.errors,0)
+      if(variant==='after'){
+        checkFiles(ready.stats.fileWork,index?'hit':'saved',index?0:count+2)
+        assert(ready.stats.timings.elapsedMs>=0)
+      }
       async function post(view,data){
         const res=await fetch(server.base+'local/graph',{method:'POST',
           headers:{Origin:new URL(server.base).origin,'X-CodeAtlas-Session':ready.stats.serverId,'Content-Type':'application/json'},
@@ -46,6 +53,16 @@ try{
         const start=performance.now()
         const result=await post(view,{action:'prepare'})
         const ms=Math.round(performance.now()-start)
+        if(variant==='after'){
+          checkFiles(result.fileWork,result.cache,result.cache==='saved'?1:0)
+          if(label==='other-head')checkFiles(result.headWork,index?'hit':'saved',index?0:1)
+          else assert.equal(result.headWork,null)
+          const t=result.timings
+          for(const value of [t.elapsedMs,t.discoveryMs,t.waitMs,t.indexMs,t.cacheReadMs,t.analysisMs])
+            assert(Number.isInteger(value)&&value>=0)
+          if(result.cache==='memory')assert.equal(t.indexMs,0)
+          if(result.cache==='hit')assert.equal(t.analysisMs,0)
+        }
         samples[label]??=[]
         samples[label].push(ms)
         const file=await post(view,{snapshot:result.snapshot,action:'file',path})
@@ -84,6 +101,21 @@ try{
         const source=await post('staged',{action:'file',path,snapshot:updated.snapshot})
         assert(source.lines[0].includes('Value() + '+(n+100)+';'))
         assert.equal((await post('all',{action:'prepare'})).cache,'memory')
+        git('restore','--source=HEAD','--staged','--worktree',path)
+        const work=async()=>(await post('all',{action:'prepare'})).fileWork
+        checkFiles(await work(),'clean',0)
+        // Rebinding a method and rebuilding its assembly touch different
+        // numbers of files, even though each updates just one assembly.
+        const unit='Assets/Module0/Unit0.cs'
+        write(unit,'public class Unit0 { public int Read() => Rules.Value() + 1; }\n')
+        checkFiles(await work(),'saved',1)
+        write(unit,'public class Unit0 { public int Read(int k) => Rules.Value() + k; }\n')
+        checkFiles(await work(),'saved',Math.min(100,count))
+        // The fixture limits sources to 2 KiB. Exclude a now-skipped path
+        // from both counts while still rebinding the rest of its assembly.
+        write(unit,'//'+'.'.repeat(3000))
+        const rebuilt=Math.min(100,count)-1
+        assert.deepEqual(await work(),{cache:'saved',reindexedFiles:rebuilt,reusedFiles:count+1-rebuilt,skipped:1})
       }
     },{dll,cache:variant+ref})
   }
